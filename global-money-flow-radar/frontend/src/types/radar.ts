@@ -357,6 +357,9 @@ export interface ValidatedAutoRecord {
     deterministic_reasons: string[];
     critic_decision: string;
     critic_reason: string;
+    layer_c_decision?: string;
+    layer_c_reason?: string;
+    layer_c_corroborating_url?: string | null;
   };
 }
 
@@ -374,6 +377,9 @@ export interface AutoPipelineStatus {
       auto_applied_count: number;
       quarantined_count: number;
       rejected_count: number;
+      layer_c_checked?: number;
+      layer_c_promoted?: number;
+      layer_c_rejected?: number;
     };
     task_summaries: {
       task: string;

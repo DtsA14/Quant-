@@ -70,6 +70,11 @@ class QuarantineResolveRequest(BaseModel):
     action: Literal["approve", "dismiss"] = Field(...)
 
 
+class QuarantineCrossCheckRequest(BaseModel):
+    provider: Literal["deepseek", "openrouter"] = Field(default="deepseek")
+    model: str = Field(default="deepseek-flash", min_length=2, max_length=120)
+
+
 class HealthResponse(BaseModel):
     status: str
     version: str

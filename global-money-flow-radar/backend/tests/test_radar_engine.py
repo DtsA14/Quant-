@@ -226,11 +226,48 @@ class TestRadarEnginePRDv11(unittest.TestCase):
         self.assertNotEqual(inverted_inflow_ff["status"], "PASS")
         self.assertTrue(any("tanda" in r.lower() for r in inverted_inflow_ff["reasons"]))
 
-        # Conservative gate: both layers must PASS to auto-apply
+        # Conservative 3-layer gate: both must PASS to auto-apply; double-doubt (QUARANTINE+QUARANTINE) auto-REJECTs
+        self.assertEqual(classify_source_tier("https://live.euronext.com/fr/node/12931710"), "TIER_2")
         self.assertEqual(_combine_decisions("PASS", "PASS"), "PASS")
         self.assertEqual(_combine_decisions("PASS", "QUARANTINE"), "QUARANTINE")
         self.assertEqual(_combine_decisions("QUARANTINE", "PASS"), "QUARANTINE")
+        self.assertEqual(_combine_decisions("QUARANTINE", "QUARANTINE"), "REJECT")
         self.assertEqual(_combine_decisions("PASS", "REJECT"), "REJECT")
+
+        # Layer C deterministic pre-triage auto-rejects double-doubt & score-mismatch items with zero API calls
+        from app.ai_validator import run_layer_c_crosscheck
+
+        lc_promoted, lc_remaining, lc_rejected, lc_stats = run_layer_c_crosscheck(
+            provider="deepseek",
+            api_key="",
+            model="deepseek-flash",
+            quarantine_items=[
+                {
+                    "id": "q1",
+                    "kind": "flow_override",
+                    "data": {"ticker": "BBRI.JK", "flow_score": 24, "flow_20d_status": "NEGATIVE"},
+                    "validation": {
+                        "deterministic_status": "QUARANTINE",
+                        "critic_decision": "QUARANTINE",
+                        "deterministic_reasons": ["Sumber TIER_2 tunggal"],
+                    },
+                },
+                {
+                    "id": "q2",
+                    "kind": "flow_override",
+                    "data": {"ticker": "INCO.JK", "flow_score": 70, "flow_20d_status": "NEUTRAL"},
+                    "validation": {
+                        "deterministic_status": "QUARANTINE",
+                        "critic_decision": "PASS",
+                        "deterministic_reasons": [],
+                    },
+                },
+            ],
+        )
+        self.assertEqual(len(lc_promoted), 0)
+        self.assertEqual(len(lc_remaining), 0)
+        self.assertEqual(len(lc_rejected), 2)
+        self.assertEqual(lc_stats["auto_rejected"], 2)
 
 
 if __name__ == "__main__":

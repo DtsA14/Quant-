@@ -18,12 +18,14 @@ import {
   XCircle,
 } from "lucide-react";
 import {
+  approveRecommendedQuarantine,
   clearAllQuarantine,
   fetchAutoPipelineStatus,
   fetchNewsFeed,
   resolveQuarantineItem,
   runAIBrief,
   runAIExtract,
+  runQuarantineCrossCheck,
   triggerAutoPipeline,
 } from "@/lib/api";
 import type {
@@ -437,35 +439,120 @@ export function AIStudioTab({
               ))}
             </div>
 
-            {auditTab === "quarantine" && quarantineList.length > 0 && (
-              <button
-                type="button"
-                disabled={resolvingId === "__all__"}
-                onClick={async () => {
-                  setResolvingId("__all__");
-                  setAutoMsg(null);
-                  try {
-                    const authCtx = await onEnsureAuth();
-                    if (!authCtx) {
-                      setAutoMsg("Sign in dengan Google diperlukan untuk membersihkan karantina.");
-                      return;
-                    }
-                    const res = await clearAllQuarantine(authCtx.idToken);
-                    const fresh = await fetchAutoPipelineStatus();
-                    setAutoStatus(fresh);
-                    setAutoMsg(`${res.cleared_count} item karantina di-dismiss sekaligus.`);
-                  } catch (err) {
-                    setAutoMsg(err instanceof Error ? err.message : "Gagal dismiss all karantina");
-                  } finally {
-                    setResolvingId(null);
-                  }
-                }}
-                className="px-2.5 py-1.5 rounded-lg bg-rose-950/50 hover:bg-rose-900/60 text-rose-300 border border-rose-500/40 text-[11px] font-bold flex items-center gap-1 disabled:opacity-50"
-              >
-                <XCircle className="w-3.5 h-3.5" />
-                {resolvingId === "__all__" ? "Membersihkan..." : `Dismiss All (${quarantineList.length})`}
-              </button>
-            )}
+            {auditTab === "quarantine" && quarantineList.length > 0 && (() => {
+              const criticPassCount = quarantineList.filter(
+                (r) => String(r.validation.critic_decision || "").toUpperCase() === "PASS"
+              ).length;
+              return (
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={resolvingId !== null}
+                    onClick={async () => {
+                      if (!apiKey.trim()) {
+                        setAutoMsg("Isi API Key (DeepSeek / OpenRouter) di panel Konfigurasi AI Studio di bawah untuk menjalankan Lapisan C Cross-Check.");
+                        return;
+                      }
+                      setResolvingId("__crosscheck__");
+                      setAutoMsg(null);
+                      try {
+                        const authCtx = await onEnsureAuth();
+                        if (!authCtx) {
+                          setAutoMsg("Sign in dengan Google diperlukan untuk menjalankan Lapisan C Cross-Check.");
+                          return;
+                        }
+                        const res = await runQuarantineCrossCheck(
+                          { provider, model },
+                          apiKey.trim(),
+                          authCtx.idToken
+                        );
+                        const fresh = await fetchAutoPipelineStatus();
+                        setAutoStatus(fresh);
+                        if (res.promoted > 0 && onRefreshSnapshot) {
+                          await onRefreshSnapshot();
+                        }
+                        setAutoMsg(
+                          `Lapisan C selesai: ${res.promoted} dipromosikan PASS, ${res.auto_rejected} otomatis ditolak, ${res.quarantine_remaining} tersisa di karantina.`
+                        );
+                      } catch (err) {
+                        setAutoMsg(err instanceof Error ? err.message : "Gagal menjalankan Lapisan C Cross-Check");
+                      } finally {
+                        setResolvingId(null);
+                      }
+                    }}
+                    className="px-2.5 py-1.5 rounded-lg bg-indigo-500/20 hover:bg-indigo-500/30 text-indigo-200 border border-indigo-400/40 text-[11px] font-bold flex items-center gap-1 disabled:opacity-50"
+                  >
+                    <ShieldCheck className="w-3.5 h-3.5" />
+                    {resolvingId === "__crosscheck__" ? "Cross-Checking..." : "Auto Cross-Check (Lapisan C)"}
+                  </button>
+
+                  {criticPassCount > 0 && (
+                    <button
+                      type="button"
+                      disabled={resolvingId !== null}
+                      onClick={async () => {
+                        setResolvingId("__approve_rec__");
+                        setAutoMsg(null);
+                        try {
+                          const authCtx = await onEnsureAuth();
+                          if (!authCtx) {
+                            setAutoMsg("Sign in dengan Google diperlukan untuk menyetujui item rekomendasi.");
+                            return;
+                          }
+                          const res = await approveRecommendedQuarantine(authCtx.idToken);
+                          const fresh = await fetchAutoPipelineStatus();
+                          setAutoStatus(fresh);
+                          if (res.approved_count > 0 && onRefreshSnapshot) {
+                            await onRefreshSnapshot();
+                          }
+                          setAutoMsg(
+                            `${res.approved_count} item Critic-PASS disetujui & diterapkan ke radar (${res.quarantine_remaining} tersisa).`
+                          );
+                        } catch (err) {
+                          setAutoMsg(err instanceof Error ? err.message : "Gagal approve rekomendasi");
+                        } finally {
+                          setResolvingId(null);
+                        }
+                      }}
+                      className="px-2.5 py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-200 border border-emerald-500/40 text-[11px] font-bold flex items-center gap-1 disabled:opacity-50"
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      {resolvingId === "__approve_rec__"
+                        ? "Menyetujui..."
+                        : `Approve Critic-PASS (${criticPassCount})`}
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    disabled={resolvingId !== null}
+                    onClick={async () => {
+                      setResolvingId("__all__");
+                      setAutoMsg(null);
+                      try {
+                        const authCtx = await onEnsureAuth();
+                        if (!authCtx) {
+                          setAutoMsg("Sign in dengan Google diperlukan untuk membersihkan karantina.");
+                          return;
+                        }
+                        const res = await clearAllQuarantine(authCtx.idToken);
+                        const fresh = await fetchAutoPipelineStatus();
+                        setAutoStatus(fresh);
+                        setAutoMsg(`${res.cleared_count} item karantina di-dismiss sekaligus.`);
+                      } catch (err) {
+                        setAutoMsg(err instanceof Error ? err.message : "Gagal dismiss all karantina");
+                      } finally {
+                        setResolvingId(null);
+                      }
+                    }}
+                    className="px-2.5 py-1.5 rounded-lg bg-rose-950/50 hover:bg-rose-900/60 text-rose-300 border border-rose-500/40 text-[11px] font-bold flex items-center gap-1 disabled:opacity-50"
+                  >
+                    <XCircle className="w-3.5 h-3.5" />
+                    {resolvingId === "__all__" ? "Membersihkan..." : `Dismiss All (${quarantineList.length})`}
+                  </button>
+                </div>
+              );
+            })()}
           </div>
 
           {(() => {
@@ -509,6 +596,7 @@ export function AIStudioTab({
                           </span>
                           <span className="text-slate-400">
                             Rule: {rec.validation.deterministic_status} | Critic: {rec.validation.critic_decision}
+                            {rec.validation.layer_c_decision ? ` | Lapisan C: ${rec.validation.layer_c_decision}` : ""}
                           </span>
                         </div>
                         <p className="font-bold text-white font-mono">{title}</p>
@@ -520,13 +608,28 @@ export function AIStudioTab({
                             ? ` • ${rec.validation.deterministic_reasons.join("; ")}`
                             : ""}
                         </p>
+                        {rec.validation.layer_c_reason && (
+                          <p className="text-[11px] text-indigo-300 flex flex-wrap items-center gap-1.5">
+                            <span>Lapisan C: {rec.validation.layer_c_reason}</span>
+                            {rec.validation.layer_c_corroborating_url && (
+                              <a
+                                href={rec.validation.layer_c_corroborating_url}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="inline-flex items-center gap-0.5 underline text-cyan-300 hover:text-cyan-200"
+                              >
+                                Sumber Pembanding <ArrowUpRight className="w-3 h-3" />
+                              </a>
+                            )}
+                          </p>
+                        )}
                       </div>
 
                       {auditTab === "quarantine" && (
                         <div className="flex items-center gap-2">
                           <button
                             type="button"
-                            disabled={resolvingId === rec.id}
+                            disabled={resolvingId !== null}
                             onClick={() => handleResolveQuarantine(rec, "approve")}
                             className="px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-[11px] flex items-center gap-1 disabled:opacity-50"
                           >
@@ -534,7 +637,7 @@ export function AIStudioTab({
                           </button>
                           <button
                             type="button"
-                            disabled={resolvingId === rec.id}
+                            disabled={resolvingId !== null}
                             onClick={() => handleResolveQuarantine(rec, "dismiss")}
                             className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-rose-900/60 text-rose-300 border border-rose-500/30 font-bold text-[11px] flex items-center gap-1 disabled:opacity-50"
                           >

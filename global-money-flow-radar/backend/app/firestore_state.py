@@ -282,3 +282,68 @@ def resolve_quarantine_entry(item_id: str, action: str) -> Tuple[Optional[Dict[s
 
     saved = persist_auto_state(state)
     return found, saved
+
+
+def apply_layer_c_quarantine_results(
+    promoted: List[Dict[str, Any]],
+    remaining: List[Dict[str, Any]],
+    rejected: List[Dict[str, Any]],
+) -> Dict[str, Any]:
+    """Menyimpan hasil Lapisan C Cross-Check atas antrean Quarantine ke Firestore."""
+    state = load_auto_state(force_remote=True)
+    now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    for it in promoted:
+        it["resolved_at_utc"] = now_iso
+        it["resolved_action"] = "layer_c_promote_pass"
+    for it in rejected:
+        it["resolved_at_utc"] = now_iso
+        it["resolved_action"] = "layer_c_auto_reject"
+
+    dedup_pass = _dedup_records(promoted + list(state.get("auto_applied_log") or []), limit=40)
+    passed_keys = {_record_dedup_key(r) for r in dedup_pass}
+    filtered_rem = [r for r in remaining if _record_dedup_key(r) not in passed_keys]
+
+    state["auto_applied_log"] = dedup_pass
+    state["quarantine_queue"] = _dedup_records(filtered_rem, limit=40)
+    state["rejected_log"] = _dedup_records(rejected + list(state.get("rejected_log") or []), limit=40)
+    return persist_auto_state(state)
+
+
+def approve_recommended_quarantine(
+    integrity_check_fn,
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], Dict[str, Any]]:
+    """
+    1-klik Approve semua item Quarantine yang Critic-nya PASS dan bebas error integritas.
+    Sekaligus membuang item dengan error integritas/double-doubt? Tidak — sisanya tetap di queue atau diproses aman.
+    """
+    state = load_auto_state(force_remote=True)
+    queue: List[Dict[str, Any]] = list(state.get("quarantine_queue") or [])
+    if not queue:
+        return [], [], state
+
+    now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    approved: List[Dict[str, Any]] = []
+    remaining: List[Dict[str, Any]] = []
+    for it in queue:
+        val = it.get("validation") or {}
+        crit_dec = str(val.get("critic_decision", "")).upper()
+        if crit_dec == "PASS" and integrity_check_fn(it) is None:
+            it["resolved_at_utc"] = now_iso
+            it["resolved_action"] = "approve_recommended"
+            val["final_decision"] = "PASS"
+            approved.append(it)
+        else:
+            remaining.append(it)
+
+    if not approved:
+        return [], remaining, state
+
+    dedup_pass = _dedup_records(approved + list(state.get("auto_applied_log") or []), limit=40)
+    passed_keys = {_record_dedup_key(r) for r in dedup_pass}
+    state["auto_applied_log"] = dedup_pass
+    state["quarantine_queue"] = _dedup_records(
+        [r for r in remaining if _record_dedup_key(r) not in passed_keys],
+        limit=40,
+    )
+    saved = persist_auto_state(state)
+    return approved, state["quarantine_queue"], saved

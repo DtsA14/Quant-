@@ -237,3 +237,47 @@ export async function clearAllQuarantine(idToken?: string): Promise<{ status: st
   }
   return res.json();
 }
+
+export async function approveRecommendedQuarantine(
+  idToken?: string
+): Promise<{ status: string; approved_count: number; quarantine_remaining: number }> {
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (idToken) headers.Authorization = `Bearer ${idToken}`;
+  const res = await fetch(`${API_BASE}/api/v1/ai/quarantine/approve-recommended`, {
+    method: "POST",
+    headers,
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: `HTTP ${res.status}` }));
+    throw new Error(err.detail || `Gagal menyetujui item rekomendasi (${res.status})`);
+  }
+  return res.json();
+}
+
+export async function runQuarantineCrossCheck(
+  payload: { provider: AIProvider; model: string },
+  apiKey: string,
+  idToken?: string
+): Promise<{
+  status: string;
+  checked: number;
+  promoted: number;
+  auto_rejected: number;
+  quarantine_remaining: number;
+}> {
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    "X-AI-Api-Key": apiKey,
+  };
+  if (idToken) headers.Authorization = `Bearer ${idToken}`;
+  const res = await fetch(`${API_BASE}/api/v1/ai/quarantine/crosscheck`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: `HTTP ${res.status}` }));
+    throw new Error(err.detail || `Gagal menjalankan Lapisan C Cross-Check (${res.status})`);
+  }
+  return res.json();
+}

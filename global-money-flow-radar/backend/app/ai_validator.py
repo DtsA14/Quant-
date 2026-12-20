@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import re
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from typing import Any, Dict, List, Literal, Optional, Tuple
@@ -11,7 +12,9 @@ from urllib.parse import urlparse
 from app.ai_assistant import (
     UNIVERSE_TICKERS,
     _call_llm_provider,
+    _deepseek_tools_search,
     _extract_json_block,
+    fetch_public_news_feed,
     run_ai_executive_brief,
     run_ai_extract,
 )
@@ -90,6 +93,15 @@ TIER_2_DOMAINS = (
     "tradingview.com",
     "investing.com",
     "nasdaq.com",
+    "nyse.com",
+    "euronext.com",
+    "londonstockexchange.com",
+    "sgx.com",
+    "hkex.com.hk",
+    "jpx.co.jp",
+    "deutsche-boerse.com",
+    "asx.com.au",
+    "tmx.com",
     "msn.com",
     "seekingalpha.com",
     "etf.com",
@@ -142,6 +154,11 @@ TIER_2_PUBLISHER_KEYWORDS = (
     "morningstar",
     "tradingview",
     "nasdaq",
+    "euronext",
+    "london stock exchange",
+    "nyse",
+    "sgx",
+    "hkex",
     "kitco",
     "investing.com",
     "marketwatch",
@@ -479,12 +496,371 @@ def run_ai_critic_audit(
 
 
 def _combine_decisions(det_status: str, critic_decision: str) -> Literal["PASS", "QUARANTINE", "REJECT"]:
-    """Gabungan konservatif: keduanya harus PASS untuk Auto-Apply; salah satu REJECT -> REJECT; sisanya QUARANTINE."""
+    """
+    Gabungan konservatif 3-lapis:
+    - Keduanya PASS -> PASS (auto-apply).
+    - Salah satu REJECT -> REJECT.
+    - Keduanya QUARANTINE (double-doubt: Rule Guard DAN AI Critic sama-sama ragu) -> otomatis REJECT agar tidak menumpuk sampah.
+    - Hanya salah satu QUARANTINE (zona abu-abu, mis. Rule QUARANTINE + Critic PASS) -> QUARANTINE (lanjut ke Lapisan C Cross-Check).
+    """
     if det_status == "REJECT" or critic_decision == "REJECT":
         return "REJECT"
     if det_status == "PASS" and critic_decision == "PASS":
         return "PASS"
+    if det_status == "QUARANTINE" and critic_decision == "QUARANTINE":
+        return "REJECT"
     return "QUARANTINE"
+
+
+_OFFICIAL_EXCHANGE_WIRE_DOMAINS = (
+    "euronext.com",
+    "londonstockexchange.com",
+    "nasdaq.com",
+    "nyse.com",
+    "sgx.com",
+    "hkex.com.hk",
+    "jpx.co.jp",
+    "deutsche-boerse.com",
+    "asx.com.au",
+    "tmx.com",
+)
+
+
+def _root_domain(url: Optional[str]) -> str:
+    if not url:
+        return ""
+    try:
+        host = (urlparse(url).hostname or "").lower()
+        if host.startswith("www."):
+            host = host[4:]
+        parts = [p for p in host.split(".") if p]
+        if len(parts) >= 3 and parts[-2] in ("co", "go", "or", "ac", "com", "net", "org"):
+            return ".".join(parts[-3:])
+        return ".".join(parts[-2:]) if len(parts) >= 2 else host
+    except Exception:
+        return ""
+
+
+def _has_hard_integrity_error(record: Dict[str, Any]) -> Optional[str]:
+    """Cek ulang pelanggaran integritas keras (HSC blacklist, skor-status bentrok, tanda +/- terbalik)."""
+    kind = str(record.get("kind", "")).lower()
+    data = record.get("data") or {}
+    val = record.get("validation") or {}
+    det_reasons = " ".join(str(r) for r in (val.get("deterministic_reasons") or [])).lower()
+    for kw in ("blacklist", "inkonsistensi", "tidak memuat angka", "terlalu lama", "tidak wajar", "kosong"):
+        if kw in det_reasons:
+            return f"Pelanggaran integritas deterministik ({kw})."
+
+    if kind == "flow_override":
+        ticker = str(data.get("ticker", "")).upper().strip()
+        if ticker in HSC_BLACKLIST_SET:
+            return f"{ticker} masuk 14 HSC Blacklist."
+        status = str(data.get("flow_20d_status", "NEUTRAL")).upper().strip()
+        score = float(data.get("flow_score", 50.0))
+        if status == "POSITIVE" and score < 60.0:
+            return f"Inkonsistensi skor: POSITIVE tapi score {score} (<60)."
+        if status == "NEGATIVE" and score > 40.0:
+            return f"Inkonsistensi skor: NEGATIVE tapi score {score} (>40)."
+        if status == "NEUTRAL" and (score < 40.0 or score > 60.0):
+            return f"Inkonsistensi skor: NEUTRAL tapi score {score} di luar 40–60."
+    elif kind == "fund_flow":
+        net_b = float(data.get("net_flow_usd_b", 0.0))
+        dim = str(data.get("dimension", "FLOW")).upper().strip()
+        if dim == "FLOW" and net_b == 0.0:
+            return "Dimensi FLOW dengan nominal 0."
+        q_low = str(data.get("evidence_quote") or "").lower()
+        has_out = bool(
+            re.search(
+                r"\b(outflows?|withdrew|withdrawals?|shed|lost|redemptions?|net\s+sell|net\s+sales|keluar|dilepas)\b|流出",
+                q_low,
+            )
+        )
+        has_in = bool(
+            re.search(
+                r"\b(inflows?|drew|attracted|took\s+in|net\s+buy|net\s+purchases?|masuk)\b|流入",
+                q_low,
+            )
+        )
+        if has_out and not has_in and net_b > 0:
+            return f"Inkonsistensi tanda: kutipan outflow tapi net_flow_usd_b positif (+${net_b}B)."
+        if has_in and not has_out and net_b < 0:
+            return f"Inkonsistensi tanda: kutipan inflow tapi net_flow_usd_b negatif (${net_b}B)."
+    return None
+
+
+def _build_crosscheck_query(record: Dict[str, Any]) -> str:
+    """Bangun query pencarian pembanding yang ringkas & bisa dishare antar item serumpun."""
+    kind = str(record.get("kind", "")).lower()
+    data = record.get("data") or {}
+    if kind == "flow_override":
+        ticker = str(data.get("ticker", "")).upper().strip()
+        base = ticker.split(".")[0].split("-")[0]
+        if ticker.endswith(".JK"):
+            return f"{base} net buy OR net sell asing BEI terbaru"
+        return f"{base} ETF OR fund flows weekly inflows outflows"
+    prov = str(data.get("provider", "")).lower()
+    if "lseg" in prov or "lipper" in prov:
+        return "LSEG Lipper global equity money market bond fund flows weekly"
+    if "bofa" in prov or "epfr" in prov or "bank of america" in prov:
+        return "BofA EPFR Flow Show equity money market bond gold crypto flows weekly"
+    if "ici" in prov:
+        return "ICI mutual fund ETF weekly flows money market"
+    if "bei" in prov or "idx" in prov:
+        return "BEI IHSG net foreign buy sell mingguan terbaru"
+    asset = str(data.get("asset_class", "fund flows"))[:40]
+    return f"{data.get('provider', '')} {asset} fund flows weekly".strip()
+
+
+def run_layer_c_crosscheck(
+    provider: Literal["deepseek", "openrouter"],
+    api_key: str,
+    model: str,
+    quarantine_items: List[Dict[str, Any]],
+    max_items: int = 16,
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], List[Dict[str, Any]], Dict[str, int]]:
+    """
+    Lapisan C: Autonomous Auto-Triage & Cross-Check Verifier.
+    1. Auto-drop (REJECT) item dengan pelanggaran integritas atau double-doubt (Rule QUARANTINE + Critic QUARANTINE).
+    2. Untuk zona abu-abu (Rule QUARANTINE + Critic PASS), jalankan pencarian verifikasi silang ke domain TIER_1/TIER_2 independen.
+    3. Judge LLM memverifikasi kecocokan angka & arah terhadap sumber independen -> PROMOTE_PASS / REJECT / KEEP_QUARANTINE.
+    """
+    if not quarantine_items:
+        return [], [], [], {"checked": 0, "promoted": 0, "auto_rejected": 0, "remaining": 0}
+
+    promoted: List[Dict[str, Any]] = []
+    remaining: List[Dict[str, Any]] = []
+    rejected: List[Dict[str, Any]] = []
+    candidates: List[Dict[str, Any]] = []
+
+    # Step 1: Deterministic Auto-Triage (0 API calls)
+    for rec in quarantine_items:
+        val = dict(rec.get("validation") or {})
+        data = rec.get("data") or {}
+        src_url = data.get("source_url")
+        # Re-evaluasi tier dengan whitelist terbaru (mis. euronext.com -> TIER_2)
+        fresh_tier = classify_source_tier(src_url, str(data.get("provider") or data.get("note") or ""))
+        if fresh_tier in ("TIER_1", "TIER_2"):
+            val["source_tier"] = fresh_tier
+        rec["validation"] = val
+
+        hard_err = _has_hard_integrity_error(rec)
+        det_st = str(val.get("deterministic_status", "QUARANTINE")).upper()
+        crit_dec = str(val.get("critic_decision", "QUARANTINE")).upper()
+
+        if hard_err:
+            val["final_decision"] = "REJECT"
+            val["layer_c_decision"] = "AUTO_REJECT_INTEGRITY"
+            val["layer_c_reason"] = f"Lapisan C Auto-Reject: {hard_err}"
+            rejected.append(rec)
+            continue
+
+        if det_st != "PASS" and crit_dec != "PASS":
+            val["final_decision"] = "REJECT"
+            val["layer_c_decision"] = "AUTO_REJECT_DOUBLE_DOUBT"
+            val["layer_c_reason"] = (
+                "Lapisan C Auto-Reject: Rule Guard dan AI Critic sama-sama tidak meloloskan item ini."
+            )
+            rejected.append(rec)
+            continue
+
+        if crit_dec == "PASS" and len(candidates) < max_items:
+            candidates.append(rec)
+        else:
+            remaining.append(rec)
+
+    if not candidates:
+        return (
+            promoted,
+            remaining,
+            rejected,
+            {
+                "checked": 0,
+                "promoted": 0,
+                "auto_rejected": len(rejected),
+                "remaining": len(remaining),
+            },
+        )
+
+    # Step 2: Deduplicated parallel web search for independent TIER_1/TIER_2 corroboration
+    query_by_id: Dict[str, str] = {str(c.get("id")): _build_crosscheck_query(c) for c in candidates}
+    unique_queries = list(dict.fromkeys(query_by_id.values()))[:6]
+
+    def _run_search(q: str) -> Tuple[str, List[Dict[str, Any]]]:
+        hits: List[Dict[str, Any]] = []
+        if provider == "deepseek" and api_key:
+            for r in _deepseek_tools_search(api_key, q, count=5):
+                url = str(r.get("url") or "").strip()
+                if not url:
+                    continue
+                auth = int(r.get("authority", -1)) if r.get("authority") is not None else -1
+                tier = classify_source_tier(url, str(r.get("site_name") or r.get("title") or ""), authority=auth)
+                if tier in ("TIER_1", "TIER_2"):
+                    hits.append(
+                        {
+                            "title": str(r.get("title") or "")[:160],
+                            "url": url,
+                            "domain": _root_domain(url),
+                            "tier": tier,
+                            "date": str(r.get("date") or ""),
+                            "snippet": str(r.get("content") or r.get("summary") or "")[:550],
+                        }
+                    )
+        else:
+            for r in fetch_public_news_feed(query=q, limit_per_feed=5):
+                url = str(r.get("link") or "").strip()
+                if not url:
+                    continue
+                tier = classify_source_tier(url, str(r.get("title") or ""))
+                if tier in ("TIER_1", "TIER_2"):
+                    hits.append(
+                        {
+                            "title": str(r.get("title") or "")[:160],
+                            "url": url,
+                            "domain": _root_domain(url),
+                            "tier": tier,
+                            "date": str(r.get("published") or ""),
+                            "snippet": str(r.get("summary") or r.get("title") or "")[:400],
+                        }
+                    )
+        return q, hits
+
+    search_results: Dict[str, List[Dict[str, Any]]] = {}
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        for q, hits in pool.map(_run_search, unique_queries):
+            search_results[q] = hits
+
+    # Siapkan payload Judge per kandidat dengan daftar sumber INDEPENDEN (domain berbeda)
+    judge_items: List[Dict[str, Any]] = []
+    indep_hits_by_id: Dict[str, List[Dict[str, Any]]] = {}
+    for c in candidates:
+        cid = str(c.get("id"))
+        data = c.get("data") or {}
+        orig_dom = _root_domain(data.get("source_url"))
+        q = query_by_id[cid]
+        all_hits = search_results.get(q) or []
+        indep = [h for h in all_hits if h["domain"] and h["domain"] != orig_dom][:4]
+        indep_hits_by_id[cid] = indep
+        judge_items.append(
+            {
+                "id": cid,
+                "kind": c.get("kind"),
+                "source_tier": (c.get("validation") or {}).get("source_tier"),
+                "original_domain": orig_dom,
+                "data": data,
+                "independent_credible_sources": indep,
+            }
+        )
+
+    # Step 3: Batched Layer C Cross-Check Judge LLM call
+    system_prompt = (
+        "Kamu adalah Layer C Cross-Check Verifier (Hakim Independen) untuk sistem Global Money Flow Radar.\n"
+        "Setiap kandidat di bawah ini sudah lolos AI Critic (isi kutipan awal valid), tetapi masih tertahan di Quarantine "
+        "karena berasal dari sumber tunggal (TIER_2 tunggal) atau sumber belum di-whitelist (TIER_3).\n"
+        "Tugasmu memeriksa `independent_credible_sources` (media TIER_1/TIER_2 dari domain berbeda yang baru dicari):\n"
+        "1. Putuskan `PROMOTE_PASS` JIKA: minimal 1 sumber independen TIER_1/TIER_2 mengonfirmasi angka, arah (+/-), dan periode terbaru yang sejalan "
+        "(ATAU untuk fund_flow yang berasal dari wire bursa resmi seperti euronext.com/nasdaq.com/londonstockexchange.com dan tidak bertentangan dengan sumber independen).\n"
+        "2. Putuskan `REJECT` JIKA: sumber independen membantah angka/arahnya, ATAU ternyata data hanya 1 hari (1D) / kumulatif YTD / proksi agregat yang tidak spesifik untuk ticker.\n"
+        "3. Putuskan `KEEP_QUARANTINE` JIKA: belum ada sumber independen yang mengonfirmasi maupun membantah, namun data tampak wajar untuk dicek manual.\n"
+        "Balas HANYA dalam JSON valid:\n"
+        "{\n"
+        '  "verdicts": [\n'
+        '    {"id": "...", "decision": "PROMOTE_PASS | REJECT | KEEP_QUARANTINE", "corroborating_url": "https://... atau null", "reason": "Alasan singkat 1 kalimat Bahasa Indonesia"}\n'
+        "  ]\n"
+        "}"
+    )
+
+    verdict_map: Dict[str, Dict[str, Any]] = {}
+    try:
+        res = _call_llm_provider(
+            provider=provider,
+            api_key=api_key,
+            model=model,
+            system_prompt=system_prompt,
+            user_prompt=json.dumps(judge_items, ensure_ascii=False),
+            enable_web_search=False,
+            expect_json=True,
+        )
+        parsed = _extract_json_block(res["content"])
+        for v in parsed.get("verdicts") or []:
+            if isinstance(v, dict) and v.get("id"):
+                dec = str(v.get("decision", "KEEP_QUARANTINE")).upper().strip()
+                if dec not in ("PROMOTE_PASS", "REJECT", "KEEP_QUARANTINE"):
+                    dec = "KEEP_QUARANTINE"
+                verdict_map[str(v["id"])] = {
+                    "decision": dec,
+                    "corroborating_url": v.get("corroborating_url"),
+                    "reason": str(v.get("reason") or "Verifikasi silang Lapisan C selesai.")[:240],
+                }
+    except Exception as exc:
+        # Fail-safe: jangan promosikan jika Judge gagal
+        for c in candidates:
+            val = c.get("validation") or {}
+            val["layer_c_decision"] = "KEEP_QUARANTINE"
+            val["layer_c_reason"] = f"Lapisan C dilewati ({str(exc)[:80]})."
+            remaining.append(c)
+        return (
+            promoted,
+            remaining,
+            rejected,
+            {
+                "checked": len(candidates),
+                "promoted": 0,
+                "auto_rejected": len(rejected),
+                "remaining": len(remaining),
+            },
+        )
+
+    # Step 4: Apply Layer C verdicts with deterministic safety guard
+    for c in candidates:
+        cid = str(c.get("id"))
+        val = c.get("validation") or {}
+        data = c.get("data") or {}
+        orig_dom = _root_domain(data.get("source_url"))
+        indep = indep_hits_by_id.get(cid) or []
+        v = verdict_map.get(
+            cid,
+            {"decision": "KEEP_QUARANTINE", "corroborating_url": None, "reason": "Tidak ada putusan Lapisan C."},
+        )
+        dec = v["decision"]
+        is_official_exchange_wire = c.get("kind") == "fund_flow" and any(
+            orig_dom == d or orig_dom.endswith("." + d) for d in _OFFICIAL_EXCHANGE_WIRE_DOMAINS
+        )
+
+        # Safety Guard: PROMOTE_PASS wajib punya bukti sumber independen TIER_1/TIER_2 (atau official exchange wire untuk fund_flow)
+        if dec == "PROMOTE_PASS" and (len(indep) >= 1 or is_official_exchange_wire):
+            corrob_url = v.get("corroborating_url") or (indep[0]["url"] if indep else data.get("source_url"))
+            val["final_decision"] = "PASS"
+            val["layer_c_decision"] = "PROMOTE_PASS"
+            val["layer_c_reason"] = v["reason"]
+            val["layer_c_corroborating_url"] = corrob_url
+            val["corroborating_sources"] = max(int(val.get("corroborating_sources") or 0), len(indep) + 1)
+            promoted.append(c)
+        elif dec == "REJECT":
+            val["final_decision"] = "REJECT"
+            val["layer_c_decision"] = "REJECT"
+            val["layer_c_reason"] = v["reason"]
+            rejected.append(c)
+        else:
+            val["final_decision"] = "QUARANTINE"
+            val["layer_c_decision"] = "KEEP_QUARANTINE"
+            val["layer_c_reason"] = (
+                v["reason"]
+                if dec != "PROMOTE_PASS"
+                else "Belum ditemukan sumber independen TIER_1/TIER_2 untuk promosi otomatis — tetap di karantina."
+            )
+            remaining.append(c)
+
+    return (
+        promoted,
+        remaining,
+        rejected,
+        {
+            "checked": len(candidates),
+            "promoted": len(promoted),
+            "auto_rejected": len(rejected),
+            "remaining": len(remaining),
+        },
+    )
 
 
 def run_validated_auto_pipeline(
@@ -499,10 +875,11 @@ def run_validated_auto_pipeline(
     enable_web_search: bool = True,
 ) -> Dict[str, Any]:
     """
-    Menjalankan pipeline otomatis 3 tahap:
+    Menjalankan pipeline otomatis 3 lapis:
     1. Collector + AI Extractor (BEI Foreign Flow &/atau Global EPFR/Lipper/ICI)
     2. Multi-Layer Validator (Lapisan A Deterministic Rule Guard + Lapisan B AI Critic)
-    3. Routing (PASS -> Auto-Apply, QUARANTINE -> Pending Queue, REJECT -> Audit Log) + Auto Executive Brief.
+    3. Lapisan C Autonomous Cross-Check Verifier (auto-triage + verifikasi silang domain independen)
+    4. Routing (PASS -> Auto-Apply, QUARANTINE -> Pending Queue, REJECT -> Audit Log) + Auto Executive Brief.
     """
     run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     tasks: List[Tuple[str, Literal["flow_override", "fund_flow"], str]] = []
@@ -624,7 +1001,26 @@ def run_validated_auto_pipeline(
             }
         )
 
-    # Tahap 3: Rebuild snapshot deterministik terbaru (termasuk yang PASS auto-apply) & buat Executive Brief
+    # Lapisan C: Autonomous Cross-Check Verifier untuk zona abu-abu (Rule QUARANTINE + Critic PASS)
+    layer_c_stats = {"checked": 0, "promoted": 0, "auto_rejected": 0, "remaining": len(quarantine_items)}
+    if quarantine_items:
+        lc_promoted, lc_remaining, lc_rejected, layer_c_stats = run_layer_c_crosscheck(
+            provider=provider,
+            api_key=api_key,
+            model=model,
+            quarantine_items=quarantine_items,
+            max_items=12,
+        )
+        for rec in lc_promoted:
+            if rec.get("kind") == "flow_override":
+                apply_override_fn(rec.get("data") or {})
+            elif rec.get("kind") == "fund_flow":
+                apply_fund_flow_fn(rec.get("data") or {})
+            auto_applied.append(rec)
+        quarantine_items = lc_remaining
+        rejected_items.extend(lc_rejected)
+
+    # Tahap 4: Rebuild snapshot deterministik terbaru (termasuk yang PASS + Layer C Promoted) & buat Executive Brief
     fresh_snapshot = snapshot_builder(base_currency=base_currency)
     brief = run_ai_executive_brief(
         provider=provider,
@@ -645,6 +1041,9 @@ def run_validated_auto_pipeline(
             "auto_applied_count": len(auto_applied),
             "quarantined_count": len(quarantine_items),
             "rejected_count": len(rejected_items),
+            "layer_c_checked": layer_c_stats.get("checked", 0),
+            "layer_c_promoted": layer_c_stats.get("promoted", 0),
+            "layer_c_rejected": layer_c_stats.get("auto_rejected", 0),
         },
         "task_summaries": task_summaries,
         "auto_applied": auto_applied,

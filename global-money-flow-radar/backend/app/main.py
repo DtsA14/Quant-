@@ -10,6 +10,8 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.ai_assistant import fetch_public_news_feed, run_ai_executive_brief, run_ai_extract
 from app.ai_validator import (
+    _has_hard_integrity_error,
+    run_layer_c_crosscheck,
     run_validated_auto_pipeline,
     validate_flow_override_deterministic,
     validate_fund_flow_deterministic,
@@ -28,6 +30,8 @@ from app.database import (
     upsert_flow_override,
 )
 from app.firestore_state import (
+    apply_layer_c_quarantine_results,
+    approve_recommended_quarantine,
     clear_quarantine_queue,
     load_auto_state,
     record_auto_pipeline_run,
@@ -43,6 +47,7 @@ from app.schemas import (
     FlowOverrideRequest,
     FundFlowEntryRequest,
     HealthResponse,
+    QuarantineCrossCheckRequest,
     QuarantineResolveRequest,
 )
 from app.ws_live import live_crypto
@@ -389,6 +394,23 @@ def trigger_ai_auto_pipeline(
         raise HTTPException(status_code=502, detail=str(exc))
 
 
+def _apply_validated_record(rec: Dict[str, Any], tag: str = "[Approved Quarantine]") -> None:
+    data = rec.get("data") or {}
+    if rec.get("kind") == "flow_override" and data.get("ticker"):
+        upsert_flow_override(
+            ticker=str(data["ticker"]).upper(),
+            flow_score=float(data.get("flow_score", 50.0)),
+            flow_20d_status=str(data.get("flow_20d_status", "NEUTRAL")),
+            fundamental_score=data.get("fundamental_score"),
+            note=f"{tag} {data.get('note', '')}",
+            source_url=data.get("source_url"),
+        )
+        cache.invalidate_prefix("radar:snapshot:")
+    elif rec.get("kind") == "fund_flow" and data.get("provider"):
+        add_fund_flow_entry(data)
+        cache.invalidate_prefix("radar:snapshot:")
+
+
 @app.post("/api/v1/ai/quarantine/clear", tags=["AI & News"])
 def clear_all_quarantine_items(
     _caller: Optional[Dict[str, Any]] = Depends(verify_mutation_auth),
@@ -396,6 +418,68 @@ def clear_all_quarantine_items(
     """Menolak (dismiss) seluruh item pending di Quarantine Queue dalam 1 klik."""
     cleared, _updated = clear_quarantine_queue()
     return {"status": "cleared", "cleared_count": cleared}
+
+
+@app.post("/api/v1/ai/quarantine/approve-recommended", tags=["AI & News"])
+def approve_all_recommended_quarantine(
+    _caller: Optional[Dict[str, Any]] = Depends(verify_mutation_auth),
+) -> Dict[str, Any]:
+    """1-klik menyetujui seluruh item Quarantine yang Critic-nya PASS & bebas pelanggaran integritas."""
+    approved, remaining, _updated = approve_recommended_quarantine(_has_hard_integrity_error)
+    for rec in approved:
+        _apply_validated_record(rec, tag="[Approved Critic-PASS]")
+    return {
+        "status": "approved_recommended",
+        "approved_count": len(approved),
+        "quarantine_remaining": len(remaining),
+    }
+
+
+@app.post("/api/v1/ai/quarantine/crosscheck", tags=["AI & News"])
+def run_quarantine_layer_c_crosscheck(
+    req: QuarantineCrossCheckRequest,
+    x_ai_api_key: Optional[str] = Header(default=None, alias="X-AI-Api-Key"),
+    _caller: Optional[Dict[str, Any]] = Depends(verify_mutation_auth),
+) -> Dict[str, Any]:
+    """
+    Menjalankan Lapisan C (Auto-Triage + Cross-Check Verifier ke domain TIER_1/TIER_2 independen)
+    terhadap seluruh item pending di Quarantine Queue sekarang juga.
+    """
+    if not x_ai_api_key:
+        raise HTTPException(
+            status_code=400,
+            detail="Header X-AI-Api-Key wajib diisi untuk menjalankan Lapisan C Cross-Check Verifier.",
+        )
+    state = load_auto_state(force_remote=True)
+    queue = list(state.get("quarantine_queue") or [])
+    if not queue:
+        return {
+            "status": "empty",
+            "checked": 0,
+            "promoted": 0,
+            "auto_rejected": 0,
+            "quarantine_remaining": 0,
+        }
+    try:
+        promoted, remaining, rejected, stats = run_layer_c_crosscheck(
+            provider=req.provider,
+            api_key=x_ai_api_key,
+            model=req.model,
+            quarantine_items=queue,
+            max_items=20,
+        )
+        for rec in promoted:
+            _apply_validated_record(rec, tag="[Layer C Verified]")
+        saved = apply_layer_c_quarantine_results(promoted, remaining, rejected)
+        return {
+            "status": "completed",
+            "checked": stats.get("checked", 0),
+            "promoted": len(promoted),
+            "auto_rejected": len(rejected),
+            "quarantine_remaining": len(saved.get("quarantine_queue") or []),
+        }
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
 
 
 @app.post("/api/v1/ai/quarantine/{item_id}/resolve", tags=["AI & News"])
@@ -410,20 +494,7 @@ def resolve_quarantine_item(
         raise HTTPException(status_code=404, detail=f"Item karantina '{item_id}' tidak ditemukan.")
 
     if req.action == "approve":
-        data = found.get("data") or {}
-        if found.get("kind") == "flow_override" and data.get("ticker"):
-            upsert_flow_override(
-                ticker=str(data["ticker"]).upper(),
-                flow_score=float(data.get("flow_score", 50.0)),
-                flow_20d_status=str(data.get("flow_20d_status", "NEUTRAL")),
-                fundamental_score=data.get("fundamental_score"),
-                note=f"[Approved Quarantine] {data.get('note', '')}",
-                source_url=data.get("source_url"),
-            )
-            cache.invalidate_prefix("radar:snapshot:")
-        elif found.get("kind") == "fund_flow" and data.get("provider"):
-            add_fund_flow_entry(data)
-            cache.invalidate_prefix("radar:snapshot:")
+        _apply_validated_record(found, tag="[Approved Quarantine]")
 
     return {
         "status": req.action,
