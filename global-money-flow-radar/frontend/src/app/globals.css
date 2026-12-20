@@ -5,6 +5,7 @@
 :root {
   color-scheme: dark;
   --surface-canvas: #070b14;
+  --surface-sidebar: #0a101d;
   --surface-card: #0e1626;
   --surface-elevated: #131e33;
   --border-subtle: rgba(148, 163, 184, 0.14);
@@ -12,15 +13,38 @@
   --accent-emerald: #10b981;
 }
 
+html,
+body {
+  overflow-x: clip;
+}
+
 body {
   background-color: var(--surface-canvas);
-  background-image: radial-gradient(ellipse 80% 40% at 50% -10%, rgba(16, 185, 129, 0.08), transparent 65%);
+  background-image: radial-gradient(ellipse 80% 38% at 50% -10%, rgba(16, 185, 129, 0.08), transparent 65%);
   color: #e2e8f0;
   font-feature-settings: "cv02", "cv03", "cv04", "cv11";
 }
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
+}
+
+/* Clean keyboard-only focus rings — prevents harsh white outlines after mouse clicks */
+button:focus:not(:focus-visible),
+a:focus:not(:focus-visible),
+summary:focus:not(:focus-visible),
+select:focus:not(:focus-visible) {
+  outline: none;
+}
+
+button:focus-visible,
+a:focus-visible,
+summary:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  outline: 2px solid rgba(16, 185, 129, 0.7);
+  outline-offset: 2px;
 }
 
 .surface-card,
@@ -30,73 +54,25 @@ body {
   box-shadow: 0 1px 0 rgba(255, 255, 255, 0.04) inset, 0 8px 24px -16px rgba(0, 0, 0, 0.6);
 }
 
-/* Modern Web Guidance: Single-row scrollable tablist with smooth scroll-driven edge fades */
-@property --fade-start {
-  syntax: "<length>";
-  inherits: false;
-  initial-value: 0px;
+.surface-sidebar {
+  background-color: var(--surface-sidebar);
+  border-color: var(--border-subtle);
 }
 
-@property --fade-end {
-  syntax: "<length>";
-  inherits: false;
-  initial-value: 0px;
-}
-
-.tab-scroller {
-  display: flex;
-  align-items: center;
-  overflow-x: auto;
+/* Hide scrollbars cleanly for horizontal pill rows */
+.no-scrollbar {
   scrollbar-width: none;
-  scroll-snap-type: inline proximity;
-  scroll-padding-inline: 1.5rem;
-  --fade-size: 2rem;
 }
-
-.tab-scroller::-webkit-scrollbar {
+.no-scrollbar::-webkit-scrollbar {
   display: none;
 }
 
-@supports (animation-timeline: scroll(self inline)) {
-  .tab-scroller {
-    mask:
-      linear-gradient(black, black) no-clip subtract,
-      linear-gradient(to right, black, transparent) 0 0 / var(--fade-start) 100% no-repeat no-clip,
-      linear-gradient(to right, transparent, black) 100% 0 / var(--fade-end) 100% no-repeat no-clip;
-    animation: reveal-fade-start linear both, hide-fade-end linear both;
-    animation-timeline: scroll(self inline);
-    animation-range: 0 var(--fade-size), calc(100% - var(--fade-size)) 100%;
-  }
+/* Mobile safe-area bottom inset helper */
+.pb-safe {
+  padding-bottom: max(0.375rem, env(safe-area-inset-bottom));
 }
 
-@keyframes reveal-fade-start {
-  to {
-    --fade-start: var(--fade-size);
-  }
-}
-
-@keyframes hide-fade-end {
-  from {
-    --fade-end: var(--fade-size);
-  }
-}
-
-/* Accessible selected tab indicator (border underline via ::after — WCAG 1.4.1 & Forced Colors safe) */
-.nav-tab {
-  position: relative;
-  flex: none;
-  scroll-snap-align: start;
-}
-
-.nav-tab[aria-selected="true"]::after {
-  content: "";
-  position: absolute;
-  inset: auto 0.5rem 0;
-  border-block-end: 2px solid var(--accent-emerald);
-  border-radius: 2px;
-}
-
-/* Modern Web Guidance: Smooth native <details> disclosure accordion */
+/* Smooth native <details> disclosure accordion */
 details.disclosure {
   border: 1px solid var(--border-subtle);
   border-radius: 0.75rem;
@@ -149,7 +125,7 @@ details.disclosure[open] > summary::before {
   }
 }
 
-/* Subtle slim scrollbars for tables & panels */
+/* Subtle slim scrollbars for desktop tables & panels */
 .slim-scroll {
   scrollbar-width: thin;
   scrollbar-color: rgba(148, 163, 184, 0.28) transparent;
