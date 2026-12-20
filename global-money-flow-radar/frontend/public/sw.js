@@ -1,4 +1,4 @@
-const CACHE_NAME = "macro-radar-pwa-v4";
+const CACHE_NAME = "macro-radar-pwa-v5";
 const STATIC_ASSETS = ["/manifest.json", "/icon.svg"];
 
 self.addEventListener("install", (event) => {
@@ -18,22 +18,27 @@ self.addEventListener("activate", (event) => {
 });
 
 self.addEventListener("fetch", (event) => {
+  // Jangan pernah intercept request non-GET (POST AI/override/quarantine), cross-origin, atau /api/*
+  if (event.request.method !== "GET") return;
   const url = new URL(event.request.url);
-  // Network-first untuk navigasi HTML & panggilan API agar rilis baru & data selalu segar
-  if (event.request.mode === "navigate" || url.pathname.startsWith("/api/")) {
+  if (url.origin !== self.location.origin || url.pathname.startsWith("/api/")) return;
+
+  // Network-first untuk navigasi HTML agar rilis baru selalu segar
+  if (event.request.mode === "navigate") {
     event.respondWith(
       fetch(event.request)
         .then((res) => {
-          if (event.request.method === "GET" && res.ok && event.request.mode === "navigate") {
+          if (res.ok) {
             const clone = res.clone();
             caches.open(CACHE_NAME).then((c) => c.put(event.request, clone));
           }
           return res;
         })
-        .catch(() => caches.match(event.request))
+        .catch(async () => (await caches.match(event.request)) || Response.error())
     );
     return;
   }
+
   event.respondWith(
     caches.match(event.request).then((cached) => cached || fetch(event.request))
   );
