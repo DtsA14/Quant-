@@ -1,10 +1,23 @@
 import type { Metadata, Viewport } from "next";
+import { JetBrains_Mono, Plus_Jakarta_Sans } from "next/font/google";
 import "./globals.css";
 import { SwRegister } from "@/components/SwRegister";
 
+const jakarta = Plus_Jakarta_Sans({
+  subsets: ["latin"],
+  variable: "--font-sans",
+  display: "swap",
+});
+
+const jetbrainsMono = JetBrains_Mono({
+  subsets: ["latin"],
+  variable: "--font-mono",
+  display: "swap",
+});
+
 export const metadata: Metadata = {
-  title: "Global Money Flow & Capital Rotation Radar",
-  description: "Terminal intelijen arus modal lintas aset & rotasi kapital deterministik (PRD v1.1 PWA).",
+  title: "Money Flow Radar — Intelijen Arus Modal & Rotasi Aset",
+  description: "Pantauan arus modal global, saham Indonesia, obligasi SBN, dan ringkasan harian untuk investor.",
   manifest: "/manifest.json",
   icons: {
     icon: "/icon.svg",
@@ -12,20 +25,20 @@ export const metadata: Metadata = {
   appleWebApp: {
     capable: true,
     statusBarStyle: "black-translucent",
-    title: "MacroRadar",
+    title: "MoneyFlow",
   },
 };
 
 export const viewport: Viewport = {
-  themeColor: "#050911",
+  themeColor: "#070b14",
   width: "device-width",
   initialScale: 1,
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="id" className="dark">
-      <body className="min-h-screen antialiased selection:bg-emerald-500/30 selection:text-emerald-200">
+    <html lang="id" className={`dark ${jakarta.variable} ${jetbrainsMono.variable}`}>
+      <body className="min-h-screen font-sans antialiased selection:bg-emerald-500/25 selection:text-emerald-100">
         <SwRegister />
         {children}
       </body>

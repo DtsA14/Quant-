@@ -10,9 +10,7 @@ import {
   Calculator,
   Calendar,
   CheckSquare,
-  Cloud,
   Database,
-  Info,
   Layers,
   LogIn,
   LogOut,
@@ -21,13 +19,12 @@ import {
   Sliders,
   Sparkles,
   Upload,
-  Wifi,
-  WifiOff,
 } from "lucide-react";
 import { onAuthStateChanged, type User } from "firebase/auth";
 import {
   API_BASE,
   calculateBondMath,
+  fetchAutoPipelineStatus,
   fetchHealth,
   fetchHistory,
   fetchSnapshot,
@@ -46,6 +43,23 @@ import {
   signInWithGoogle,
   signOutUser,
 } from "@/lib/firebase";
+import {
+  formatAlertTypeLabel,
+  formatBucketLabel,
+  formatConfidenceLabel,
+  formatFlowStatusLabel,
+  formatIdrBillions,
+  formatIdrTrillions,
+  formatMacroMetricLabel,
+  formatNotifLabel,
+  formatPrice,
+  formatProviderShort,
+  formatShortDate,
+  formatUnitClean,
+  formatUsdBillions,
+  formatVerdictLabel,
+  formatWibTime,
+} from "@/lib/format";
 import { AIStudioTab } from "@/components/AIStudioTab";
 import { FlowReconciliationChart, RadarScoresChart } from "@/components/RadarCharts";
 import type {
@@ -62,25 +76,26 @@ import type {
 } from "@/types/radar";
 
 type TabId = "radar" | "flows_lab" | "matrix_4d" | "indonesia" | "alerts" | "ai_studio";
+type SortKey = "opportunity" | "momentum" | "risk_low";
 
 const CHECKLIST_ITEMS = {
   daily: [
-    { id: "m1", text: "US 10Y (ambang 4,70% / 5,15%) & Kurva 10Y–2Y" },
-    { id: "m2", text: "SOFR–IORB Spread (<+20 bps) & Standing Repo Facility (SRF)" },
-    { id: "m3", text: "Arus Asing Harian BEI (cek konfirmasi >=5 sesi di BMRI/BBCA/ADRO)" },
-    { id: "m4", text: "USD/IDR & Harga aktual instrumen watchlist (tanpa data stale >2 hari)" },
+    { id: "m1", text: "Pantau Yield Obligasi AS 10 Thn (ambang 4,70% – 5,15%) & kurva 10Y–2Y" },
+    { id: "m2", text: "Cek ketegangan likuiditas dolar (Spread SOFR–IORB < 20 bps)" },
+    { id: "m3", text: "Tinjau arus asing harian BEI (konfirmasi minimal 5 sesi di bank besar & komoditas)" },
+    { id: "m4", text: "Periksa kurs USD/IDR & pastikan harga saham watchlist sudah terbaru" },
   ],
   weekly: [
-    { id: "m5", text: "ICI US MMF (Kamis): pisahkan Stock ($8T+) vs Weekly Flow" },
-    { id: "m6", text: "Rekonsiliasi BofA (EPFR) vs LSEG (Lipper) setiap Jumat" },
-    { id: "m7", text: "CFTC COT Disaggregated (52W & 3Y): Emas, Tembaga, WTI" },
-    { id: "m8", text: "Suplai Stablecoin DefiLlama (7D/30D) & US High Yield OAS (<400 bps)" },
+    { id: "m5", text: "Laporan Dana Pasar Uang AS (ICI, Kamis): pisahkan total saldo vs arus mingguan" },
+    { id: "m6", text: "Bandingkan arus dana global BofA (EPFR) vs LSEG (Lipper) setiap Jumat" },
+    { id: "m7", text: "Cek posisi institusi CFTC (52 minggu & 3 tahun) di Emas, Tembaga, dan Minyak" },
+    { id: "m8", text: "Pantau pertumbuhan kapitalisasi Stablecoin global & risiko kredit global" },
   ],
   monthly: [
-    { id: "m9", text: "DJPPR Kemenkeu: Kepemilikan Asing SBN (Stock vs perubahan MoM)" },
-    { id: "m10", text: "Bank Indonesia: Cadangan Devisa & RDG BI-Rate / Operasi SRBI" },
-    { id: "m11", text: "World Gold Council: Pembelian fisik Bank Sentral & arus ETF" },
-    { id: "m12", text: "Progres OJK/BEI & kalender review MSCI Indonesia / FTSE Russell" },
+    { id: "m9", text: "Data DJPPR Kemenkeu: kepemilikan asing di SBN & perubahan bulanannya" },
+    { id: "m10", text: "Bank Indonesia: cadangan devisa, keputusan BI-Rate & imbal hasil SRBI" },
+    { id: "m11", text: "World Gold Council: tren pembelian emas bank sentral & arus ETF emas" },
+    { id: "m12", text: "Kalender review indeks MSCI Indonesia & FTSE Russell" },
   ],
 };
 
@@ -90,19 +105,20 @@ export default function HomePage() {
   const [baseCurrency, setBaseCurrency] = useState<BaseCurrency>("IDR");
   const [activeTab, setActiveTab] = useState<TabId>("radar");
   const [snapshot, setSnapshot] = useState<RadarSnapshot | null>(null);
-  const [health, setHealth] = useState<HealthStatus | null>(null);
+  const [_health, setHealth] = useState<HealthStatus | null>(null);
   const [history, setHistory] = useState<SnapshotHistoryItem[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
+  const [quarantineBadge, setQuarantineBadge] = useState<number>(0);
 
   // Live WebSocket state (dengan exponential backoff)
   const [wsConnected, setWsConnected] = useState<boolean>(false);
   const [liveTicks, setLiveTicks] = useState<Record<string, LiveTick>>({});
 
-  // Radar filter & detail modal state
+  // Radar filter, sort & detail modal state
   const [bucketFilter, setBucketFilter] = useState<string>("ALL");
   const [verdictFilter, setVerdictFilter] = useState<string>("ALL");
-  const [showFormulaLegend, setShowFormulaLegend] = useState<boolean>(false);
+  const [sortBy, setSortBy] = useState<SortKey>("opportunity");
   const [selectedInst, setSelectedInst] = useState<InstrumentItem | null>(null);
 
   // Bond Math Calculator state (termasuk accrued_interest_pct sesuai PRD v1.1 §6C)
@@ -293,19 +309,21 @@ export default function HomePage() {
       setLoading(true);
       setError(null);
       try {
-        const [snap, h, hist] = await Promise.all([
+        const [snap, h, hist, autoSt] = await Promise.all([
           fetchSnapshot(baseCurrency, force),
           fetchHealth().catch(() => null),
           fetchHistory(10).catch(() => []),
+          fetchAutoPipelineStatus().catch(() => null),
         ]);
         setSnapshot(snap);
         if (h) setHealth(h);
         setHistory(hist);
+        if (autoSt) setQuarantineBadge((autoSt.quarantine_queue || []).length);
         if (snap.fixed_income_sbn?.length > 0) {
           setBondResult((prev) => prev || snap.fixed_income_sbn[0]);
         }
       } catch (err) {
-        setError(err instanceof Error ? err.message : "Gagal terhubung ke backend FastAPI");
+        setError(err instanceof Error ? err.message : "Gagal terhubung ke server data");
       } finally {
         setLoading(false);
       }
@@ -375,10 +393,12 @@ export default function HomePage() {
     if (verdictFilter === "BUY") list = list.filter((i) => i.verdict.startsWith("BUY"));
     else if (verdictFilter === "WATCH") list = list.filter((i) => i.verdict.startsWith("WATCH"));
     else if (verdictFilter === "WAIT") list = list.filter((i) => i.verdict.startsWith("WAIT"));
-    return [...list].sort(
-      (a, b) => (b.scores.opportunity_score ?? -1) - (a.scores.opportunity_score ?? -1)
-    );
-  }, [snapshot, bucketFilter, verdictFilter]);
+    return [...list].sort((a, b) => {
+      if (sortBy === "momentum") return (b.scores.momentum_score ?? -1) - (a.scores.momentum_score ?? -1);
+      if (sortBy === "risk_low") return (a.scores.risk_score ?? 999) - (b.scores.risk_score ?? 999);
+      return (b.scores.opportunity_score ?? -1) - (a.scores.opportunity_score ?? -1);
+    });
+  }, [snapshot, bucketFilter, verdictFilter, sortBy]);
 
   const verdictCounts = useMemo(() => {
     const inst = snapshot?.instruments || [];
@@ -623,20 +643,20 @@ export default function HomePage() {
 
   const verdictBadge = (verdict: string) => {
     if (verdict.startsWith("BUY"))
-      return "bg-emerald-500/20 text-emerald-300 border-emerald-500/40";
+      return "bg-emerald-500/15 text-emerald-300 border-emerald-500/30";
     if (verdict.startsWith("WATCH"))
-      return "bg-cyan-500/20 text-cyan-300 border-cyan-500/40";
-    return "bg-rose-500/20 text-rose-300 border-rose-500/40";
+      return "bg-sky-500/15 text-sky-300 border-sky-500/30";
+    return "bg-rose-500/15 text-rose-300 border-rose-500/30";
   };
 
   const plumbingOrder = [
-    { key: "ust_10y", label: "UST 10Y", suffix: "%", stress: (v: number) => v >= 5.0 },
-    { key: "curve_10y_2y", label: "10Y–2Y", suffix: "%", stress: (v: number) => v < 0 },
-    { key: "sofr_effr_spread_bps", label: "SOFR–EFFR", suffix: " bps", stress: (v: number) => v >= 15 },
-    { key: "on_rrp", label: "ON RRP", suffix: "B", stress: (v: number) => v < 10 },
-    { key: "ofr_fsi", label: "OFR FSI", suffix: "", stress: (v: number) => v >= 1.5 },
-    { key: "dxy", label: "DXY", suffix: "", stress: (v: number) => v >= 107 },
-    { key: "usdidr", label: "USD/IDR", suffix: "", stress: (v: number) => v >= 18500 },
+    { key: "ust_10y", label: "Obligasi AS 10Y", suffix: "%", stress: (v: number) => v >= 5.0 },
+    { key: "curve_10y_2y", label: "Kurva 10Y–2Y", suffix: "%", stress: (v: number) => v < 0 },
+    { key: "sofr_effr_spread_bps", label: "Spread SOFR", suffix: " bps", stress: (v: number) => v >= 15 },
+    { key: "on_rrp", label: "Reverse Repo", suffix: "B", stress: (v: number) => v < 10 },
+    { key: "ofr_fsi", label: "Stres Pasar", suffix: "", stress: (v: number) => v >= 1.5 },
+    { key: "dxy", label: "Indeks Dolar", suffix: "", stress: (v: number) => v >= 107 },
+    { key: "usdidr", label: "USD / IDR", suffix: "", stress: (v: number) => v >= 18500 },
     { key: "stablecoin_mcap", label: "Stablecoin", suffix: "B", stress: () => false },
   ];
 
@@ -644,41 +664,87 @@ export default function HomePage() {
     CHECKLIST_ITEMS.daily.length + CHECKLIST_ITEMS.weekly.length + CHECKLIST_ITEMS.monthly.length;
   const doneChecklistCount = Object.values(checkedMap).filter(Boolean).length;
 
+  const navTabs: { id: TabId; label: string; icon: React.ComponentType<{ className?: string }>; badge?: number }[] = [
+    { id: "radar", label: "Radar", icon: Activity },
+    { id: "flows_lab", label: "Arus Dana", icon: BarChart3 },
+    { id: "matrix_4d", label: "Makro & COT", icon: Layers },
+    { id: "indonesia", label: "Indonesia & SBN", icon: Calculator },
+    { id: "alerts", label: "Peringatan", icon: Bell, badge: snapshot?.alert_triggers?.length || 0 },
+    { id: "ai_studio", label: "Ringkasan AI", icon: Sparkles, badge: quarantineBadge },
+  ];
+
   return (
     <div className="min-h-screen flex flex-col">
-      {/* MODULE 1: GLOBAL PULSE & REGIME HEADER */}
-      <header className="sticky top-0 z-40 border-b border-terminal-border bg-terminal-bg/95 backdrop-blur-md">
-        <div className="max-w-7xl mx-auto px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <div className="w-9 h-9 rounded-lg bg-gradient-to-br from-emerald-500 to-cyan-500 flex items-center justify-center font-mono font-bold text-slate-950 text-sm">
-              MR
+      {/* COMPACT SINGLE-ROW STICKY HEADER (<10% viewport height, zero scrollbars on desktop) */}
+      <header className="sticky top-0 z-40 border-b border-slate-800/80 bg-[#070b14]/92 backdrop-blur-md">
+        <div className="max-w-7xl mx-auto px-4 h-16 flex items-center justify-between gap-4">
+          {/* Brand */}
+          <div className="flex items-center gap-2.5 shrink-0">
+            <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-emerald-400 to-teal-500 flex items-center justify-center font-mono font-bold text-slate-950 text-xs shadow-sm">
+              MF
             </div>
-            <div>
-              <h1 className="text-sm sm:text-base font-bold text-white flex flex-wrap items-center gap-2">
-                GLOBAL MONEY FLOW RADAR
-                <span className="px-2 py-0.5 rounded text-[10px] font-mono bg-emerald-500/15 text-emerald-300 border border-emerald-500/40">
-                  {snapshot?.meta.mode || "CONNECTING"}
-                </span>
-                <span className="px-1.5 py-0.5 rounded text-[10px] font-mono bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">
-                  PRD v1.1
-                </span>
+            <div className="leading-tight">
+              <h1 className="text-sm font-bold text-white tracking-tight flex items-center gap-1.5">
+                Money Flow Radar
+                <span
+                  className={`w-2 h-2 rounded-full ${wsConnected ? "bg-emerald-400" : "bg-slate-600"}`}
+                  title={wsConnected ? "Data pasar terhubung real-time" : "Memuat koneksi pasar"}
+                />
               </h1>
-              <p className="text-[11px] text-slate-400 font-mono">
-                Update: {snapshot?.meta.generated_at_utc || "-"} &bull; DB: {health?.database_backend || "-"} &bull; Cache: {health?.cache_backend || "-"}
+              <p className="text-[11px] text-slate-400 hidden sm:block">
+                {snapshot?.meta.generated_at_utc ? `Diperbarui ${formatWibTime(snapshot.meta.generated_at_utc)}` : "Memuat data pasar..."}
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
-            <div className="flex rounded-lg border border-terminal-border bg-slate-900 p-0.5 text-xs font-mono">
+          {/* Primary Single-Row Tabs (Desktop center) */}
+          <nav
+            role="tablist"
+            aria-label="Navigasi utama"
+            className="hidden lg:flex items-center gap-1 h-full"
+          >
+            {navTabs.map((t) => {
+              const Icon = t.icon;
+              const active = activeTab === t.id;
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => setActiveTab(t.id)}
+                  className={`nav-tab h-full px-3 text-xs font-semibold transition flex items-center gap-1.5 ${
+                    active ? "text-white" : "text-slate-400 hover:text-slate-200"
+                  }`}
+                >
+                  <Icon className={`w-3.5 h-3.5 ${active ? "text-emerald-400" : "text-slate-500"}`} />
+                  <span>{t.label}</span>
+                  {t.badge != null && t.badge > 0 && (
+                    <span
+                      className={`px-1.5 py-0.2 rounded-full text-[10px] font-mono tabular-nums ${
+                        t.id === "ai_studio"
+                          ? "bg-amber-500/20 text-amber-300"
+                          : "bg-emerald-500/15 text-emerald-300"
+                      }`}
+                    >
+                      {t.badge}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </nav>
+
+          {/* Right Utilities */}
+          <div className="flex items-center gap-2 shrink-0">
+            <div className="flex rounded-lg border border-slate-800 bg-slate-900/90 p-0.5 text-xs font-medium">
               {(["IDR", "USD"] as BaseCurrency[]).map((ccy) => (
                 <button
                   key={ccy}
+                  type="button"
                   onClick={() => setBaseCurrency(ccy)}
-                  className={`px-2.5 py-1 rounded-md font-bold transition ${
-                    baseCurrency === ccy
-                      ? "bg-emerald-500/25 text-emerald-300"
-                      : "text-slate-400 hover:text-white"
+                  className={`px-2.5 py-1 rounded-md transition ${
+                    baseCurrency === ccy ? "bg-emerald-500/20 text-emerald-300 font-semibold" : "text-slate-400 hover:text-white"
                   }`}
                 >
                   {ccy}
@@ -686,74 +752,111 @@ export default function HomePage() {
               ))}
             </div>
 
-            <span
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-mono border ${
-                wsConnected
-                  ? "bg-emerald-500/10 text-emerald-300 border-emerald-500/30"
-                  : "bg-slate-900 text-slate-400 border-slate-700"
-              }`}
-            >
-              {wsConnected ? <Wifi className="w-3.5 h-3.5" /> : <WifiOff className="w-3.5 h-3.5" />}
-              {wsConnected ? "WS LIVE" : "WS OFF"}
-            </span>
-
             <button
+              type="button"
               onClick={() => loadData(true)}
               disabled={loading}
-              className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 flex items-center gap-1.5 disabled:opacity-50"
+              aria-label="Segarkan data pasar"
+              title="Segarkan data pasar"
+              className="p-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-800 transition disabled:opacity-50"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
-              Refresh
             </button>
 
             {user ? (
-              <div className="flex items-center gap-1.5">
-                <span className="hidden md:inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-mono bg-emerald-500/10 text-emerald-300 border border-emerald-500/30">
-                  <Cloud className="w-3.5 h-3.5" />
-                  {firestoreSynced ? "Firestore Synced" : user.email?.split("@")[0]}
-                </span>
-                <button
-                  onClick={() => signOutUser()}
-                  title={`Sign out (${user.email})`}
-                  className="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-700 flex items-center gap-1"
-                >
-                  <LogOut className="w-3.5 h-3.5" />
-                  Out
-                </button>
-              </div>
+              <button
+                type="button"
+                onClick={() => signOutUser()}
+                title={
+                  firestoreSynced
+                    ? `Masuk sebagai ${user.email} (tersinkronisasi) — klik untuk keluar`
+                    : `Masuk sebagai ${user.email} — klik untuk keluar`
+                }
+                className="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-slate-900 hover:bg-slate-800 text-slate-200 border border-slate-800 flex items-center gap-1.5 transition"
+              >
+                <span className="w-2 h-2 rounded-full bg-emerald-400" />
+                <span className="hidden sm:inline max-w-[90px] truncate">{user.email?.split("@")[0]}</span>
+                <LogOut className="w-3.5 h-3.5 text-slate-400" />
+              </button>
             ) : (
               <button
+                type="button"
                 onClick={handleGoogleSignIn}
-                className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/40 flex items-center gap-1.5"
+                className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-500 hover:bg-emerald-400 text-slate-950 flex items-center gap-1.5 transition"
               >
                 <LogIn className="w-3.5 h-3.5" />
-                Sign In
+                Masuk
               </button>
             )}
           </div>
         </div>
 
+        {/* Mobile / Tablet Single-Row Scrollable Tab Bar (smooth edge fades, zero visible scrollbar) */}
+        <div className="lg:hidden border-t border-slate-800/70">
+          <nav role="tablist" aria-label="Navigasi utama" className="tab-scroller px-3">
+            {navTabs.map((t) => {
+              const Icon = t.icon;
+              const active = activeTab === t.id;
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => setActiveTab(t.id)}
+                  className={`nav-tab py-2.5 px-3 text-xs font-semibold transition flex items-center gap-1.5 ${
+                    active ? "text-white" : "text-slate-400"
+                  }`}
+                >
+                  <Icon className={`w-3.5 h-3.5 ${active ? "text-emerald-400" : "text-slate-500"}`} />
+                  <span>{t.label}</span>
+                  {t.badge != null && t.badge > 0 && (
+                    <span className="px-1.5 rounded-full text-[10px] font-mono bg-emerald-500/15 text-emerald-300">
+                      {t.badge}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </nav>
+        </div>
+
         {(authError || (isEmbedded && !user)) && (
-          <div className="border-t border-amber-500/30 bg-amber-950/30">
-            <div className="max-w-7xl mx-auto px-4 py-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-amber-200">
-              <span>{authError || "Untuk Google Sign-In & sinkronisasi Firestore, buka langsung di browser utama."}</span>
+          <div className="border-t border-amber-500/25 bg-amber-950/30">
+            <div className="max-w-7xl mx-auto px-4 py-1.5 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-200">
+              <span>{authError || "Untuk masuk dengan akun Google & menyimpan perubahan, buka langsung di tab browser baru."}</span>
               <a
                 href={typeof window !== "undefined" ? window.location.href : "https://money-flow-radar.cloud.run"}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="font-mono font-bold underline text-amber-300 hover:text-white"
+                className="font-semibold underline text-amber-300 hover:text-white"
               >
-                Open in Browser to Sign In
+                Buka di Tab Baru
               </a>
             </div>
           </div>
         )}
+      </header>
 
-        {/* PLUMBING STRESS KPI STRIP */}
-        {snapshot?.macro_plumbing && (
-          <div className="border-t border-slate-800/70 bg-slate-950/70">
-            <div className="max-w-7xl mx-auto px-4 py-2 overflow-x-auto">
-              <div className="flex items-center gap-2.5 min-w-max">
+      <main className="max-w-7xl w-full mx-auto px-4 py-6 space-y-6 flex-1">
+        {error && (
+          <div className="surface-card rounded-2xl p-4 border-rose-500/35 flex items-start gap-3 text-sm text-rose-200">
+            <AlertTriangle className="w-5 h-5 text-rose-400 shrink-0 mt-0.5" />
+            <div>
+              <p className="font-semibold text-rose-200">Koneksi Data Pasar Terganggu</p>
+              <p className="text-xs text-rose-300/90 mt-0.5">
+                {error} ({API_BASE || "proxy lokal"}). Coba klik tombol segarkan di kanan atas.
+              </p>
+            </div>
+          </div>
+        )}
+
+        {/* ==================== TAB 1: RADAR & SINYAL ==================== */}
+        {activeTab === "radar" && (
+          <section className="space-y-6">
+            {/* Scrollable Market Pulse Grid (Clean, zero horizontal scrollbar) */}
+            {snapshot?.macro_plumbing && (
+              <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2.5">
                 {plumbingOrder.map((item) => {
                   const m = snapshot.macro_plumbing[item.key];
                   if (!m || typeof m !== "object" || m.value == null) return null;
@@ -761,218 +864,140 @@ export default function HomePage() {
                   return (
                     <div
                       key={item.key}
-                      className={`px-2.5 py-1 rounded-lg border font-mono text-[11px] flex items-center gap-2 ${
+                      className={`px-3 py-2.5 rounded-xl border transition ${
                         stressed
-                          ? "bg-rose-950/30 border-rose-500/40 text-rose-200"
-                          : "bg-slate-900/80 border-slate-800 text-slate-200"
+                          ? "bg-rose-950/25 border-rose-500/35"
+                          : "bg-slate-900/65 border-slate-800/80"
                       }`}
                     >
-                      <span className="text-slate-400 text-[10px]">{item.label}</span>
-                      <span className="font-bold">
-                        {item.key === "usdidr" ? `Rp${m.value.toLocaleString()}` : `${m.value}${item.suffix}`}
+                      <span className="text-[11px] text-slate-400 block truncate">{item.label}</span>
+                      <span className={`font-mono font-bold text-sm tabular-nums mt-0.5 block ${stressed ? "text-rose-200" : "text-white"}`}>
+                        {item.key === "usdidr"
+                          ? `Rp ${Math.round(m.value).toLocaleString("id-ID")}`
+                          : item.key === "stablecoin_mcap" || item.key === "on_rrp"
+                          ? `$${m.value.toFixed(1)}B`
+                          : `${m.value}${item.suffix}`}
                       </span>
-                      <span className="text-[9px] text-slate-500">{m.observation_date?.slice(5)}</span>
                     </div>
                   );
                 })}
               </div>
-            </div>
-          </div>
-        )}
+            )}
 
-        {/* NAV TABS (6 MODUL PRD §7) */}
-        <div className="max-w-7xl mx-auto px-4 py-2.5 overflow-x-auto">
-          <nav className="flex items-center gap-2 min-w-max">
-            {[
-              { id: "radar", label: "1. Deterministic Radar & R:R", icon: Activity },
-              { id: "flows_lab", label: "2. Flow Reconciliation Lab", icon: BarChart3 },
-              { id: "matrix_4d", label: "3. 4D Matrix & CFTC COT/TFF", icon: Layers },
-              { id: "indonesia", label: "4. Indonesia Deep Dive & SBN FR", icon: Calculator },
-              {
-                id: "alerts",
-                label: `5. Alerts (${snapshot?.alert_triggers?.length || 0}) & Checklist`,
-                icon: Bell,
-              },
-              { id: "ai_studio", label: "6. AI Studio (Brief & Extractor)", icon: Sparkles },
-            ].map((t) => {
-              const Icon = t.icon;
-              const active = activeTab === t.id;
-              return (
-                <button
-                  key={t.id}
-                  onClick={() => setActiveTab(t.id as TabId)}
-                  className={`px-3.5 py-2 rounded-lg text-xs font-semibold border transition flex items-center gap-1.5 ${
-                    active
-                      ? "bg-emerald-500/15 border-emerald-500 text-emerald-300"
-                      : "border-terminal-border text-slate-400 hover:text-white"
-                  }`}
-                >
-                  <Icon className="w-3.5 h-3.5" />
-                  {t.label}
-                </button>
-              );
-            })}
-          </nav>
-        </div>
-      </header>
-
-      <main className="max-w-7xl w-full mx-auto px-4 py-6 space-y-6 flex-1">
-        {error && (
-          <div className="glass-card rounded-xl p-4 border-l-4 border-l-rose-500 flex items-start gap-3 text-xs text-rose-200">
-            <AlertTriangle className="w-5 h-5 text-rose-400 shrink-0" />
-            <div>
-              <p className="font-bold text-rose-300">Koneksi Backend FastAPI Bermasalah</p>
-              <p className="mt-1">
-                {error}. Endpoint aktif: <code>{API_BASE || "(same-origin proxy)"}</code>.
-              </p>
-            </div>
-          </div>
-        )}
-
-        {/* LIVE CRYPTO TICKER BAR (BTC, ETH, ALGO, NEAR + Funding/OI) */}
-        {Object.keys(liveTicks).length > 0 && (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-            {Object.values(liveTicks).map((tk) => {
-              const chg = tk.open_24h ? ((tk.price - tk.open_24h) / tk.open_24h) * 100 : 0;
-              return (
-                <div key={tk.ticker} className="glass-card rounded-xl px-3.5 py-2.5 flex items-center justify-between">
-                  <div>
-                    <p className="text-[10px] font-mono text-slate-400">{tk.ticker} (LIVE BINANCE)</p>
-                    <p className="text-sm font-bold font-mono text-white">${tk.price.toLocaleString()}</p>
-                    {tk.funding_rate_pct != null && (
-                      <p className="text-[10px] font-mono text-cyan-300">
-                        Funding: {tk.funding_rate_pct > 0 ? "+" : ""}
-                        {tk.funding_rate_pct}% {tk.open_interest != null ? `• OI: ${tk.open_interest.toLocaleString()}` : ""}
-                      </p>
-                    )}
-                  </div>
-                  <span className={`text-xs font-mono font-bold ${chg >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
-                    {chg >= 0 ? "+" : ""}
-                    {chg.toFixed(2)}%
-                  </span>
-                </div>
-              );
-            })}
-          </div>
-        )}
-
-        {/* ==================== TAB 1: DETERMINISTIC RADAR & R:R SIMULATOR ==================== */}
-        {activeTab === "radar" && (
-          <section className="space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-3">
+            {/* Top Summary & Filter Toolbar */}
+            <div className="flex flex-wrap items-end justify-between gap-4">
               <div>
-                <h2 className="text-base font-bold text-white flex items-center gap-2">
-                  Tradable Universe Indonesia ({filteredInstruments.length} Instrumen) — Basis {baseCurrency}
-                  <button
-                    onClick={() => setShowFormulaLegend((v) => !v)}
-                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-mono bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700"
-                  >
-                    <Info className="w-3 h-3" /> Rumus PRD §6
-                  </button>
+                <h2 className="text-lg font-bold text-white tracking-tight">
+                  Radar Peluang Lintas Aset ({filteredInstruments.length} Instrumen)
                 </h2>
-                <p className="text-xs text-slate-400">
-                  Klik baris instrumen untuk rincian EMA/SMA, RS 20D/60D/120D, 3 skenario R:R, transparansi rumus, &amp; simulasi FX Carry.
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Berbasis mata uang {baseCurrency}. Klik baris instrumen untuk melihat area beli, batas stop, dan dampak kurs.
                 </p>
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
-                <span className="px-2.5 py-1 rounded-lg text-[11px] font-mono bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
-                  BUY: {verdictCounts.buy}
+                <span className="px-3 py-1 rounded-full text-xs font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 tabular-nums">
+                  Beli: {verdictCounts.buy}
                 </span>
-                <span className="px-2.5 py-1 rounded-lg text-[11px] font-mono bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">
-                  WATCH: {verdictCounts.watch}
+                <span className="px-3 py-1 rounded-full text-xs font-semibold bg-sky-500/15 text-sky-300 border border-sky-500/30 tabular-nums">
+                  Pantau: {verdictCounts.watch}
                 </span>
-                <span className="px-2.5 py-1 rounded-lg text-[11px] font-mono bg-rose-500/15 text-rose-300 border border-rose-500/30">
-                  WAIT: {verdictCounts.wait}
+                <span className="px-3 py-1 rounded-full text-xs font-medium bg-slate-800/90 text-slate-300 border border-slate-700/80 tabular-nums">
+                  Tunggu: {verdictCounts.wait}
                 </span>
               </div>
             </div>
 
-            {showFormulaLegend && (
-              <div className="glass-card rounded-xl p-4 border-l-4 border-l-cyan-400 grid grid-cols-1 md:grid-cols-3 gap-3 text-xs text-slate-300">
-                <div>
-                  <p className="font-bold text-emerald-400">Opportunity (0–100)</p>
-                  <p className="mt-1 font-mono text-[11px]">0.35×Flow + 0.35×R:R + 0.30×Fundamental</p>
-                  <p className="text-[11px] text-slate-400 mt-0.5">BUY wajib Opp ≥ 75, R:R ≥ 2.0, Flow ≠ NEGATIVE, Conf ≠ LOW.</p>
-                </div>
-                <div>
-                  <p className="font-bold text-cyan-300">Momentum &amp; ATR Levels</p>
-                  <p className="mt-1 font-mono text-[11px]">50% RS(20/60/120D) + 50% Trend Structure</p>
-                  <p className="text-[11px] text-slate-400 mt-0.5">PB = Sup+0.25·ATR | BO = Res+0.10·ATR | SL = Sup−0.50·ATR.</p>
-                </div>
-                <div>
-                  <p className="font-bold text-rose-400">Risk Score (0–100)</p>
-                  <p className="mt-1 font-mono text-[11px]">0.40×Vol/Dur + 0.30×(Policy+FX) + 0.30×ADTV/COT</p>
-                  <p className="text-[11px] text-slate-400 mt-0.5">Guardrail: R:R &lt; 1.5 atau data &gt;2 hari bursa otomatis WAIT.</p>
-                </div>
-              </div>
-            )}
-
-            {/* Filters */}
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap gap-2">
+            {/* Clean Filters & Sort */}
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap gap-1.5">
                 {[
-                  { k: "ALL", l: "Semua Bucket" },
-                  { k: "CAPITAL_PRESERVATION", l: "Preservation" },
-                  { k: "EARLY_CAPITAL_ROTATION", l: "Early Rotation" },
-                  { k: "SPECULATIVE_ASYMMETRIC", l: "Speculative" },
+                  { k: "ALL", l: "Semua Aset" },
+                  { k: "CAPITAL_PRESERVATION", l: "Preservasi Modal" },
+                  { k: "EARLY_CAPITAL_ROTATION", l: "Rotasi Awal" },
+                  { k: "INDONESIA_ROTATION", l: "Saham Indonesia" },
+                  { k: "SPECULATIVE_ASYMMETRIC", l: "Spekulatif" },
                 ].map((f) => (
                   <button
                     key={f.k}
+                    type="button"
                     onClick={() => setBucketFilter(f.k)}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold border ${
+                    className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition ${
                       bucketFilter === f.k
-                        ? "bg-emerald-500/20 text-emerald-300 border-emerald-500/40"
-                        : "bg-slate-900 text-slate-400 border-slate-700"
+                        ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/40 font-semibold"
+                        : "bg-slate-900/70 text-slate-400 border-slate-800 hover:text-slate-200"
                     }`}
                   >
                     {f.l}
                   </button>
                 ))}
               </div>
-              <div className="flex flex-wrap gap-1.5">
-                {["ALL", "BUY", "WATCH", "WAIT"].map((vf) => (
-                  <button
-                    key={vf}
-                    onClick={() => setVerdictFilter(vf)}
-                    className={`px-2.5 py-1 rounded-md text-[11px] font-mono border ${
-                      verdictFilter === vf
-                        ? "bg-cyan-500/20 text-cyan-300 border-cyan-500/40"
-                        : "bg-slate-900 text-slate-400 border-slate-700"
-                    }`}
-                  >
-                    {vf}
-                  </button>
-                ))}
+
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="flex rounded-lg border border-slate-800 bg-slate-900/80 p-0.5 text-xs">
+                  {[
+                    { k: "ALL", l: "Semua" },
+                    { k: "BUY", l: "Beli" },
+                    { k: "WATCH", l: "Pantau" },
+                    { k: "WAIT", l: "Tunggu" },
+                  ].map((vf) => (
+                    <button
+                      key={vf.k}
+                      type="button"
+                      onClick={() => setVerdictFilter(vf.k)}
+                      className={`px-2.5 py-1 rounded-md font-medium transition ${
+                        verdictFilter === vf.k
+                          ? "bg-sky-500/20 text-sky-300 font-semibold"
+                          : "text-slate-400 hover:text-white"
+                      }`}
+                    >
+                      {vf.l}
+                    </button>
+                  ))}
+                </div>
+
+                <select
+                  aria-label="Urutkan instrumen"
+                  value={sortBy}
+                  onChange={(e) => setSortBy(e.target.value as SortKey)}
+                  className="px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-xs text-slate-200 focus:outline-none focus:border-emerald-500/50"
+                >
+                  <option value="opportunity">Urut: Skor Peluang</option>
+                  <option value="momentum">Urut: Momentum Tertinggi</option>
+                  <option value="risk_low">Urut: Risiko Terendah</option>
+                </select>
               </div>
             </div>
 
-            {/* Chart.js Comparison Bar Chart */}
+            {/* Chart: Top 10 Scores */}
             {filteredInstruments.length > 0 && (
-              <div className="glass-card rounded-xl p-4">
-                <p className="text-xs font-bold text-slate-300 mb-2">
-                  Visualisasi 4D Scoring (Top 12 Instrumen Terurut Opportunity Score)
-                </p>
+              <div className="surface-card rounded-2xl p-5">
+                <div className="flex items-center justify-between gap-2 mb-3">
+                  <h3 className="text-sm font-semibold text-slate-200">
+                    Perbandingan Skor 10 Instrumen Teratas
+                  </h3>
+                  <span className="text-[11px] text-slate-400">Skala 0–100 (Risiko lebih rendah lebih aman)</span>
+                </div>
                 <RadarScoresChart instruments={filteredInstruments} />
               </div>
             )}
 
-            {/* Universe Table */}
-            <div className="glass-card rounded-xl overflow-hidden">
-              <div className="overflow-x-auto">
+            {/* Screener Table */}
+            <div className="surface-card rounded-2xl overflow-hidden">
+              <div className="overflow-x-auto slim-scroll">
                 <table className="w-full text-left text-xs border-collapse">
                   <thead>
-                    <tr className="border-b border-slate-800 text-slate-400 font-mono text-[10px] uppercase bg-slate-950/60">
-                      <th className="py-3 px-3">Ticker &amp; Aset</th>
-                      <th className="py-3 px-3">Harga &amp; Tgl</th>
-                      <th className="py-3 px-3">Opp / Mom / Risk</th>
-                      <th className="py-3 px-3">Flow 20D</th>
-                      <th className="py-3 px-3">R:R (Cur / PB / BO)</th>
-                      <th className="py-3 px-3">Conf</th>
-                      <th className="py-3 px-3">Gatekeeper Verdict</th>
+                    <tr className="border-b border-slate-800/90 text-slate-400 text-[11px] font-semibold bg-slate-950/50">
+                      <th className="py-3.5 px-4">Instrumen</th>
+                      <th className="py-3.5 px-4">Harga Terkini</th>
+                      <th className="py-3.5 px-4">Peluang / Mom / Risiko</th>
+                      <th className="py-3.5 px-4">Arus 20 Hari</th>
+                      <th className="py-3.5 px-4">Risk / Reward</th>
+                      <th className="py-3.5 px-4">Keyakinan</th>
+                      <th className="py-3.5 px-4 text-right">Rekomendasi</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-800/70">
+                  <tbody className="divide-y divide-slate-800/60">
                     {filteredInstruments.map((inst) => {
                       const live = liveTicks[inst.ticker] || inst.live_tick;
                       const dispPrice = live ? live.price : inst.price_action.last_close;
@@ -982,49 +1007,62 @@ export default function HomePage() {
                           onClick={() => setSelectedInst(inst)}
                           className="hover:bg-slate-900/70 cursor-pointer transition"
                         >
-                          <td className="py-3 px-3">
-                            <span className="font-bold font-mono text-white block">{inst.ticker}</span>
-                            <span className="text-[11px] text-slate-400">{inst.name}</span>
+                          <td className="py-3.5 px-4">
+                            <div className="flex items-center gap-2">
+                              <span className="font-bold font-mono text-white text-sm">
+                                {inst.ticker.replace(".JK", "")}
+                              </span>
+                              {inst.is_custom && (
+                                <span className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-emerald-500/15 text-emerald-300">
+                                  Watchlist
+                                </span>
+                              )}
+                            </div>
+                            <span className="text-xs text-slate-400 block mt-0.5 line-clamp-1">{inst.name}</span>
                           </td>
-                          <td className="py-3 px-3 font-mono">
-                            <span className="text-slate-100 font-bold block">
-                              {dispPrice != null ? `${inst.currency} ${dispPrice.toLocaleString()}` : "N/A"}
+                          <td className="py-3.5 px-4 font-mono tabular-nums">
+                            <span className="text-slate-100 font-semibold block">
+                              {formatPrice(dispPrice, inst.currency)}
                             </span>
-                            <span className={`text-[10px] ${inst.price_action.is_stale ? "text-rose-400" : "text-slate-400"}`}>
-                              {live ? "LIVE WS" : inst.price_action.observation_date || "STALE"}
+                            <span className={`text-[11px] font-sans ${inst.price_action.is_stale ? "text-rose-400" : "text-slate-400"}`}>
+                              {live ? "Live" : formatShortDate(inst.price_action.observation_date)}
                             </span>
                           </td>
-                          <td className="py-3 px-3 font-mono">
+                          <td className="py-3.5 px-4 font-mono tabular-nums">
                             <span className="text-emerald-400 font-bold">{inst.scores.opportunity_score ?? "-"}</span>
-                            {" / "}
-                            <span className="text-cyan-300">{inst.scores.momentum_score ?? "-"}</span>
-                            {" / "}
+                            <span className="text-slate-600 mx-1">/</span>
+                            <span className="text-sky-300">{inst.scores.momentum_score ?? "-"}</span>
+                            <span className="text-slate-600 mx-1">/</span>
                             <span className="text-rose-400">{inst.scores.risk_score ?? "-"}</span>
                           </td>
-                          <td className="py-3 px-3 font-mono">
+                          <td className="py-3.5 px-4">
                             <span
-                              className={`text-[10px] font-bold ${
+                              className={`text-xs font-medium ${
                                 inst.flow_and_positioning.flow_20d_status === "POSITIVE"
                                   ? "text-emerald-400"
                                   : inst.flow_and_positioning.flow_20d_status === "NEGATIVE"
                                   ? "text-rose-400"
-                                  : "text-amber-300"
+                                  : "text-slate-300"
                               }`}
                             >
-                              {inst.flow_and_positioning.flow_20d_status}
+                              {formatFlowStatusLabel(inst.flow_and_positioning.flow_20d_status)}
                             </span>
                           </td>
-                          <td className="py-3 px-3 font-mono text-[11px] text-slate-300">
+                          <td className="py-3.5 px-4 font-mono tabular-nums text-slate-300">
                             {inst.bucket === "CAPITAL_PRESERVATION"
-                              ? "Carry (Low Dur)"
+                              ? "Pendapatan Tetap"
                               : `${inst.execution_levels.rr_current ?? "-"} / ${inst.execution_levels.rr_pullback ?? "-"} / ${inst.execution_levels.rr_breakout ?? "-"}`}
                           </td>
-                          <td className="py-3 px-3 font-mono text-[10px] text-amber-300">
-                            {inst.scores.evidence_confidence}
+                          <td className="py-3.5 px-4 text-slate-300">
+                            {formatConfidenceLabel(inst.scores.evidence_confidence)}
                           </td>
-                          <td className="py-3 px-3">
-                            <span className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold border ${verdictBadge(inst.verdict)}`}>
-                              {inst.verdict}
+                          <td className="py-3.5 px-4 text-right">
+                            <span
+                              className={`inline-block px-2.5 py-1 rounded-full text-[11px] font-semibold border whitespace-nowrap ${verdictBadge(
+                                inst.verdict
+                              )}`}
+                            >
+                              {formatVerdictLabel(inst.verdict)}
                             </span>
                           </td>
                         </tr>
@@ -1034,25 +1072,69 @@ export default function HomePage() {
                 </table>
               </div>
             </div>
+
+            {/* Live Crypto Strip — contextual only on Radar when All or Speculative is active */}
+            {Object.keys(liveTicks).length > 0 && (bucketFilter === "ALL" || bucketFilter === "SPECULATIVE_ASYMMETRIC") && (
+              <div className="space-y-2.5">
+                <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+                  Harga Kripto Real-Time (24 Jam)
+                </h3>
+                <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                  {Object.values(liveTicks).map((tk) => {
+                    const chg = tk.open_24h ? ((tk.price - tk.open_24h) / tk.open_24h) * 100 : 0;
+                    return (
+                      <div key={tk.ticker} className="surface-card rounded-xl px-4 py-3 flex items-center justify-between">
+                        <div>
+                          <p className="text-xs text-slate-400 font-medium">{tk.ticker.replace("-USD", "")}</p>
+                          <p className="text-sm font-bold font-mono tabular-nums text-white mt-0.5">
+                            {formatPrice(tk.price, "USD")}
+                          </p>
+                        </div>
+                        <span className={`text-xs font-mono font-semibold tabular-nums ${chg >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
+                          {chg >= 0 ? "+" : ""}
+                          {chg.toFixed(2)}%
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* Collapsible Methodology Explanation (replaces "Rumus PRD §6" dev button) */}
+            <details className="disclosure">
+              <summary className="text-xs font-semibold text-slate-300 hover:text-white">
+                Cara Kerja Penilaian &amp; Aturan Pengaman Risiko
+              </summary>
+              <div className="px-5 pb-5 pt-3 border-t border-slate-800/70 grid grid-cols-1 md:grid-cols-3 gap-4 text-xs text-slate-300 leading-relaxed">
+                <div>
+                  <p className="font-semibold text-emerald-300 mb-1">Skor Peluang (0–100)</p>
+                  <p>Menggabungkan bobot 35% arus modal, 35% rasio imbal hasil terhadap risiko (R:R), dan 30% kekuatan fundamental. Rekomendasi Beli mensyaratkan skor minimal 75 dan R:R minimal 2,0.</p>
+                </div>
+                <div>
+                  <p className="font-semibold text-sky-300 mb-1">Skor Momentum &amp; Area Beli</p>
+                  <p>Mengukur kekuatan relatif terhadap indeks acuan (20, 60, dan 120 hari) serta struktur tren harga. Area Pullback, Breakout, dan batas Stop dihitung berbasis volatilitas harian (ATR).</p>
+                </div>
+                <div>
+                  <p className="font-semibold text-rose-300 mb-1">Skor Risiko &amp; Pengaman</p>
+                  <p>Memperhitungkan volatilitas/durasi, risiko kebijakan &amp; nilai tukar, serta likuiditas. Instrumen dengan R:R di bawah 1,5 atau data harga tertunda otomatis ditahan ke status Tunggu.</p>
+                </div>
+              </div>
+            </details>
           </section>
         )}
 
-        {/* ==================== TAB 2: FLOW RECONCILIATION LAB (PRD §7.2) ==================== */}
+        {/* ==================== TAB 2: ARUS DANA GLOBAL ==================== */}
         {activeTab === "flows_lab" && snapshot && (
           <section className="space-y-6">
-            <div className="glass-card rounded-xl p-5 space-y-4">
-              <div className="flex flex-wrap justify-between items-start gap-2">
-                <div>
-                  <h2 className="text-base font-bold text-white">
-                    Flow Reconciliation Lab: BofA (EPFR) vs. LSEG (Lipper) vs. ICI
-                  </h2>
-                  <p className="text-xs text-slate-400">
-                    Pemisahan tegas antara penyedia data &amp; dimensi Stock vs. Weekly Net Flow agar tidak terjadi distorsi narasi pasar.
-                  </p>
-                </div>
-                <span className="px-2 py-0.5 rounded text-[10px] font-mono bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
-                  SEPARATE PROVIDERS
-                </span>
+            <div className="surface-card rounded-2xl p-6 space-y-5">
+              <div>
+                <h2 className="text-lg font-bold text-white tracking-tight">
+                  Rekonsiliasi Arus Dana Global
+                </h2>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Perbandingan laporan mingguan BofA (EPFR), LSEG (Lipper), dan ICI dengan pemisahan tegas antara arus mingguan dan total saldo dana.
+                </p>
               </div>
 
               {(() => {
@@ -1069,129 +1151,136 @@ export default function HomePage() {
                 return (
                   <>
                     <FlowReconciliationChart items={combinedFlows} />
-                    <div className="overflow-x-auto">
+                    <div className="overflow-x-auto slim-scroll pt-2 border-t border-slate-800/70">
                       <table className="w-full text-left text-xs border-collapse">
                         <thead>
-                          <tr className="border-b border-slate-800 text-slate-400 font-mono text-[10px] uppercase">
-                            <th className="py-2.5 px-2.5">Provider</th>
-                            <th className="py-2.5 px-2.5">Kelas Aset</th>
-                            <th className="py-2.5 px-2.5">Dimensi</th>
-                            <th className="py-2.5 px-2.5">Weekly Flow / Stock</th>
-                            <th className="py-2.5 px-2.5">Universe &amp; Interpretasi</th>
-                            <th className="py-2.5 px-2.5">Conf</th>
+                          <tr className="border-b border-slate-800/90 text-slate-400 text-[11px] font-semibold">
+                            <th className="py-3 px-3">Sumber</th>
+                            <th className="py-3 px-3">Kelas Aset &amp; Periode</th>
+                            <th className="py-3 px-3">Jenis</th>
+                            <th className="py-3 px-3 text-right">Arus Bersih</th>
+                            <th className="py-3 px-3">Catatan &amp; Interpretasi</th>
+                            <th className="py-3 px-3 text-right">Keyakinan</th>
                           </tr>
                         </thead>
-                        <tbody className="divide-y divide-slate-800/70">
+                        <tbody className="divide-y divide-slate-800/60">
                           {combinedFlows.map((r, idx) => (
-                          <tr key={`${r.provider}-${r.asset_class}-${idx}`} className="hover:bg-slate-900/60">
-                            <td className="py-2.5 px-2.5 font-mono font-bold text-cyan-300">{r.provider}</td>
-                            <td className="py-2.5 px-2.5 font-semibold text-white">
-                              {r.asset_class}
-                              <span className="block text-[10px] font-mono text-slate-500">{r.period}</span>
-                            </td>
-                            <td className="py-2.5 px-2.5">
-                              <span
-                                className={`px-1.5 py-0.5 rounded text-[10px] font-mono border ${
-                                  r.dimension === "STOCK"
-                                    ? "bg-amber-500/15 text-amber-300 border-amber-500/30"
-                                    : "bg-cyan-500/15 text-cyan-300 border-cyan-500/30"
-                                }`}
-                              >
-                                {r.dimension}
-                              </span>
-                            </td>
-                            <td className="py-2.5 px-2.5 font-mono font-bold">
-                              <span className={r.net_flow_usd_b >= 0 ? "text-emerald-400" : "text-rose-400"}>
-                                {r.net_flow_usd_b >= 0 ? "+" : ""}${r.net_flow_usd_b}B
-                              </span>
-                              {r.stock_usd_t != null && (
-                                <span className="block text-[10px] text-amber-300">Stock: ${r.stock_usd_t}T</span>
-                              )}
-                            </td>
-                            <td className="py-2.5 px-2.5 text-slate-300">
-                              <span className="block text-slate-400 text-[11px]">{r.universe_note}</span>
-                              <span>{r.interpretation}</span>
-                            </td>
-                            <td className="py-2.5 px-2.5 font-mono text-[10px] text-amber-300">{r.confidence}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                </>
+                            <tr key={`${r.provider}-${r.asset_class}-${idx}`} className="hover:bg-slate-900/60 transition">
+                              <td className="py-3 px-3 font-semibold text-sky-300 whitespace-nowrap">{r.provider}</td>
+                              <td className="py-3 px-3">
+                                <span className="font-semibold text-white block">{r.asset_class}</span>
+                                <span className="text-[11px] text-slate-400">{r.period}</span>
+                              </td>
+                              <td className="py-3 px-3 whitespace-nowrap">
+                                <span
+                                  className={`px-2 py-0.5 rounded-full text-[11px] font-medium border ${
+                                    r.dimension === "STOCK"
+                                      ? "bg-amber-500/15 text-amber-300 border-amber-500/30"
+                                      : "bg-sky-500/15 text-sky-300 border-sky-500/30"
+                                  }`}
+                                >
+                                  {r.dimension === "STOCK" ? "Total Saldo" : "Arus Mingguan"}
+                                </span>
+                              </td>
+                              <td className="py-3 px-3 font-mono font-bold tabular-nums text-right whitespace-nowrap">
+                                <span className={r.net_flow_usd_b >= 0 ? "text-emerald-400" : "text-rose-400"}>
+                                  {formatUsdBillions(r.net_flow_usd_b)}
+                                </span>
+                                {r.stock_usd_t != null && (
+                                  <span className="block text-[11px] font-normal text-amber-300">
+                                    Saldo ${r.stock_usd_t}T
+                                  </span>
+                                )}
+                              </td>
+                              <td className="py-3 px-3 text-slate-300 max-w-md leading-relaxed">
+                                {r.interpretation}
+                              </td>
+                              <td className="py-3 px-3 text-right text-slate-300 whitespace-nowrap">
+                                {formatConfidenceLabel(r.confidence)}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </>
                 );
               })()}
             </div>
 
-            {/* Structured Weekly Fund Flow Ingestion Form (PRD §9) */}
-            <form onSubmit={handleFundFlowSubmit} className="glass-card rounded-xl p-5 space-y-3 text-xs max-w-3xl">
-              <h3 className="text-sm font-bold text-white flex items-center gap-2">
-                <Sliders className="w-4 h-4 text-cyan-400" />
-                Input Data Fund Flow Mingguan Terstruktur (BofA / LSEG / ICI)
-              </h3>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <label className="block">
-                  <span className="text-slate-400">Provider</span>
-                  <input value={fundForm.provider} onChange={(e) => setFundForm({ ...fundForm, provider: e.target.value })} className="mt-1 w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-white font-mono" />
-                </label>
-                <label className="block">
-                  <span className="text-slate-400">Kelas Aset / Region</span>
-                  <input value={fundForm.asset_class} onChange={(e) => setFundForm({ ...fundForm, asset_class: e.target.value })} className="mt-1 w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-white" />
-                </label>
-                <label className="block">
-                  <span className="text-slate-400">Weekly Net Flow ($B)</span>
-                  <input type="number" step="0.01" value={fundForm.net_flow_usd_b} onChange={(e) => setFundForm({ ...fundForm, net_flow_usd_b: +e.target.value })} className="mt-1 w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-white font-mono" />
-                </label>
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <label className="block">
-                  <span className="text-slate-400">Universe / Metodologi</span>
-                  <input value={fundForm.universe_note} onChange={(e) => setFundForm({ ...fundForm, universe_note: e.target.value })} className="mt-1 w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-white" />
-                </label>
-                <label className="block">
-                  <span className="text-slate-400">Interpretasi</span>
-                  <input value={fundForm.interpretation} onChange={(e) => setFundForm({ ...fundForm, interpretation: e.target.value })} className="mt-1 w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-white" />
-                </label>
-              </div>
-              <button type="submit" className="px-4 py-2 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold">
-                Tambah ke Rekonsiliasi Flow
-              </button>
-              {fundMsg && <p className="text-emerald-300 font-mono">{fundMsg}</p>}
-            </form>
+            {/* Collapsible Manual Entry Form */}
+            <details className="disclosure">
+              <summary className="text-sm font-semibold text-slate-200 hover:text-white">
+                Tambah Data Arus Dana Mingguan Secara Manual
+              </summary>
+              <form onSubmit={handleFundFlowSubmit} className="px-5 pb-5 pt-4 border-t border-slate-800/70 space-y-4 text-xs">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <label className="block">
+                    <span className="text-slate-300 block mb-1">Penyedia Laporan</span>
+                    <input value={fundForm.provider} onChange={(e) => setFundForm({ ...fundForm, provider: e.target.value })} className="w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-white" />
+                  </label>
+                  <label className="block">
+                    <span className="text-slate-300 block mb-1">Kelas Aset / Wilayah</span>
+                    <input value={fundForm.asset_class} onChange={(e) => setFundForm({ ...fundForm, asset_class: e.target.value })} className="w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-white" />
+                  </label>
+                  <label className="block">
+                    <span className="text-slate-300 block mb-1">Arus Bersih (Miliar USD)</span>
+                    <input type="number" step="0.01" value={fundForm.net_flow_usd_b} onChange={(e) => setFundForm({ ...fundForm, net_flow_usd_b: +e.target.value })} className="w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-white font-mono" />
+                  </label>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <label className="block">
+                    <span className="text-slate-300 block mb-1">Cakupan Data</span>
+                    <input value={fundForm.universe_note} onChange={(e) => setFundForm({ ...fundForm, universe_note: e.target.value })} className="w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-white" />
+                  </label>
+                  <label className="block">
+                    <span className="text-slate-300 block mb-1">Interpretasi Ringkas</span>
+                    <input value={fundForm.interpretation} onChange={(e) => setFundForm({ ...fundForm, interpretation: e.target.value })} className="w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-white" />
+                  </label>
+                </div>
+                <div className="flex items-center gap-3">
+                  <button type="submit" className="px-4 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold transition">
+                    Simpan ke Rekonsiliasi
+                  </button>
+                  {fundMsg && <p className="text-emerald-300">{fundMsg}</p>}
+                </div>
+              </form>
+            </details>
           </section>
         )}
 
-        {/* ==================== TAB 3: 4D MATRIX & CFTC COT (PRD §7.3) ==================== */}
+        {/* ==================== TAB 3: MAKRO & COT ==================== */}
         {activeTab === "matrix_4d" && snapshot && (
           <section className="space-y-6">
-            {/* 4D Cross-Asset Matrix */}
             {snapshot.matrix_4d && (
-              <div className="glass-card rounded-xl p-5">
-                <h2 className="text-base font-bold text-white mb-1">
-                  4D Cross-Asset Matrix: Stock vs. Flow vs. Positioning vs. Price Action
-                </h2>
-                <p className="text-xs text-slate-400 mb-4">
-                  Guardrail PRD §2.2: Mencegah pencampuran antara saldo besar (Stock), arus masuk/keluar baru (Flow), posisi derivatif (Positioning), dan pantulan harga (Price Action).
-                </p>
-                <div className="overflow-x-auto">
+              <div className="surface-card rounded-2xl p-6 space-y-4">
+                <div>
+                  <h2 className="text-lg font-bold text-white tracking-tight">
+                    Matriks 4 Dimensi Lintas Aset
+                  </h2>
+                  <p className="text-xs text-slate-400 mt-0.5">
+                    Memisahkan saldo kepemilikan, arus dana terbaru, posisi institusi, dan pergerakan harga agar arah pasar lebih jernih.
+                  </p>
+                </div>
+                <div className="overflow-x-auto slim-scroll">
                   <table className="w-full text-left text-xs border-collapse">
                     <thead>
-                      <tr className="border-b border-slate-800 text-slate-400 font-mono text-[10px] uppercase">
-                        <th className="py-2.5 px-2.5">Pasar / Instrumen</th>
-                        <th className="py-2.5 px-2.5">A. Stock / Ownership</th>
-                        <th className="py-2.5 px-2.5">B. Net Flow Terbaru</th>
-                        <th className="py-2.5 px-2.5">C. Positioning (COT/Inst)</th>
-                        <th className="py-2.5 px-2.5">D. Price Action</th>
+                      <tr className="border-b border-slate-800/90 text-slate-400 text-[11px] font-semibold">
+                        <th className="py-3 px-3">Pasar / Aset</th>
+                        <th className="py-3 px-3">Kepemilikan / Saldo</th>
+                        <th className="py-3 px-3">Arus Dana Terbaru</th>
+                        <th className="py-3 px-3">Posisi Institusi</th>
+                        <th className="py-3 px-3">Pergerakan Harga</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-slate-800/70">
+                    <tbody className="divide-y divide-slate-800/60">
                       {snapshot.matrix_4d.map((row) => (
-                        <tr key={row.market} className="hover:bg-slate-900/60">
-                          <td className="py-2.5 px-2.5 font-bold text-white">{row.market}</td>
-                          <td className="py-2.5 px-2.5 text-amber-200">{row.stock_ownership}</td>
-                          <td className="py-2.5 px-2.5 text-emerald-300">{row.net_flow}</td>
-                          <td className="py-2.5 px-2.5 text-slate-300">{row.positioning}</td>
-                          <td className="py-2.5 px-2.5 font-mono text-cyan-300 text-[11px]">{row.price_action}</td>
+                        <tr key={row.market} className="hover:bg-slate-900/60 transition">
+                          <td className="py-3 px-3 font-semibold text-white whitespace-nowrap">{row.market}</td>
+                          <td className="py-3 px-3 text-amber-200/90 leading-relaxed">{row.stock_ownership}</td>
+                          <td className="py-3 px-3 text-emerald-300 leading-relaxed">{row.net_flow}</td>
+                          <td className="py-3 px-3 text-slate-300 leading-relaxed">{row.positioning}</td>
+                          <td className="py-3 px-3 text-sky-300 leading-relaxed">{row.price_action}</td>
                         </tr>
                       ))}
                     </tbody>
@@ -1200,41 +1289,40 @@ export default function HomePage() {
               </div>
             )}
 
-            {/* CFTC COT 52W & 3Y */}
-            <div>
-              <h2 className="text-base font-bold text-white mb-3">
-                CFTC Disaggregated COT — Indeks Persentil 52-Minggu &amp; 3-Tahun (156W)
-              </h2>
+            {/* CFTC COT Komoditas */}
+            <div className="space-y-3">
+              <div>
+                <h2 className="text-base font-bold text-white">Posisi Institusi Komoditas (CFTC COT)</h2>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Persentil 52 minggu &amp; 3 tahun: skor Produsen/Hedger tinggi saat Spekulan rendah sering menandai akumulasi nilai.
+                </p>
+              </div>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                 {Object.entries(snapshot.cftc_cot).map(([mkt, c]) => (
-                  <div key={mkt} className="glass-card rounded-xl p-4 space-y-3">
+                  <div key={mkt} className="surface-card rounded-2xl p-4 space-y-3">
                     <div className="flex justify-between items-center">
-                      <span className="font-mono font-bold text-white">{mkt}</span>
-                      <span className="text-[10px] font-mono text-emerald-400">
-                        Div 52W: {c.divergence_score} {c.divergence_3y_score != null ? `• 3Y: ${c.divergence_3y_score}` : ""}
+                      <span className="font-bold text-white text-sm">{mkt}</span>
+                      <span className="text-xs font-mono tabular-nums text-emerald-400">
+                        Divergensi {c.divergence_score}
                       </span>
                     </div>
-                    <div className="space-y-2 text-xs font-mono">
+                    <div className="space-y-2.5 text-xs">
                       <div>
-                        <div className="flex justify-between text-slate-400 mb-1">
-                          <span>Managed Money (52W / 3Y)</span>
-                          <span>
-                            {c.managed_money_52w_index} / {c.managed_money_3y_index ?? "-"}
-                          </span>
+                        <div className="flex justify-between text-slate-300 mb-1">
+                          <span>Dana Spekulan (Managed Money)</span>
+                          <span className="font-mono tabular-nums">{c.managed_money_52w_index}</span>
                         </div>
                         <div className="h-2 bg-slate-900 rounded-full overflow-hidden">
-                          <div className="h-full bg-rose-400" style={{ width: `${c.managed_money_52w_index}%` }} />
+                          <div className="h-full bg-rose-400 rounded-full" style={{ width: `${c.managed_money_52w_index}%` }} />
                         </div>
                       </div>
                       <div>
-                        <div className="flex justify-between text-slate-400 mb-1">
-                          <span>Producers / Hedgers (52W / 3Y)</span>
-                          <span>
-                            {c.producers_52w_index} / {c.producers_3y_index ?? "-"}
-                          </span>
+                        <div className="flex justify-between text-slate-300 mb-1">
+                          <span>Produsen &amp; Hedger</span>
+                          <span className="font-mono tabular-nums">{c.producers_52w_index}</span>
                         </div>
                         <div className="h-2 bg-slate-900 rounded-full overflow-hidden">
-                          <div className="h-full bg-emerald-400" style={{ width: `${c.producers_52w_index}%` }} />
+                          <div className="h-full bg-emerald-400 rounded-full" style={{ width: `${c.producers_52w_index}%` }} />
                         </div>
                       </div>
                     </div>
@@ -1243,44 +1331,43 @@ export default function HomePage() {
               </div>
             </div>
 
-            {/* CFTC Financial Futures (TFF) — S&P 500 E-mini, UST 10Y & UST 2Y */}
+            {/* CFTC Financial Futures (TFF) */}
             {snapshot.cftc_tff && Object.keys(snapshot.cftc_tff).length > 0 && (
-              <div>
-                <h2 className="text-base font-bold text-white mb-3">
-                  CFTC Financial Futures (TFF) — Asset Managers vs. Leveraged Funds (52W &amp; 3Y)
-                </h2>
+              <div className="space-y-3">
+                <div>
+                  <h2 className="text-base font-bold text-white">Posisi Kontrak Keuangan AS (CFTC TFF)</h2>
+                  <p className="text-xs text-slate-400 mt-0.5">
+                    Perbandingan posisi Manajer Aset jangka panjang terhadap Hedge Fund di indeks S&amp;P 500 dan Obligasi AS.
+                  </p>
+                </div>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                   {Object.entries(snapshot.cftc_tff).map(([mkt, t]) => {
                     if (!t || t.error || t.asset_mgr_52w_index == null || t.lev_funds_52w_index == null) return null;
                     return (
-                      <div key={mkt} className="glass-card rounded-xl p-4 space-y-3">
+                      <div key={mkt} className="surface-card rounded-2xl p-4 space-y-3">
                         <div className="flex justify-between items-center">
-                          <span className="font-mono font-bold text-white">{mkt.replace(/_/g, " ")}</span>
-                          <span className="text-[10px] font-mono text-cyan-300">
-                            Div: {t.divergence_score} &bull; {t.observation_date}
+                          <span className="font-bold text-white text-sm">{mkt.replace(/_/g, " ")}</span>
+                          <span className="text-xs font-mono tabular-nums text-sky-300">
+                            Selisih {t.divergence_score}
                           </span>
                         </div>
-                        <div className="space-y-2 text-xs font-mono">
+                        <div className="space-y-2.5 text-xs">
                           <div>
-                            <div className="flex justify-between text-slate-400 mb-1">
-                              <span>Asset Managers (52W / 3Y)</span>
-                              <span>
-                                {t.asset_mgr_52w_index} / {t.asset_mgr_3y_index ?? "-"}
-                              </span>
+                            <div className="flex justify-between text-slate-300 mb-1">
+                              <span>Manajer Aset (Institusi)</span>
+                              <span className="font-mono tabular-nums">{t.asset_mgr_52w_index}</span>
                             </div>
                             <div className="h-2 bg-slate-900 rounded-full overflow-hidden">
-                              <div className="h-full bg-cyan-400" style={{ width: `${t.asset_mgr_52w_index}%` }} />
+                              <div className="h-full bg-sky-400 rounded-full" style={{ width: `${t.asset_mgr_52w_index}%` }} />
                             </div>
                           </div>
                           <div>
-                            <div className="flex justify-between text-slate-400 mb-1">
-                              <span>Leveraged Funds (52W / 3Y)</span>
-                              <span>
-                                {t.lev_funds_52w_index} / {t.lev_funds_3y_index ?? "-"}
-                              </span>
+                            <div className="flex justify-between text-slate-300 mb-1">
+                              <span>Hedge Fund (Leveraged)</span>
+                              <span className="font-mono tabular-nums">{t.lev_funds_52w_index}</span>
                             </div>
                             <div className="h-2 bg-slate-900 rounded-full overflow-hidden">
-                              <div className="h-full bg-amber-400" style={{ width: `${t.lev_funds_52w_index}%` }} />
+                              <div className="h-full bg-amber-400 rounded-full" style={{ width: `${t.lev_funds_52w_index}%` }} />
                             </div>
                           </div>
                         </div>
@@ -1291,43 +1378,42 @@ export default function HomePage() {
               </div>
             )}
 
-            {/* Full Macro Plumbing Provenance Grid */}
-            <div>
-              <h2 className="text-base font-bold text-white mb-3 flex items-center gap-2">
-                <Database className="w-4 h-4 text-cyan-400" />
-                Macro Plumbing &amp; Full Data Provenance
+            {/* Macro Indicators Grid (Auto-fill balanced, human labels & units) */}
+            <div className="space-y-3">
+              <h2 className="text-base font-bold text-white flex items-center gap-2">
+                <Database className="w-4 h-4 text-sky-400" />
+                Indikator Makro &amp; Sumber Resmi
               </h2>
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
                 {Object.entries(snapshot.macro_plumbing).map(([key, m]) => {
                   if (!m || typeof m !== "object" || !("metric_id" in m)) return null;
                   return (
-                    <div key={key} className="glass-card rounded-xl p-4">
-                      <div className="flex justify-between items-center text-[10px] font-mono text-slate-400">
-                        <span>
-                          {m.provider} &bull; {m.dimension}
-                        </span>
-                        <span>{m.observation_date}</span>
+                    <div key={key} className="surface-card rounded-xl p-4 flex flex-col justify-between gap-2">
+                      <div className="flex justify-between items-center text-[11px] text-slate-400">
+                        <span className="font-medium text-slate-300">{formatProviderShort(m.provider)}</span>
+                        <span>{formatShortDate(m.observation_date)}</span>
                       </div>
-                      <p className="text-xs font-semibold text-slate-200 mt-1 uppercase">
-                        {m.metric_id.replace(/_/g, " ")}
-                      </p>
-                      <p className="text-xl font-bold font-mono text-white mt-1">
-                        {m.value != null ? m.value.toLocaleString() : "N/A"}{" "}
-                        <span className="text-[11px] text-slate-400">{m.unit}</span>
-                      </p>
-                      {m.weekly_flow != null && (
-                        <p className={`text-xs font-mono mt-1 ${m.weekly_flow >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
-                          Weekly Chg: {m.weekly_flow >= 0 ? "+" : ""}
-                          {m.weekly_flow}
-                        </p>
-                      )}
+                      <div>
+                        <p className="text-xs text-slate-300">{formatMacroMetricLabel(m.metric_id)}</p>
+                        <div className="flex items-baseline justify-between gap-2 mt-1">
+                          <p className="text-xl font-bold font-mono tabular-nums text-white">
+                            {formatUnitClean(m.value, m.unit)}
+                          </p>
+                          {m.weekly_flow != null && m.weekly_flow !== 0 && (
+                            <span className={`text-xs font-mono tabular-nums ${m.weekly_flow > 0 ? "text-emerald-400" : "text-rose-400"}`}>
+                              {m.weekly_flow > 0 ? "+" : ""}
+                              {m.weekly_flow} /mgg
+                            </span>
+                          )}
+                        </div>
+                      </div>
                       <a
                         href={m.source_url}
                         target="_blank"
                         rel="noreferrer"
-                        className="mt-2 inline-flex items-center gap-1 text-[10px] font-mono text-cyan-400 hover:underline"
+                        className="inline-flex items-center gap-1 text-[11px] text-sky-400 hover:underline w-fit"
                       >
-                        Sumber Primer <ArrowUpRight className="w-3 h-3" />
+                        Sumber Resmi <ArrowUpRight className="w-3 h-3" />
                       </a>
                     </div>
                   );
@@ -1337,108 +1423,114 @@ export default function HomePage() {
           </section>
         )}
 
-        {/* ==================== TAB 4: INDONESIA DEEP DIVE & SBN FR BOND MATH (PRD §7.5) ==================== */}
+        {/* ==================== TAB 4: INDONESIA & SBN ==================== */}
         {activeTab === "indonesia" && snapshot && (
           <section className="space-y-6">
-            {/* Indonesia Macro Strip */}
             {snapshot.indonesia_deep_dive && (
               <>
-                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 font-mono">
-                  <div className="glass-card rounded-xl p-3.5">
-                    <span className="text-[10px] text-slate-400 block">
-                      IHSG Close ({snapshot.indonesia_deep_dive.macro_kpis.ihsg_obs_date || "LIVE"})
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+                  <div className="surface-card rounded-xl p-4">
+                    <span className="text-xs text-slate-400 block">IHSG Terkini</span>
+                    <span className="text-lg font-bold font-mono tabular-nums text-white mt-0.5 block">
+                      {snapshot.indonesia_deep_dive.macro_kpis.ihsg_close.toLocaleString("id-ID")}
                     </span>
-                    <span className="text-lg font-bold text-emerald-400">
-                      {snapshot.indonesia_deep_dive.macro_kpis.ihsg_close.toLocaleString()}
-                    </span>
-                    <span className="block text-[10px] text-slate-400">
-                      1D {snapshot.indonesia_deep_dive.macro_kpis.ihsg_1d_pct >= 0 ? "+" : ""}
-                      {snapshot.indonesia_deep_dive.macro_kpis.ihsg_1d_pct}% | YTD {snapshot.indonesia_deep_dive.macro_kpis.ihsg_ytd_pct}%
-                    </span>
-                  </div>
-                  <div className="glass-card rounded-xl p-3.5 border-rose-500/30">
-                    <span className="text-[10px] text-rose-300 block">Net Foreign BEI</span>
-                    <span className="text-lg font-bold text-rose-400">
-                      Rp{snapshot.indonesia_deep_dive.macro_kpis.net_foreign_1d_idr_b}M
-                    </span>
-                    <span className="block text-[10px] text-slate-400">
-                      YTD Rp{snapshot.indonesia_deep_dive.macro_kpis.net_foreign_ytd_idr_t}T
+                    <span className="block text-[11px] text-slate-400 mt-0.5 font-mono tabular-nums">
+                      1H{" "}
+                      <span className={snapshot.indonesia_deep_dive.macro_kpis.ihsg_1d_pct >= 0 ? "text-emerald-400" : "text-rose-400"}>
+                        {snapshot.indonesia_deep_dive.macro_kpis.ihsg_1d_pct >= 0 ? "+" : ""}
+                        {snapshot.indonesia_deep_dive.macro_kpis.ihsg_1d_pct}%
+                      </span>{" "}
+                      · YTD {snapshot.indonesia_deep_dive.macro_kpis.ihsg_ytd_pct}%
                     </span>
                   </div>
-                  <div className="glass-card rounded-xl p-3.5">
-                    <span className="text-[10px] text-slate-400 block">BI-Rate / SBN 10Y</span>
-                    <span className="text-lg font-bold text-amber-300">
+                  <div className="surface-card rounded-xl p-4">
+                    <span className="text-xs text-slate-400 block">Arus Asing BEI</span>
+                    <span className="text-lg font-bold font-mono tabular-nums text-rose-400 mt-0.5 block">
+                      {formatIdrBillions(snapshot.indonesia_deep_dive.macro_kpis.net_foreign_1d_idr_b)}
+                    </span>
+                    <span className="block text-[11px] text-slate-400 mt-0.5 font-mono tabular-nums">
+                      YTD {formatIdrTrillions(snapshot.indonesia_deep_dive.macro_kpis.net_foreign_ytd_idr_t)}
+                    </span>
+                  </div>
+                  <div className="surface-card rounded-xl p-4">
+                    <span className="text-xs text-slate-400 block">BI-Rate / SBN 10Y</span>
+                    <span className="text-lg font-bold font-mono tabular-nums text-amber-300 mt-0.5 block">
                       {snapshot.indonesia_deep_dive.macro_kpis.bi_rate_pct}% / {snapshot.indonesia_deep_dive.macro_kpis.sbn_10y_yield_pct}%
                     </span>
-                    <span className="block text-[10px] text-slate-400">Spread +194 bps</span>
+                    <span className="block text-[11px] text-slate-400 mt-0.5">Selisih +194 bps</span>
                   </div>
-                  <div className="glass-card rounded-xl p-3.5">
-                    <span className="text-[10px] text-slate-400 block">Cadangan Devisa</span>
-                    <span className="text-lg font-bold text-white">
+                  <div className="surface-card rounded-xl p-4">
+                    <span className="text-xs text-slate-400 block">Cadangan Devisa</span>
+                    <span className="text-lg font-bold font-mono tabular-nums text-white mt-0.5 block">
                       ${snapshot.indonesia_deep_dive.macro_kpis.fx_reserves_usd_b}B
                     </span>
-                    <span className="block text-[10px] text-emerald-400">Bank Indonesia</span>
+                    <span className="block text-[11px] text-emerald-400 mt-0.5">Bank Indonesia</span>
                   </div>
-                  <div className="glass-card rounded-xl p-3.5 border-amber-500/30">
-                    <span className="text-[10px] text-amber-300 block">USD/IDR</span>
-                    <span className="text-lg font-bold text-amber-300">
-                      Rp{snapshot.indonesia_deep_dive.macro_kpis.usdidr.toLocaleString()}
+                  <div className="surface-card rounded-xl p-4">
+                    <span className="text-xs text-slate-400 block">Kurs USD / IDR</span>
+                    <span className="text-lg font-bold font-mono tabular-nums text-amber-300 mt-0.5 block">
+                      Rp {Math.round(snapshot.indonesia_deep_dive.macro_kpis.usdidr).toLocaleString("id-ID")}
                     </span>
-                    <span className="block text-[10px] text-slate-400">Acuan FX Risk</span>
+                    <span className="block text-[11px] text-slate-400 mt-0.5">Acuan Risiko Kurs</span>
                   </div>
-                  <div className="glass-card rounded-xl p-3.5 border-emerald-500/30">
-                    <span className="text-[10px] text-emerald-300 block">Asing SBN (STOCK)</span>
-                    <span className="text-lg font-bold text-emerald-400">Rp943,16T</span>
-                    <span className="block text-[10px] text-emerald-300">+Rp27,06T MoM</span>
+                  <div className="surface-card rounded-xl p-4">
+                    <span className="text-xs text-slate-400 block">Asing di SBN</span>
+                    <span className="text-lg font-bold font-mono tabular-nums text-emerald-400 mt-0.5 block">
+                      Rp 943,2 T
+                    </span>
+                    <span className="block text-[11px] text-emerald-300 mt-0.5">+Rp 27,1 T bulanan</span>
                   </div>
                 </div>
 
-                {/* BEI Foreign Flow 1D/5D/20D/YTD Table + MSCI/FTSE Calendar */}
+                {/* BEI Foreign Flow Table + Calendar */}
                 <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-                  <div className="lg:col-span-8 glass-card rounded-xl p-5">
-                    <h2 className="text-sm font-bold text-white mb-3">
-                      Pantauan Foreign Flow Emiten BEI (1D / 5D / 20D vs. YTD)
-                    </h2>
-                    <div className="overflow-x-auto">
-                      <table className="w-full text-left text-xs border-collapse font-mono">
+                  <div className="lg:col-span-8 surface-card rounded-2xl p-5">
+                    <div className="flex flex-wrap items-baseline justify-between gap-2 mb-3">
+                      <h2 className="text-sm font-bold text-white">Arus Dana Asing Emiten BEI</h2>
+                      <span className="text-[11px] text-slate-400">1H / 5H / 20H dalam Miliar Rp · YTD dalam Triliun Rp</span>
+                    </div>
+                    <div className="overflow-x-auto slim-scroll">
+                      <table className="w-full text-left text-xs border-collapse">
                         <thead>
-                          <tr className="border-b border-slate-800 text-slate-400 text-[10px] uppercase">
-                            <th className="py-2 px-2">Emiten</th>
-                            <th className="py-2 px-2">1D (M)</th>
-                            <th className="py-2 px-2">5D (M)</th>
-                            <th className="py-2 px-2">20D (M)</th>
-                            <th className="py-2 px-2">YTD (T)</th>
-                            <th className="py-2 px-2">Status 20D</th>
-                            <th className="py-2 px-2">Verdict</th>
+                          <tr className="border-b border-slate-800/90 text-slate-400 text-[11px] font-semibold">
+                            <th className="py-2.5 px-2.5">Saham</th>
+                            <th className="py-2.5 px-2.5 text-right">1 Hari</th>
+                            <th className="py-2.5 px-2.5 text-right">5 Hari</th>
+                            <th className="py-2.5 px-2.5 text-right">20 Hari</th>
+                            <th className="py-2.5 px-2.5 text-right">YTD</th>
+                            <th className="py-2.5 px-2.5">Tren 20H</th>
+                            <th className="py-2.5 px-2.5 text-right">Rekomendasi</th>
                           </tr>
                         </thead>
-                        <tbody className="divide-y divide-slate-800/70">
+                        <tbody className="divide-y divide-slate-800/60 font-mono tabular-nums">
                           {snapshot.indonesia_deep_dive.idx_stocks.map((st) => (
-                            <tr key={st.ticker} className="hover:bg-slate-900/60">
-                              <td className="py-2.5 px-2 font-bold text-white">
-                                {st.ticker}
+                            <tr key={st.ticker} className="hover:bg-slate-900/60 transition">
+                              <td className="py-3 px-2.5 font-bold text-white">
+                                {st.ticker.replace(".JK", "")}
                                 {st.has_manual_override && (
-                                  <span className="ml-1.5 px-1 py-0.5 text-[9px] rounded bg-cyan-500/20 text-cyan-300">
-                                    OVR
+                                  <span className="ml-1.5 px-1.5 py-0.5 text-[10px] font-sans font-medium rounded bg-sky-500/15 text-sky-300">
+                                    Terbaru
                                   </span>
                                 )}
                               </td>
-                              <td className={`py-2.5 px-2 ${(st.net_1d_idr_b ?? 0) >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
-                                {st.net_1d_idr_b != null ? `${st.net_1d_idr_b >= 0 ? "+" : ""}${st.net_1d_idr_b}` : "-"}
+                              <td className={`py-3 px-2.5 text-right ${(st.net_1d_idr_b ?? 0) >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
+                                {formatIdrBillions(st.net_1d_idr_b, false)}
                               </td>
-                              <td className={`py-2.5 px-2 ${(st.net_5d_idr_b ?? 0) >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
-                                {st.net_5d_idr_b != null ? `${st.net_5d_idr_b >= 0 ? "+" : ""}${st.net_5d_idr_b}` : "-"}
+                              <td className={`py-3 px-2.5 text-right ${(st.net_5d_idr_b ?? 0) >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
+                                {formatIdrBillions(st.net_5d_idr_b, false)}
                               </td>
-                              <td className={`py-2.5 px-2 ${(st.net_20d_idr_b ?? 0) >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
-                                {st.net_20d_idr_b != null ? `${st.net_20d_idr_b >= 0 ? "+" : ""}${st.net_20d_idr_b}` : "-"}
+                              <td className={`py-3 px-2.5 text-right ${(st.net_20d_idr_b ?? 0) >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
+                                {formatIdrBillions(st.net_20d_idr_b, false)}
                               </td>
-                              <td className={`py-2.5 px-2 ${(st.net_ytd_idr_t ?? 0) >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
+                              <td className={`py-3 px-2.5 text-right ${(st.net_ytd_idr_t ?? 0) >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
                                 {st.net_ytd_idr_t != null ? `${st.net_ytd_idr_t >= 0 ? "+" : ""}${st.net_ytd_idr_t}T` : "-"}
                               </td>
-                              <td className="py-2.5 px-2 text-[10px] text-amber-300">{st.flow_20d_status}</td>
-                              <td className="py-2.5 px-2">
-                                <span className={`px-1.5 py-0.5 rounded text-[9px] font-bold border ${verdictBadge(st.verdict)}`}>
-                                  {st.verdict}
+                              <td className="py-3 px-2.5 font-sans text-slate-300">
+                                {formatFlowStatusLabel(st.flow_20d_status)}
+                              </td>
+                              <td className="py-3 px-2.5 text-right font-sans">
+                                <span className={`px-2 py-0.5 rounded-full text-[11px] font-semibold border whitespace-nowrap ${verdictBadge(st.verdict)}`}>
+                                  {formatVerdictLabel(st.verdict)}
                                 </span>
                               </td>
                             </tr>
@@ -1448,20 +1540,20 @@ export default function HomePage() {
                     </div>
                   </div>
 
-                  <div className="lg:col-span-4 glass-card rounded-xl p-5 space-y-3">
+                  <div className="lg:col-span-4 surface-card rounded-2xl p-5 space-y-3">
                     <h2 className="text-sm font-bold text-amber-300 flex items-center gap-2">
                       <Calendar className="w-4 h-4" />
-                      Kalender MSCI / FTSE &amp; BI
+                      Kalender Indeks &amp; Bank Indonesia
                     </h2>
                     <div className="space-y-2.5 text-xs">
                       {snapshot.indonesia_deep_dive.index_review_calendar.map((ev, i) => (
-                        <div key={i} className="p-3 rounded-lg bg-slate-900/80 border border-slate-800">
-                          <div className="flex justify-between items-center font-mono text-[10px]">
-                            <span className="text-cyan-300 font-bold">{ev.index_provider}</span>
-                            <span className="text-amber-300">{ev.target_date}</span>
+                        <div key={i} className="p-3.5 rounded-xl bg-slate-900/70 border border-slate-800/80">
+                          <div className="flex justify-between items-center text-[11px]">
+                            <span className="text-sky-300 font-semibold">{ev.index_provider}</span>
+                            <span className="text-amber-300 font-mono">{ev.target_date}</span>
                           </div>
                           <p className="font-semibold text-white mt-1">{ev.event}</p>
-                          <p className="text-[11px] text-slate-400 mt-0.5">{ev.impact}</p>
+                          <p className="text-slate-400 mt-0.5 leading-relaxed">{ev.impact}</p>
                         </div>
                       ))}
                     </div>
@@ -1470,317 +1562,306 @@ export default function HomePage() {
               </>
             )}
 
-            {/* SBN FR Bond Math Calculator (dengan Accrued Interest & Dirty Price) */}
+            {/* SBN Bond Calculator */}
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-              <form onSubmit={handleBondCalc} className="lg:col-span-5 glass-card rounded-xl p-5 space-y-3 text-xs">
+              <form onSubmit={handleBondCalc} className="lg:col-span-5 surface-card rounded-2xl p-5 space-y-3.5 text-xs">
                 <h2 className="text-sm font-bold text-white flex items-center gap-2">
                   <Calculator className="w-4 h-4 text-emerald-400" />
-                  Kalkulator Bond Math SBN Seri FR (Non-Cash)
+                  Simulasi Obligasi Negara (SBN Seri FR)
                 </h2>
                 <div className="grid grid-cols-2 gap-3">
                   <label className="block">
-                    <span className="text-slate-400">Seri FR</span>
-                    <input value={bondForm.series_code} onChange={(e) => setBondForm({ ...bondForm, series_code: e.target.value })} className="mt-1 w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-white font-mono" />
+                    <span className="text-slate-300 block mb-1">Seri SBN</span>
+                    <input value={bondForm.series_code} onChange={(e) => setBondForm({ ...bondForm, series_code: e.target.value })} className="w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-white font-mono" />
                   </label>
                   <label className="block">
-                    <span className="text-slate-400">Clean Price (%)</span>
-                    <input type="number" step="0.01" value={bondForm.clean_price_pct} onChange={(e) => setBondForm({ ...bondForm, clean_price_pct: +e.target.value })} className="mt-1 w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-white font-mono" />
+                    <span className="text-slate-300 block mb-1">Harga Bersih (%)</span>
+                    <input type="number" step="0.01" value={bondForm.clean_price_pct} onChange={(e) => setBondForm({ ...bondForm, clean_price_pct: +e.target.value })} className="w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-white font-mono" />
                   </label>
                   <label className="block">
-                    <span className="text-slate-400">Accrued Interest (%)</span>
-                    <input type="number" step="0.01" value={bondForm.accrued_interest_pct} onChange={(e) => setBondForm({ ...bondForm, accrued_interest_pct: +e.target.value })} className="mt-1 w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-white font-mono" />
+                    <span className="text-slate-300 block mb-1">Bunga Berjalan (%)</span>
+                    <input type="number" step="0.01" value={bondForm.accrued_interest_pct} onChange={(e) => setBondForm({ ...bondForm, accrued_interest_pct: +e.target.value })} className="w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-white font-mono" />
                   </label>
                   <label className="block">
-                    <span className="text-slate-400">Kupon Bruto (%)</span>
-                    <input type="number" step="0.01" value={bondForm.coupon_rate_pct} onChange={(e) => setBondForm({ ...bondForm, coupon_rate_pct: +e.target.value })} className="mt-1 w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-white font-mono" />
+                    <span className="text-slate-300 block mb-1">Kupon Tahunan (%)</span>
+                    <input type="number" step="0.01" value={bondForm.coupon_rate_pct} onChange={(e) => setBondForm({ ...bondForm, coupon_rate_pct: +e.target.value })} className="w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-white font-mono" />
                   </label>
                   <label className="block">
-                    <span className="text-slate-400">Jatuh Tempo</span>
-                    <input type="date" value={bondForm.maturity_date} onChange={(e) => setBondForm({ ...bondForm, maturity_date: e.target.value })} className="mt-1 w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-white font-mono" />
+                    <span className="text-slate-300 block mb-1">Jatuh Tempo</span>
+                    <input type="date" value={bondForm.maturity_date} onChange={(e) => setBondForm({ ...bondForm, maturity_date: e.target.value })} className="w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-white font-mono" />
                   </label>
                   <label className="block">
-                    <span className="text-slate-400">Horizon (Bulan)</span>
-                    <input type="number" min={1} max={60} value={bondForm.horizon_months} onChange={(e) => setBondForm({ ...bondForm, horizon_months: +e.target.value })} className="mt-1 w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-white font-mono" />
+                    <span className="text-slate-300 block mb-1">Horizon (Bulan)</span>
+                    <input type="number" min={1} max={60} value={bondForm.horizon_months} onChange={(e) => setBondForm({ ...bondForm, horizon_months: +e.target.value })} className="w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-white font-mono" />
                   </label>
                   <label className="block">
-                    <span className="text-slate-400">Target Yield (bps, &lt;0)</span>
-                    <input type="number" value={bondForm.target_yield_bps} onChange={(e) => setBondForm({ ...bondForm, target_yield_bps: +e.target.value })} className="mt-1 w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-white font-mono" />
+                    <span className="text-slate-300 block mb-1">Target Turun Yield (bps)</span>
+                    <input type="number" value={bondForm.target_yield_bps} onChange={(e) => setBondForm({ ...bondForm, target_yield_bps: +e.target.value })} className="w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-white font-mono" />
                   </label>
                   <label className="block">
-                    <span className="text-slate-400">Stop Yield (bps, &gt;0)</span>
-                    <input type="number" value={bondForm.stop_yield_bps} onChange={(e) => setBondForm({ ...bondForm, stop_yield_bps: +e.target.value })} className="mt-1 w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-white font-mono" />
+                    <span className="text-slate-300 block mb-1">Batas Naik Yield (bps)</span>
+                    <input type="number" value={bondForm.stop_yield_bps} onChange={(e) => setBondForm({ ...bondForm, stop_yield_bps: +e.target.value })} className="w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-white font-mono" />
                   </label>
                 </div>
                 {bondError && (
-                  <p className="p-2.5 rounded-lg bg-rose-950/40 border border-rose-500/40 text-rose-300 font-mono">
-                    {bondError}
-                  </p>
+                  <p className="p-2.5 rounded-lg bg-rose-950/40 border border-rose-500/30 text-rose-200">{bondError}</p>
                 )}
-                <button type="submit" disabled={bondLoading} className="w-full py-2.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold transition">
-                  {bondLoading ? "Menghitung..." : "Hitung YTM, Dirty Price, ModDur & R:R"}
+                <button type="submit" disabled={bondLoading} className="w-full py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold transition">
+                  {bondLoading ? "Menghitung..." : "Hitung Imbal Hasil & Risiko"}
                 </button>
               </form>
 
-              <div className="lg:col-span-7 glass-card rounded-xl p-5 space-y-4">
+              <div className="lg:col-span-7 surface-card rounded-2xl p-5 flex flex-col justify-between gap-4">
                 {bondResult ? (
                   <>
-                    <div className="flex flex-wrap justify-between items-start gap-2 border-b border-slate-800 pb-3">
+                    <div className="flex flex-wrap justify-between items-start gap-2 border-b border-slate-800/80 pb-3.5">
                       <div>
                         <h3 className="text-base font-bold text-white">{bondResult.name}</h3>
-                        <p className="text-[11px] text-amber-300 mt-0.5 flex items-center gap-1">
-                          <Shield className="w-3.5 h-3.5" /> {bondResult.warning}
+                        <p className="text-xs text-amber-300/90 mt-1 flex items-center gap-1.5">
+                          <Shield className="w-3.5 h-3.5 shrink-0" /> {bondResult.warning}
                         </p>
                       </div>
-                      <span className={`px-2.5 py-1 rounded text-[10px] font-mono font-bold border ${verdictBadge(bondResult.verdict)}`}>
-                        {bondResult.verdict}
+                      <span className={`px-2.5 py-1 rounded-full text-xs font-semibold border ${verdictBadge(bondResult.verdict)}`}>
+                        {formatVerdictLabel(bondResult.verdict)}
                       </span>
                     </div>
-                    <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 text-xs font-mono">
-                      <div className="p-3 rounded-lg bg-slate-900/80 border border-slate-800">
-                        <span className="text-slate-400 block text-[10px]">YTM Gross</span>
-                        <span className="text-base font-bold text-emerald-400">{bondResult.bond_specs.ytm_gross_pct}%</span>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+                      <div>
+                        <span className="text-slate-400 block text-[11px]">Imbal Hasil (YTM)</span>
+                        <span className="text-lg font-bold font-mono tabular-nums text-emerald-400">{bondResult.bond_specs.ytm_gross_pct}%</span>
                       </div>
-                      <div className="p-3 rounded-lg bg-slate-900/80 border border-slate-800">
-                        <span className="text-slate-400 block text-[10px]">Dirty Price</span>
-                        <span className="text-base font-bold text-white">{bondResult.bond_specs.dirty_price_pct ?? bondResult.bond_specs.clean_price_pct}%</span>
+                      <div>
+                        <span className="text-slate-400 block text-[11px]">Harga Kotor</span>
+                        <span className="text-lg font-bold font-mono tabular-nums text-white">{bondResult.bond_specs.dirty_price_pct ?? bondResult.bond_specs.clean_price_pct}%</span>
                       </div>
-                      <div className="p-3 rounded-lg bg-slate-900/80 border border-slate-800">
-                        <span className="text-slate-400 block text-[10px]">Net Yield</span>
-                        <span className="text-base font-bold text-cyan-300">{bondResult.bond_specs.net_current_yield_pct}%</span>
+                      <div>
+                        <span className="text-slate-400 block text-[11px]">Yield Bersih</span>
+                        <span className="text-lg font-bold font-mono tabular-nums text-sky-300">{bondResult.bond_specs.net_current_yield_pct}%</span>
                       </div>
-                      <div className="p-3 rounded-lg bg-slate-900/80 border border-slate-800">
-                        <span className="text-slate-400 block text-[10px]">Mod. Duration</span>
-                        <span className="text-base font-bold text-amber-300">{bondResult.bond_specs.modified_duration_yrs}y</span>
+                      <div>
+                        <span className="text-slate-400 block text-[11px]">Durasi</span>
+                        <span className="text-lg font-bold font-mono tabular-nums text-amber-300">{bondResult.bond_specs.modified_duration_yrs} thn</span>
                       </div>
-                      <div className="p-3 rounded-lg bg-slate-900/80 border border-slate-800">
-                        <span className="text-slate-400 block text-[10px]">R:R Simulasi</span>
-                        <span className="text-base font-bold text-emerald-400">1 : {bondResult.scenario_math.risk_reward_ratio}</span>
+                      <div>
+                        <span className="text-slate-400 block text-[11px]">Rasio R:R</span>
+                        <span className="text-lg font-bold font-mono tabular-nums text-emerald-400">1 : {bondResult.scenario_math.risk_reward_ratio}</span>
                       </div>
                     </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-                      <div className="p-3 rounded-lg bg-emerald-950/30 border border-emerald-500/30">
-                        <p className="font-bold text-emerald-300">
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs pt-1">
+                      <div className="p-3.5 rounded-xl bg-emerald-950/25 border border-emerald-500/25">
+                        <p className="font-semibold text-emerald-300">
                           Skenario Target ({bondResult.scenario_math.target_yield_shift_bps} bps → {bondResult.scenario_math.target_yield_pct}%)
                         </p>
-                        <p className="mt-1 font-mono text-white">
-                          Total Return {bondResult.scenario_math.horizon_months}M Net: +{bondResult.scenario_math.target_total_return_net_pct}%
+                        <p className="mt-1 font-mono tabular-nums text-white text-sm">
+                          Potensi Return {bondResult.scenario_math.horizon_months} Bln: +{bondResult.scenario_math.target_total_return_net_pct}%
                         </p>
                       </div>
-                      <div className="p-3 rounded-lg bg-rose-950/30 border border-rose-500/30">
-                        <p className="font-bold text-rose-300">
-                          Skenario Stop (+{bondResult.scenario_math.stop_yield_shift_bps} bps → {bondResult.scenario_math.stop_yield_pct}%)
+                      <div className="p-3.5 rounded-xl bg-rose-950/25 border border-rose-500/25">
+                        <p className="font-semibold text-rose-300">
+                          Skenario Risiko (+{bondResult.scenario_math.stop_yield_shift_bps} bps → {bondResult.scenario_math.stop_yield_pct}%)
                         </p>
-                        <p className="mt-1 font-mono text-white">
-                          MTM Shock: {bondResult.scenario_math.stop_mtm_drawdown_pct}% (Convexity: {bondResult.bond_specs.convexity})
+                        <p className="mt-1 font-mono tabular-nums text-white text-sm">
+                          Penurunan Harga: {bondResult.scenario_math.stop_mtm_drawdown_pct}%
                         </p>
                       </div>
                     </div>
                   </>
                 ) : (
-                  <p className="text-xs text-slate-400">Klik tombol hitung untuk menjalankan simulasi Bond Math.</p>
+                  <p className="text-xs text-slate-400">Klik tombol hitung untuk melihat simulasi imbal hasil &amp; risiko obligasi.</p>
                 )}
               </div>
             </div>
 
-            {/* IDX Flow Override Form (Recalculates Opportunity & Gatekeeper Verdict!) */}
-            <form onSubmit={handleFlowSubmit} className="glass-card rounded-xl p-5 space-y-3 text-xs max-w-3xl">
-              <h2 className="text-sm font-bold text-white flex items-center gap-2">
-                <Sliders className="w-4 h-4 text-cyan-400" />
-                Override Arus Asing BEI / Fund Flow (Recalculate Verdict Deterministik)
-              </h2>
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                <label className="block">
-                  <span className="text-slate-400">Ticker</span>
-                  <input value={flowForm.ticker} onChange={(e) => setFlowForm({ ...flowForm, ticker: e.target.value })} className="mt-1 w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-white font-mono" />
-                </label>
-                <label className="block">
-                  <span className="text-slate-400">Status Flow 20D</span>
-                  <select value={flowForm.flow_20d_status} onChange={(e) => setFlowForm({ ...flowForm, flow_20d_status: e.target.value as "POSITIVE" | "NEUTRAL" | "NEGATIVE" })} className="mt-1 w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-white font-mono">
-                    <option value="POSITIVE">POSITIVE</option>
-                    <option value="NEUTRAL">NEUTRAL</option>
-                    <option value="NEGATIVE">NEGATIVE</option>
-                  </select>
-                </label>
-                <label className="block">
-                  <span className="text-slate-400">Flow Score (0–100)</span>
-                  <input type="number" min={0} max={100} value={flowForm.flow_score} onChange={(e) => setFlowForm({ ...flowForm, flow_score: +e.target.value })} className="mt-1 w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-white font-mono" />
-                </label>
-                <label className="block">
-                  <span className="text-slate-400">Fundamental (0–100)</span>
-                  <input type="number" min={0} max={100} value={flowForm.fundamental_score} onChange={(e) => setFlowForm({ ...flowForm, fundamental_score: +e.target.value })} className="mt-1 w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-white font-mono" />
-                </label>
-              </div>
-              <label className="block">
-                <span className="text-slate-400">Catatan &amp; Bukti Arus</span>
-                <input value={flowForm.note} onChange={(e) => setFlowForm({ ...flowForm, note: e.target.value })} className="mt-1 w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-white" />
-              </label>
-              <button type="submit" className="px-4 py-2.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold">
-                Simpan Override &amp; Recalculate Snapshot
-              </button>
-              {flowMsg && <p className="text-emerald-300 font-mono">{flowMsg}</p>}
-            </form>
-
-            {/* Upload CSV BEI di Browser (Batch Foreign Flow Import) */}
-            <div className="glass-card rounded-xl p-5 space-y-3 text-xs max-w-4xl">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div>
-                  <h2 className="text-sm font-bold text-white flex items-center gap-2">
-                    <Upload className="w-4 h-4 text-emerald-400" />
-                    Upload CSV Foreign Flow BEI (Batch Update via Browser)
-                  </h2>
-                  <p className="text-slate-400 mt-0.5">
-                    Unggah file CSV dengan header seperti <code>ticker,net_foreign,note</code> atau <code>kode,flow_score,status,note</code> (format koma/titik-koma).
-                  </p>
-                </div>
-                <label className="cursor-pointer px-3.5 py-2 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/40 font-mono font-bold inline-flex items-center gap-1.5">
-                  <Upload className="w-3.5 h-3.5" />
-                  Pilih File CSV
-                  <input type="file" accept=".csv,text/csv" onChange={handleBeiCsvUpload} className="hidden" />
-                </label>
-              </div>
-              {csvMsg && <p className="text-cyan-300 font-mono">{csvMsg}</p>}
-              {csvPreview.length > 0 && (
-                <div className="space-y-3 pt-2 border-t border-slate-800">
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-left font-mono text-[11px] border-collapse">
-                      <thead>
-                        <tr className="border-b border-slate-800 text-slate-400 uppercase">
-                          <th className="py-1.5 px-2">Ticker</th>
-                          <th className="py-1.5 px-2">Score</th>
-                          <th className="py-1.5 px-2">Status 20D</th>
-                          <th className="py-1.5 px-2">Catatan</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-800/70">
-                        {csvPreview.map((r) => (
-                          <tr key={r.ticker}>
-                            <td className="py-1.5 px-2 font-bold text-white">{r.ticker}</td>
-                            <td className="py-1.5 px-2 text-cyan-300">{r.flow_score}</td>
-                            <td className="py-1.5 px-2 text-amber-300">{r.flow_20d_status}</td>
-                            <td className="py-1.5 px-2 text-slate-300">{r.note}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
+            {/* Balanced 2-Column Collapsible Manual Override & CSV Upload */}
+            <details className="disclosure">
+              <summary className="text-sm font-semibold text-slate-200 hover:text-white">
+                Perbarui Data Arus Asing Manual atau Unggah File CSV BEI
+              </summary>
+              <div className="px-5 pb-5 pt-4 border-t border-slate-800/70 grid grid-cols-1 lg:grid-cols-2 gap-5 text-xs">
+                <form onSubmit={handleFlowSubmit} className="space-y-3">
+                  <h3 className="text-sm font-semibold text-white flex items-center gap-2">
+                    <Sliders className="w-4 h-4 text-sky-400" /> Input Manual Per Emiten
+                  </h3>
+                  <div className="grid grid-cols-2 gap-3">
+                    <label className="block">
+                      <span className="text-slate-300 block mb-1">Kode Saham</span>
+                      <input value={flowForm.ticker} onChange={(e) => setFlowForm({ ...flowForm, ticker: e.target.value })} className="w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-white font-mono" />
+                    </label>
+                    <label className="block">
+                      <span className="text-slate-300 block mb-1">Arah Arus 20 Hari</span>
+                      <select value={flowForm.flow_20d_status} onChange={(e) => setFlowForm({ ...flowForm, flow_20d_status: e.target.value as "POSITIVE" | "NEUTRAL" | "NEGATIVE" })} className="w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-white">
+                        <option value="POSITIVE">Arus Masuk</option>
+                        <option value="NEUTRAL">Netral</option>
+                        <option value="NEGATIVE">Arus Keluar</option>
+                      </select>
+                    </label>
+                    <label className="block">
+                      <span className="text-slate-300 block mb-1">Skor Arus (0–100)</span>
+                      <input type="number" min={0} max={100} value={flowForm.flow_score} onChange={(e) => setFlowForm({ ...flowForm, flow_score: +e.target.value })} className="w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-white font-mono" />
+                    </label>
+                    <label className="block">
+                      <span className="text-slate-300 block mb-1">Fundamental (0–100)</span>
+                      <input type="number" min={0} max={100} value={flowForm.fundamental_score} onChange={(e) => setFlowForm({ ...flowForm, fundamental_score: +e.target.value })} className="w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-white font-mono" />
+                    </label>
                   </div>
-                  <button
-                    type="button"
-                    disabled={csvSaving}
-                    onClick={handleSaveCsvBatch}
-                    className="px-4 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold disabled:opacity-50"
-                  >
-                    {csvSaving ? "Menyimpan..." : `Simpan Semua (${csvPreview.length} Emiten) ke Firestore & Recalculate`}
+                  <label className="block">
+                    <span className="text-slate-300 block mb-1">Catatan &amp; Sumber</span>
+                    <input value={flowForm.note} onChange={(e) => setFlowForm({ ...flowForm, note: e.target.value })} className="w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-white" />
+                  </label>
+                  <button type="submit" className="px-4 py-2 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold transition">
+                    Simpan &amp; Hitung Ulang
                   </button>
-                </div>
-              )}
-            </div>
+                  {flowMsg && <p className="text-emerald-300">{flowMsg}</p>}
+                </form>
 
-            {/* 14 HSC Blacklist Warning Card (FTSE Russell / S&P DJI High Shareholding Concentration) */}
-            {snapshot.indonesia_deep_dive?.hsc_blacklist && snapshot.indonesia_deep_dive.hsc_blacklist.length > 0 && (
-              <div className="glass-card rounded-xl p-5 border-l-4 border-l-rose-500 space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <h2 className="text-sm font-bold text-rose-300 flex items-center gap-2">
-                      <AlertTriangle className="w-4 h-4 text-rose-400" />
-                      14 Emiten BEI Daftar Blacklist HSC (High Shareholding Concentration)
-                    </h2>
-                    <p className="text-xs text-slate-400 mt-0.5">
-                      Guardrail Deep Research: Hindari alokasi pasif / kejar momentum pada 14 emiten ini karena risiko eksklusi atau pembekuan bobot FTSE Russell &amp; S&amp;P DJI.
-                    </p>
-                  </div>
-                  <span className="px-2 py-0.5 rounded text-[10px] font-mono bg-rose-500/20 text-rose-300 border border-rose-500/40">
-                    AVOID / HIGH CONCENTRATION
-                  </span>
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 text-xs">
-                  {snapshot.indonesia_deep_dive.hsc_blacklist.map((b) => (
-                    <div key={b.ticker} className="p-2.5 rounded-lg bg-rose-950/20 border border-rose-500/30">
-                      <div className="flex items-center justify-between font-mono">
-                        <span className="font-bold text-rose-200">{b.ticker}</span>
-                        <span className="text-[10px] text-slate-400">{b.sector}</span>
-                      </div>
-                      <p className="text-[11px] text-slate-300 mt-1">{b.risk}</p>
+                <div className="space-y-3 border-t lg:border-t-0 lg:border-l border-slate-800/80 pt-4 lg:pt-0 lg:pl-5">
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <h3 className="text-sm font-semibold text-white flex items-center gap-2">
+                        <Upload className="w-4 h-4 text-emerald-400" /> Unggah CSV Data Asing BEI
+                      </h3>
+                      <p className="text-slate-400 mt-1 leading-relaxed">
+                        Dukung kolom <span className="font-mono text-slate-300">ticker, net_foreign, note</span> untuk memperbarui beberapa emiten sekaligus.
+                      </p>
                     </div>
-                  ))}
+                    <label className="cursor-pointer shrink-0 px-3 py-2 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/35 font-semibold inline-flex items-center gap-1.5">
+                      <Upload className="w-3.5 h-3.5" /> Pilih CSV
+                      <input type="file" accept=".csv,text/csv" onChange={handleBeiCsvUpload} className="hidden" />
+                    </label>
+                  </div>
+                  {csvMsg && <p className="text-sky-300">{csvMsg}</p>}
+                  {csvPreview.length > 0 && (
+                    <div className="space-y-2.5 pt-2">
+                      <div className="max-h-40 overflow-y-auto slim-scroll space-y-1.5">
+                        {csvPreview.map((r) => (
+                          <div key={r.ticker} className="flex justify-between p-2 rounded-lg bg-slate-900/80 border border-slate-800 font-mono text-[11px]">
+                            <span className="font-bold text-white">{r.ticker}</span>
+                            <span className="text-sky-300">Skor {r.flow_score} ({formatFlowStatusLabel(r.flow_20d_status)})</span>
+                          </div>
+                        ))}
+                      </div>
+                      <button
+                        type="button"
+                        disabled={csvSaving}
+                        onClick={handleSaveCsvBatch}
+                        className="px-4 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold disabled:opacity-50"
+                      >
+                        {csvSaving ? "Menyimpan..." : `Simpan Semua (${csvPreview.length} Emiten)`}
+                      </button>
+                    </div>
+                  )}
                 </div>
               </div>
+            </details>
+
+            {/* 14 High Shareholding Concentration Warning */}
+            {snapshot.indonesia_deep_dive?.hsc_blacklist && snapshot.indonesia_deep_dive.hsc_blacklist.length > 0 && (
+              <details className="disclosure">
+                <summary className="text-sm font-semibold text-rose-300 hover:text-rose-200">
+                  14 Saham BEI Berisiko Konsentrasi Kepemilikan Tinggi (Hindari Alokasi Indeks)
+                </summary>
+                <div className="px-5 pb-5 pt-3 border-t border-slate-800/70 space-y-3">
+                  <p className="text-xs text-slate-400">
+                    Hindari mengejar momentum pada 14 emiten ini karena risiko pembekuan bobot atau penghapusan dari indeks global (FTSE Russell &amp; S&amp;P DJI).
+                  </p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 text-xs">
+                    {snapshot.indonesia_deep_dive.hsc_blacklist.map((b) => (
+                      <div key={b.ticker} className="p-3 rounded-xl bg-rose-950/20 border border-rose-500/25">
+                        <div className="flex items-center justify-between">
+                          <span className="font-mono font-bold text-rose-200">{b.ticker.replace(".JK", "")}</span>
+                          <span className="text-[11px] text-slate-400">{b.sector}</span>
+                        </div>
+                        <p className="text-[11px] text-slate-300 mt-1 leading-relaxed">{b.risk}</p>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </details>
             )}
           </section>
         )}
 
-        {/* ==================== TAB 5: ALERT ENGINE & MONITORING CHECKLIST (PRD §7.6) ==================== */}
+        {/* ==================== TAB 5: PERINGATAN & RUTINITAS ==================== */}
         {activeTab === "alerts" && (
           <section className="space-y-6">
-            {/* Active Proximity Alert Triggers */}
-            <div className="glass-card rounded-xl p-5 space-y-4">
+            <div className="surface-card rounded-2xl p-6 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
-                  <h2 className="text-base font-bold text-white flex items-center gap-2">
-                    <Bell className="w-4 h-4 text-emerald-400" />
-                    Alert Engine — Kedekatan Level Entry &amp; Invalidation
+                  <h2 className="text-lg font-bold text-white flex items-center gap-2">
+                    <Bell className="w-5 h-5 text-emerald-400" />
+                    Peringatan Kedekatan Level Penting
                   </h2>
-                  <p className="text-xs text-slate-400">
-                    Deteksi otomatis instrumen dalam radius ≤2,5% dari Pullback Entry, Breakout Entry, atau Stop Loss.
+                  <p className="text-xs text-slate-400 mt-0.5">
+                    Deteksi otomatis instrumen dalam jarak 2,5% dari area beli Pullback, Breakout, atau batas Stop Loss.
                   </p>
                 </div>
                 <button
+                  type="button"
                   onClick={requestPushNotif}
-                  className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/40 font-mono"
+                  className="px-3.5 py-2 rounded-xl text-xs font-semibold bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/35 transition"
                 >
-                  Web Push Alert: {notifStatus}
+                  {formatNotifLabel(notifStatus)}
                 </button>
               </div>
 
               {snapshot?.alert_triggers && snapshot.alert_triggers.length > 0 ? (
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5 text-xs">
                   {snapshot.alert_triggers.map((al) => (
                     <div
                       key={`${al.ticker}-${al.trigger_type}`}
-                      className={`p-3.5 rounded-xl border ${
+                      className={`p-4 rounded-xl border space-y-2 ${
                         al.severity === "RISK"
-                          ? "bg-rose-950/30 border-rose-500/40"
+                          ? "bg-rose-950/25 border-rose-500/35"
                           : al.severity === "OPPORTUNITY"
-                          ? "bg-emerald-950/30 border-emerald-500/40"
-                          : "bg-cyan-950/30 border-cyan-500/40"
+                          ? "bg-emerald-950/25 border-emerald-500/35"
+                          : "bg-sky-950/25 border-sky-500/35"
                       }`}
                     >
-                      <div className="flex justify-between items-center font-mono text-[10px] mb-1">
-                        <span className="font-bold text-white">{al.ticker} &bull; {al.trigger_type}</span>
-                        <span className="text-amber-300">{al.verdict}</span>
+                      <div className="flex justify-between items-center gap-2">
+                        <span className="font-mono font-bold text-sm text-white">{al.ticker.replace(".JK", "")}</span>
+                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border ${verdictBadge(al.verdict)}`}>
+                          {formatVerdictLabel(al.verdict)}
+                        </span>
                       </div>
-                      <p className="text-slate-200">{al.message}</p>
-                      <p className="text-[11px] font-mono text-slate-400 mt-1">
-                        Harga: {al.current_price} | Level Trigger: {al.trigger_level}
+                      <p className="text-[11px] font-semibold uppercase tracking-wider text-amber-300">
+                        {formatAlertTypeLabel(al.trigger_type)}
+                      </p>
+                      <p className="text-slate-200 leading-relaxed">{al.message}</p>
+                      <p className="text-[11px] font-mono tabular-nums text-slate-400 pt-1 border-t border-slate-800/70">
+                        Harga: {al.current_price.toLocaleString("id-ID")} · Level: {al.trigger_level.toLocaleString("id-ID")}
                       </p>
                     </div>
                   ))}
                 </div>
               ) : (
-                <p className="text-xs text-slate-400">
-                  Belum ada instrumen yang berada dalam radius 2,5% dari level Pullback/Breakout/Stop pada snapshot saat ini.
+                <p className="text-sm text-slate-400">
+                  Belum ada instrumen yang berada dalam radius 2,5% dari level penting pada pembaruan ini.
                 </p>
               )}
             </div>
 
-            {/* Monitoring Checklist (Harian / Mingguan / Bulanan — Persistent localStorage) */}
-            <div className="glass-card rounded-xl p-5 space-y-4">
+            {/* Monitoring Checklist */}
+            <div className="surface-card rounded-2xl p-6 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <h2 className="text-base font-bold text-white flex items-center gap-2">
-                    <CheckSquare className="w-4 h-4 text-cyan-400" />
-                    Monitoring Checklist Disiplin Riset (Harian / Mingguan / Bulanan)
+                    <CheckSquare className="w-4 h-4 text-sky-400" />
+                    Daftar Pantauan Rutin Investor
                   </h2>
-                  <p className="text-xs text-slate-400">Tersimpan otomatis di browser kamu.</p>
+                  <p className="text-xs text-slate-400 mt-0.5">Tersimpan otomatis di perangkat &amp; akun Anda.</p>
                 </div>
-                <div className="flex items-center gap-3 font-mono text-xs">
-                  <span className="text-emerald-400 font-bold">
-                    {doneChecklistCount} / {totalChecklistCount} Dicek
+                <div className="flex items-center gap-3 text-xs">
+                  <span className="font-mono font-semibold text-emerald-400 tabular-nums">
+                    {doneChecklistCount} / {totalChecklistCount} selesai
                   </span>
                   <button
+                    type="button"
                     onClick={resetChecklist}
-                    className="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700"
+                    className="px-3 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 font-medium transition"
                   >
-                    Reset
+                    Atur Ulang
                   </button>
                 </div>
               </div>
@@ -1788,17 +1869,17 @@ export default function HomePage() {
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
                 {(
                   [
-                    { title: "Harian", color: "text-cyan-300", items: CHECKLIST_ITEMS.daily },
+                    { title: "Harian", color: "text-sky-300", items: CHECKLIST_ITEMS.daily },
                     { title: "Mingguan", color: "text-amber-300", items: CHECKLIST_ITEMS.weekly },
                     { title: "Bulanan", color: "text-emerald-400", items: CHECKLIST_ITEMS.monthly },
                   ] as const
                 ).map((group) => (
                   <div key={group.title} className="space-y-2">
-                    <h3 className={`font-mono font-bold uppercase ${group.color}`}>{group.title}</h3>
+                    <h3 className={`text-xs font-semibold uppercase tracking-wider ${group.color}`}>{group.title}</h3>
                     {group.items.map((item) => (
                       <label
                         key={item.id}
-                        className="flex items-start gap-2.5 p-2.5 rounded-lg bg-slate-900/80 border border-slate-800 cursor-pointer hover:border-slate-700"
+                        className="flex items-start gap-2.5 p-3 rounded-xl bg-slate-900/70 border border-slate-800/80 cursor-pointer hover:border-slate-700 transition"
                       >
                         <input
                           type="checkbox"
@@ -1806,7 +1887,7 @@ export default function HomePage() {
                           onChange={() => toggleChecklist(item.id)}
                           className="mt-0.5 accent-emerald-500"
                         />
-                        <span className={checkedMap[item.id] ? "line-through text-slate-500" : "text-slate-200"}>
+                        <span className={`leading-relaxed ${checkedMap[item.id] ? "line-through text-slate-500" : "text-slate-200"}`}>
                           {item.text}
                         </span>
                       </label>
@@ -1816,26 +1897,27 @@ export default function HomePage() {
               </div>
             </div>
 
-            {/* Snapshot History Audit Log */}
             {history.length > 0 && (
-              <div className="glass-card rounded-xl p-5">
-                <h3 className="text-sm font-bold text-white mb-3">Riwayat Snapshot Backend (/api/v1/history)</h3>
-                <div className="flex flex-wrap gap-2 text-[11px] font-mono">
+              <details className="disclosure">
+                <summary className="text-xs font-semibold text-slate-300 hover:text-white">
+                  Riwayat Pembaruan Data ({history.length})
+                </summary>
+                <div className="px-5 pb-4 pt-3 border-t border-slate-800/70 flex flex-wrap gap-2 text-xs">
                   {history.map((h) => (
                     <span
                       key={h.id}
-                      className="px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-800 text-slate-300"
+                      className="px-3 py-1.5 rounded-lg bg-slate-900/80 border border-slate-800 text-slate-300 font-mono tabular-nums"
                     >
-                      #{h.id} &bull; {h.generated_at_utc} &bull; {h.base_currency} &bull; {h.mode}
+                      {formatWibTime(h.generated_at_utc)} · {h.base_currency}
                     </span>
                   ))}
                 </div>
-              </div>
+              </details>
             )}
           </section>
         )}
 
-        {/* ==================== TAB 6: AI STUDIO (EXECUTIVE BRIEF & NEWS EXTRACTOR) ==================== */}
+        {/* ==================== TAB 6: RINGKASAN AI ==================== */}
         {activeTab === "ai_studio" && (
           <AIStudioTab
             baseCurrency={baseCurrency}
@@ -1848,94 +1930,105 @@ export default function HomePage() {
         )}
       </main>
 
-      {/* INSTRUMENT DETAIL MODAL (3 Skenario R:R + Transparansi Rumus + Simulasi FX Carry) */}
+      {/* INSTRUMENT DETAIL MODAL (Clean Executive Layout) */}
       {selectedInst && (
         <div
           onClick={() => setSelectedInst(null)}
           className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
         >
           <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={`Detail ${selectedInst.ticker}`}
             onClick={(e) => e.stopPropagation()}
-            className="glass-card rounded-2xl max-w-2xl w-full max-h-[90vh] overflow-y-auto p-5 border border-slate-700 space-y-4 text-xs"
+            className="surface-card rounded-2xl max-w-2xl w-full max-h-[88vh] overflow-y-auto slim-scroll p-6 border border-slate-700/80 space-y-5 text-xs"
           >
-            <div className="flex justify-between items-start border-b border-slate-800 pb-3">
+            <div className="flex justify-between items-start gap-3 border-b border-slate-800 pb-4">
               <div>
-                <h3 className="text-base font-bold text-white font-mono">
-                  {selectedInst.ticker} — {selectedInst.name}
-                </h3>
-                <p className="text-slate-400 mt-0.5">
-                  {selectedInst.bucket} &bull; {selectedInst.fx_exposure_note}
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="text-lg font-bold text-white font-mono">
+                    {selectedInst.ticker.replace(".JK", "")}
+                  </h3>
+                  <span className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold border ${verdictBadge(selectedInst.verdict)}`}>
+                    {formatVerdictLabel(selectedInst.verdict)}
+                  </span>
+                </div>
+                <p className="text-sm text-slate-200 mt-0.5">{selectedInst.name}</p>
+                <p className="text-xs text-slate-400 mt-1">
+                  {formatBucketLabel(selectedInst.bucket)} · {selectedInst.fx_exposure_note}
                 </p>
               </div>
-              <button onClick={() => setSelectedInst(null)} className="text-slate-400 hover:text-white font-bold px-2">
+              <button
+                type="button"
+                onClick={() => setSelectedInst(null)}
+                aria-label="Tutup detail"
+                className="w-8 h-8 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white flex items-center justify-center font-bold transition"
+              >
                 ✕
               </button>
             </div>
 
-            <div className="grid grid-cols-3 gap-2 font-mono">
-              <div className="p-2.5 rounded-lg bg-slate-900/80 border border-slate-800">
-                <span className="text-slate-400 block text-[10px]">Pullback Entry</span>
-                <span className="text-emerald-400 font-bold">{selectedInst.execution_levels.pullback_entry ?? "N/A"}</span>
-                <span className="block text-[10px] text-slate-400">R:R = {selectedInst.execution_levels.rr_pullback ?? "-"}</span>
-              </div>
-              <div className="p-2.5 rounded-lg bg-slate-900/80 border border-slate-800">
-                <span className="text-slate-400 block text-[10px]">Breakout Entry</span>
-                <span className="text-cyan-300 font-bold">{selectedInst.execution_levels.breakout_entry ?? "N/A"}</span>
-                <span className="block text-[10px] text-slate-400">R:R = {selectedInst.execution_levels.rr_breakout ?? "-"}</span>
-              </div>
-              <div className="p-2.5 rounded-lg bg-slate-900/80 border border-slate-800">
-                <span className="text-slate-400 block text-[10px]">Stop Loss / T2</span>
-                <span className="text-rose-400 font-bold">{selectedInst.execution_levels.stop_loss ?? "N/A"}</span>
-                <span className="block text-[10px] text-emerald-300">T2: {selectedInst.execution_levels.target_2 ?? "-"}</span>
-              </div>
-            </div>
-
-            <div className="p-3 rounded-lg bg-slate-900/80 border border-slate-800 space-y-1 font-mono">
-              <p className="text-slate-300">
-                EMA20: {selectedInst.price_action.ema20} | SMA50: {selectedInst.price_action.sma50} | SMA200: {selectedInst.price_action.sma200}
-              </p>
-              <p className="text-slate-300">
-                ATR(14): {selectedInst.price_action.atr14} | Realized Vol 60D: {selectedInst.price_action.realized_vol_60d_pct}%
-              </p>
-              <p className="text-cyan-300">
-                RS 20D/60D/120D: {selectedInst.price_action.relative_strength?.rs_20d ?? "-"}% /{" "}
-                {selectedInst.price_action.relative_strength?.rs_60d ?? "-"}% /{" "}
-                {selectedInst.price_action.relative_strength?.rs_120d ?? "-"}%
-              </p>
-            </div>
-
-            {/* Transparansi Rumus Deterministik (PRD §7.4) */}
-            {selectedInst.formula_breakdown && (
-              <div className="p-3 rounded-lg bg-slate-950/80 border border-cyan-500/30 space-y-1 font-mono text-[11px]">
-                <span className="text-cyan-300 font-bold block">Transparansi Rumus Scoring (PRD v1.1 §6B):</span>
-                {selectedInst.formula_breakdown.opportunity && (
-                  <p className="text-emerald-300">Opp: {selectedInst.formula_breakdown.opportunity}</p>
-                )}
-                {selectedInst.formula_breakdown.momentum && (
-                  <p className="text-cyan-200">Mom: {selectedInst.formula_breakdown.momentum}</p>
-                )}
-                {selectedInst.formula_breakdown.risk && (
-                  <p className="text-rose-300">Risk: {selectedInst.formula_breakdown.risk}</p>
-                )}
-              </div>
-            )}
-
-            {/* FX Carry Impact Simulation (PRD §4B) */}
-            {selectedInst.fx_carry_simulation && (
-              <div className="p-3 rounded-lg bg-amber-950/20 border border-amber-500/30 space-y-2">
-                <span className="text-amber-300 font-bold block">
-                  Simulasi Risiko Kurs {selectedInst.fx_carry_simulation.pair} (Asumsi Carry/Upside {selectedInst.fx_carry_simulation.assumed_asset_carry_pct}%):
+            <div className="grid grid-cols-3 gap-3 font-mono tabular-nums">
+              <div className="p-3.5 rounded-xl bg-slate-900/75 border border-slate-800">
+                <span className="text-slate-400 block text-[11px] font-sans">Area Beli Pullback</span>
+                <span className="text-emerald-400 font-bold text-base block mt-0.5">
+                  {selectedInst.execution_levels.pullback_entry != null
+                    ? formatPrice(selectedInst.execution_levels.pullback_entry, selectedInst.currency)
+                    : "N/A"}
                 </span>
-                <div className="grid grid-cols-3 gap-2 font-mono text-[11px]">
+                <span className="block text-[11px] text-slate-400 mt-0.5">
+                  R:R {selectedInst.execution_levels.rr_pullback ?? "-"}
+                </span>
+              </div>
+              <div className="p-3.5 rounded-xl bg-slate-900/75 border border-slate-800">
+                <span className="text-slate-400 block text-[11px] font-sans">Area Breakout</span>
+                <span className="text-sky-300 font-bold text-base block mt-0.5">
+                  {selectedInst.execution_levels.breakout_entry != null
+                    ? formatPrice(selectedInst.execution_levels.breakout_entry, selectedInst.currency)
+                    : "N/A"}
+                </span>
+                <span className="block text-[11px] text-slate-400 mt-0.5">
+                  R:R {selectedInst.execution_levels.rr_breakout ?? "-"}
+                </span>
+              </div>
+              <div className="p-3.5 rounded-xl bg-slate-900/75 border border-slate-800">
+                <span className="text-slate-400 block text-[11px] font-sans">Batas Stop / Target</span>
+                <span className="text-rose-400 font-bold text-base block mt-0.5">
+                  {selectedInst.execution_levels.stop_loss != null
+                    ? formatPrice(selectedInst.execution_levels.stop_loss, selectedInst.currency)
+                    : "N/A"}
+                </span>
+                <span className="block text-[11px] text-emerald-300 mt-0.5">
+                  Target:{" "}
+                  {selectedInst.execution_levels.target_2 != null
+                    ? formatPrice(selectedInst.execution_levels.target_2, selectedInst.currency)
+                    : "-"}
+                </span>
+              </div>
+            </div>
+
+            <div className="p-4 rounded-xl bg-slate-900/65 border border-slate-800 space-y-1.5">
+              <span className="text-slate-400 font-semibold block">Catatan Arus Dana &amp; Posisi</span>
+              <p className="text-slate-200 leading-relaxed">{selectedInst.flow_and_positioning.detail}</p>
+            </div>
+
+            {selectedInst.fx_carry_simulation && (
+              <div className="p-4 rounded-xl bg-amber-950/20 border border-amber-500/25 space-y-2.5">
+                <span className="text-amber-200 font-semibold block">
+                  Simulasi Dampak Kurs {selectedInst.fx_carry_simulation.pair} (Asumsi Imbal Hasil {selectedInst.fx_carry_simulation.assumed_asset_carry_pct}%)
+                </span>
+                <div className="grid grid-cols-3 gap-2.5 font-mono tabular-nums">
                   {selectedInst.fx_carry_simulation.scenarios.map((sc) => (
-                    <div key={sc.label} className="p-2 rounded bg-slate-900/90 border border-slate-800">
-                      <span className="text-slate-400 block text-[10px]">{sc.label}</span>
-                      <span className={`font-bold ${sc.net_return_in_base_pct >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
+                    <div key={sc.label} className="p-2.5 rounded-lg bg-slate-900/80">
+                      <span className="text-slate-400 block text-[11px] font-sans">{sc.label}</span>
+                      <span className={`font-bold text-sm block mt-0.5 ${sc.net_return_in_base_pct >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
                         {sc.net_return_in_base_pct >= 0 ? "+" : ""}
                         {sc.net_return_in_base_pct}%
                       </span>
                       {sc.projected_rate && (
-                        <span className="block text-[9px] text-slate-500">Rp{sc.projected_rate.toLocaleString()}</span>
+                        <span className="block text-[10px] text-slate-400">
+                          Rp {Math.round(sc.projected_rate).toLocaleString("id-ID")}
+                        </span>
                       )}
                     </div>
                   ))}
@@ -1943,10 +2036,32 @@ export default function HomePage() {
               </div>
             )}
 
-            <div className="p-3 rounded-lg bg-slate-900/80 border border-slate-800">
-              <span className="text-slate-400 font-bold block mb-1">Detail Arus Dana &amp; Positioning:</span>
-              <p className="text-slate-200">{selectedInst.flow_and_positioning.detail}</p>
-            </div>
+            {/* Collapsible Technical Details (EMA/SMA + Formula Breakdown) */}
+            <details className="disclosure">
+              <summary className="text-xs font-semibold text-slate-300 hover:text-white">
+                Lihat Rincian Teknikal &amp; Rumus Penilaian
+              </summary>
+              <div className="px-4 pb-4 pt-3 border-t border-slate-800/70 space-y-2.5 font-mono text-[11px] text-slate-300">
+                <p>
+                  EMA20: {selectedInst.price_action.ema20} · SMA50: {selectedInst.price_action.sma50} · SMA200: {selectedInst.price_action.sma200}
+                </p>
+                <p>
+                  ATR(14): {selectedInst.price_action.atr14} · Volatilitas 60H: {selectedInst.price_action.realized_vol_60d_pct}%
+                </p>
+                <p className="text-sky-300">
+                  Kekuatan Relatif (20H / 60H / 120H): {selectedInst.price_action.relative_strength?.rs_20d ?? "-"}% /{" "}
+                  {selectedInst.price_action.relative_strength?.rs_60d ?? "-"}% /{" "}
+                  {selectedInst.price_action.relative_strength?.rs_120d ?? "-"}%
+                </p>
+                {selectedInst.formula_breakdown && (
+                  <div className="pt-2 border-t border-slate-800 space-y-1 text-slate-400">
+                    {selectedInst.formula_breakdown.opportunity && <p>Peluang: {selectedInst.formula_breakdown.opportunity}</p>}
+                    {selectedInst.formula_breakdown.momentum && <p>Momentum: {selectedInst.formula_breakdown.momentum}</p>}
+                    {selectedInst.formula_breakdown.risk && <p>Risiko: {selectedInst.formula_breakdown.risk}</p>}
+                  </div>
+                )}
+              </div>
+            </details>
           </div>
         </div>
       )}

@@ -2,13 +2,155 @@
 @tailwind components;
 @tailwind utilities;
 
-body {
-  background-color: #050911;
-  color: #e2e8f0;
+:root {
+  color-scheme: dark;
+  --surface-canvas: #070b14;
+  --surface-card: #0e1626;
+  --surface-elevated: #131e33;
+  --border-subtle: rgba(148, 163, 184, 0.14);
+  --border-strong: rgba(148, 163, 184, 0.26);
+  --accent-emerald: #10b981;
 }
 
+body {
+  background-color: var(--surface-canvas);
+  background-image: radial-gradient(ellipse 80% 40% at 50% -10%, rgba(16, 185, 129, 0.08), transparent 65%);
+  color: #e2e8f0;
+  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.surface-card,
 .glass-card {
-  background: rgba(16, 25, 43, 0.92);
-  border: 1px solid #1e2c45;
-  backdrop-filter: blur(8px);
+  background: linear-gradient(180deg, rgba(16, 25, 43, 0.92) 0%, rgba(12, 19, 34, 0.95) 100%);
+  border: 1px solid var(--border-subtle);
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.04) inset, 0 8px 24px -16px rgba(0, 0, 0, 0.6);
+}
+
+/* Modern Web Guidance: Single-row scrollable tablist with smooth scroll-driven edge fades */
+@property --fade-start {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
+@property --fade-end {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
+.tab-scroller {
+  display: flex;
+  align-items: center;
+  overflow-x: auto;
+  scrollbar-width: none;
+  scroll-snap-type: inline proximity;
+  scroll-padding-inline: 1.5rem;
+  --fade-size: 2rem;
+}
+
+.tab-scroller::-webkit-scrollbar {
+  display: none;
+}
+
+@supports (animation-timeline: scroll(self inline)) {
+  .tab-scroller {
+    mask:
+      linear-gradient(black, black) no-clip subtract,
+      linear-gradient(to right, black, transparent) 0 0 / var(--fade-start) 100% no-repeat no-clip,
+      linear-gradient(to right, transparent, black) 100% 0 / var(--fade-end) 100% no-repeat no-clip;
+    animation: reveal-fade-start linear both, hide-fade-end linear both;
+    animation-timeline: scroll(self inline);
+    animation-range: 0 var(--fade-size), calc(100% - var(--fade-size)) 100%;
+  }
+}
+
+@keyframes reveal-fade-start {
+  to {
+    --fade-start: var(--fade-size);
+  }
+}
+
+@keyframes hide-fade-end {
+  from {
+    --fade-end: var(--fade-size);
+  }
+}
+
+/* Accessible selected tab indicator (border underline via ::after — WCAG 1.4.1 & Forced Colors safe) */
+.nav-tab {
+  position: relative;
+  flex: none;
+  scroll-snap-align: start;
+}
+
+.nav-tab[aria-selected="true"]::after {
+  content: "";
+  position: absolute;
+  inset: auto 0.5rem 0;
+  border-block-end: 2px solid var(--accent-emerald);
+  border-radius: 2px;
+}
+
+/* Modern Web Guidance: Smooth native <details> disclosure accordion */
+details.disclosure {
+  border: 1px solid var(--border-subtle);
+  border-radius: 0.75rem;
+  background: rgba(14, 22, 38, 0.75);
+}
+
+details.disclosure > summary {
+  list-style: none;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.875rem 1.125rem;
+  user-select: none;
+}
+
+details.disclosure > summary::-webkit-details-marker {
+  display: none;
+}
+
+details.disclosure > summary::before {
+  content: "";
+  inline-size: 0.5rem;
+  block-size: 0.5rem;
+  flex-shrink: 0;
+  border-right: 1.75px solid currentColor;
+  border-bottom: 1.75px solid currentColor;
+  transform: rotate(-45deg);
+  opacity: 0.75;
+}
+
+details.disclosure[open] > summary::before {
+  transform: rotate(45deg);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  details.disclosure > summary::before {
+    transition: transform 0.2s ease;
+  }
+
+  details.disclosure::details-content {
+    interpolate-size: allow-keywords;
+    overflow: clip;
+    contain: layout;
+    transition: block-size 0.25s ease, content-visibility 0.25s allow-discrete;
+  }
+
+  details.disclosure:not([open])::details-content {
+    block-size: 0;
+  }
+}
+
+/* Subtle slim scrollbars for tables & panels */
+.slim-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(148, 163, 184, 0.28) transparent;
 }

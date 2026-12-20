@@ -45,8 +45,9 @@ export interface FxCarrySimulation {
 export interface InstrumentItem {
   ticker: string;
   name: string;
-  bucket: "CAPITAL_PRESERVATION" | "EARLY_CAPITAL_ROTATION" | "SPECULATIVE_ASYMMETRIC";
+  bucket: "CAPITAL_PRESERVATION" | "EARLY_CAPITAL_ROTATION" | "INDONESIA_ROTATION" | "SPECULATIVE_ASYMMETRIC";
   currency: string;
+  is_custom?: boolean;
   fx_exposure_note?: string;
   fx_carry_simulation?: FxCarrySimulation | null;
   live_tick?: LiveTick;

@@ -5,12 +5,16 @@ const config: Config = {
   content: ["./src/**/*.{js,ts,jsx,tsx,mdx}"],
   theme: {
     extend: {
+      fontFamily: {
+        sans: ["var(--font-sans)", "system-ui", "-apple-system", "sans-serif"],
+        mono: ["var(--font-mono)", "ui-monospace", "SFMono-Regular", "monospace"],
+      },
       colors: {
         terminal: {
-          bg: "#050911",
-          panel: "#0b1220",
-          card: "#10192b",
-          border: "#1e2c45",
+          bg: "#070b14",
+          panel: "#0d1424",
+          card: "#111b2e",
+          border: "rgba(148, 163, 184, 0.16)",
         },
       },
     },
