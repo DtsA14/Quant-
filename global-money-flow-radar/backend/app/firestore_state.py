@@ -166,12 +166,24 @@ def persist_auto_state(state: Dict[str, Any]) -> Dict[str, Any]:
         return state
 
 
+def _canonical_token(text: str) -> str:
+    cleaned = "".join(ch if ch.isalnum() else " " for ch in (text or "").lower())
+    stop = {"funds", "fund", "sector", "global", "flow", "show", "data", "weekly", "pekan"}
+    tokens = [w for w in cleaned.split() if w and w not in stop]
+    return "-".join(sorted(set(tokens))) if tokens else cleaned.strip()
+
+
 def _record_dedup_key(rec: Dict[str, Any]) -> str:
     kind = str(rec.get("kind", "")).lower()
     d = rec.get("data") or {}
     if kind == "flow_override":
-        return f"ov|{str(d.get('ticker', '')).upper()}|{str(d.get('flow_20d_status', '')).upper()}"
-    return f"ff|{str(d.get('provider', '')).strip().lower()}|{str(d.get('asset_class', '')).strip().lower()}|{str(d.get('period', '')).strip().lower()}"
+        # 1 ticker = 1 entri terbaru saja (mencegah duplikat XLE NEUTRAL vs XLE NEGATIVE)
+        return f"ov|{str(d.get('ticker', '')).upper().strip()}"
+    prov = str(d.get("provider", "")).lower()
+    prov_norm = "bofa" if ("bofa" in prov or "epfr" in prov) else ("lseg" if ("lseg" in prov or "lipper" in prov) else ("ici" if "ici" in prov else prov.strip()))
+    asset_norm = _canonical_token(str(d.get("asset_class", "")))
+    net_val = round(float(d.get("net_flow_usd_b", 0.0)), 1)
+    return f"ff|{prov_norm}|{asset_norm}|{net_val}"
 
 
 def _dedup_records(records: List[Dict[str, Any]], limit: int) -> List[Dict[str, Any]]:
@@ -188,7 +200,7 @@ def _dedup_records(records: List[Dict[str, Any]], limit: int) -> List[Dict[str, 
 
 
 def record_auto_pipeline_run(run_result: Dict[str, Any]) -> Dict[str, Any]:
-    """Menggabungkan hasil auto-pipeline terbaru ke state persisten (Firestore + local fallback) dengan anti-duplikat."""
+    """Menggabungkan hasil auto-pipeline terbaru ke state persisten (Firestore + local fallback) dengan anti-duplikat lintas antrean."""
     state = load_auto_state(force_remote=True)
     state["last_run"] = {
         "run_id": run_result["run_id"],
@@ -202,12 +214,16 @@ def record_auto_pipeline_run(run_result: Dict[str, Any]) -> Dict[str, Any]:
     }
     state["latest_brief"] = run_result["latest_brief"]
 
+    existing_pass: List[Dict[str, Any]] = list(state.get("auto_applied_log") or [])
+    dedup_pass = _dedup_records(list(run_result.get("auto_applied") or []) + existing_pass, limit=30)
+    state["auto_applied_log"] = dedup_pass
+    passed_keys = {_record_dedup_key(r) for r in dedup_pass}
+
+    # Bersihkan item di Quarantine yang ternyata sudah PASS di auto_applied_log!
     existing_q: List[Dict[str, Any]] = list(state.get("quarantine_queue") or [])
     new_q: List[Dict[str, Any]] = list(run_result.get("quarantine_items") or [])
-    state["quarantine_queue"] = _dedup_records(new_q + existing_q, limit=40)
-
-    existing_pass: List[Dict[str, Any]] = list(state.get("auto_applied_log") or [])
-    state["auto_applied_log"] = _dedup_records(list(run_result.get("auto_applied") or []) + existing_pass, limit=30)
+    filtered_q = [r for r in (new_q + existing_q) if _record_dedup_key(r) not in passed_keys]
+    state["quarantine_queue"] = _dedup_records(filtered_q, limit=40)
 
     existing_rej: List[Dict[str, Any]] = list(state.get("rejected_log") or [])
     state["rejected_log"] = _dedup_records(list(run_result.get("rejected_items") or []) + existing_rej, limit=30)

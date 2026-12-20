@@ -263,11 +263,13 @@ def validate_flow_override_deterministic(
             "reasons": [f"Artikel terlalu lama ({age_days} hari > batas {max_age_days} hari)."],
         }
 
-    # 4. Sign & Score Consistency Guard
-    if status == "POSITIVE" and score < 55.0:
-        reasons.append(f"Inkonsistensi: status POSITIVE tapi flow_score {score} (<55).")
-    elif status == "NEGATIVE" and score > 45.0:
-        reasons.append(f"Inkonsistensi: status NEGATIVE tapi flow_score {score} (>45).")
+    # 4. Sign & Score Consistency Guard (ketat untuk semua 3 status: POSITIVE >=60, NEUTRAL 40-60, NEGATIVE <=40)
+    if status == "POSITIVE" and score < 60.0:
+        reasons.append(f"Inkonsistensi: status POSITIVE tapi flow_score {score} (<60).")
+    elif status == "NEGATIVE" and score > 40.0:
+        reasons.append(f"Inkonsistensi: status NEGATIVE tapi flow_score {score} (>40).")
+    elif status == "NEUTRAL" and (score < 40.0 or score > 60.0):
+        reasons.append(f"Inkonsistensi: status NEUTRAL tapi flow_score {score} di luar rentang 40–60.")
 
     # 5. Evidence Quote Guard (wajib ada kutipan angka nyata)
     if not quote or not _evidence_has_number(quote):
@@ -396,12 +398,13 @@ def run_ai_critic_audit(
     system_prompt = (
         "Kamu adalah Skeptical Quant Auditor (Lapisan Validator ke-2).\n"
         "Tugasmu memeriksa kandidat ekstraksi data pasar berikut dan mencegah data palsu/lama/salah tafsir masuk ke sistem.\n"
-        "Cek 5 hal ketat:\n"
-        "1. Apakah evidence_quote benar-benar mendukung angka & arah (POSITIVE/NEGATIVE) yang diekstrak?\n"
+        "Cek 6 hal ketat:\n"
+        "1. Apakah evidence_quote benar-benar mendukung angka & arah (POSITIVE/NEGATIVE/NEUTRAL) yang diekstrak?\n"
         "2. Apakah tidak tertukar antara STOCK (saldo kumulatif) vs FLOW (arus harian/mingguan)?\n"
         "3. Apakah tidak tertukar antara horizon 1D/5D/20D vs YTD (misal net buy 1 hari TIDAK cukup untuk 20D POSITIVE jika tren masih outflow -> wajib QUARANTINE/REJECT)?\n"
         "4. Apakah satuan akurat (USD Billion vs Million; IDR Miliar vs Triliun)?\n"
         "5. HANYA PERIODE TERBARU: Jika kandidat fund_flow ternyata angka periode pembanding lama (mis. pekan lalu / 2 pekan lalu / bulan lalu seperti 2 Des, 9 Des, atau November ketika sudah ada data pekan lebih baru di sitasi), WAJIB beri putusan REJECT dengan alasan 'Angka periode pembanding lama (bukan periode terbaru)'.\n"
+        "6. KONSISTENSI SKOR vs STATUS: Untuk flow_override, POSITIVE wajib score >= 60, NEUTRAL wajib score 40–60, NEGATIVE wajib score <= 40. Jika score dan status bertabrakan (mis. score 32 tapi status NEUTRAL, atau score 70 tapi NEUTRAL), WAJIB REJECT!\n"
         "Balas HANYA dalam JSON valid:\n"
         "{\n"
         '  "verdicts": [\n'

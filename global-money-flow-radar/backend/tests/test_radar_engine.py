@@ -159,6 +159,23 @@ class TestRadarEnginePRDv11(unittest.TestCase):
         )
         self.assertEqual(bad_ff["status"], "REJECT")
 
+        # Score/Status mismatch: NEUTRAL with score 32 or 70 must not PASS
+        mismatch_neutral = validate_flow_override_deterministic(
+            {
+                "ticker": "BTC-USD",
+                "flow_score": 32,
+                "flow_20d_status": "NEUTRAL",
+                "source_url": "https://www.reuters.com/crypto",
+                "evidence_quote": "crypto funds lost $700 million",
+            },
+            [
+                {"title": "BTC crypto flow 1", "url": "https://www.reuters.com/crypto", "published": "fetched"},
+                {"title": "BTC crypto flow 2", "url": "https://www.coindesk.com/btc", "published": "fetched"},
+            ],
+        )
+        self.assertNotEqual(mismatch_neutral["status"], "PASS")
+        self.assertTrue(any("NEUTRAL" in r for r in mismatch_neutral["reasons"]))
+
         # Conservative gate: both layers must PASS to auto-apply
         self.assertEqual(_combine_decisions("PASS", "PASS"), "PASS")
         self.assertEqual(_combine_decisions("PASS", "QUARANTINE"), "QUARANTINE")
