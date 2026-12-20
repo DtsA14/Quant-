@@ -58,6 +58,18 @@ class AIBriefRequest(BaseModel):
     focus_note: Optional[str] = Field(None, max_length=500)
 
 
+class AIAutoPipelineRequest(BaseModel):
+    provider: Literal["deepseek", "openrouter"] = Field(default="deepseek")
+    model: str = Field(default="deepseek-flash", min_length=2, max_length=120)
+    base_currency: Literal["IDR", "USD"] = Field(default="IDR")
+    mode: Literal["daily", "weekly", "full"] = Field(default="full")
+    enable_web_search: bool = Field(default=True)
+
+
+class QuarantineResolveRequest(BaseModel):
+    action: Literal["approve", "dismiss"] = Field(...)
+
+
 class HealthResponse(BaseModel):
     status: str
     version: str

@@ -1,6 +1,9 @@
 from __future__ import annotations
 
-from typing import Any, Dict, Optional
+import base64
+import json
+import time
+from typing import Any, Dict, Optional, Tuple
 
 from fastapi import Header, HTTPException
 
@@ -13,19 +16,127 @@ except Exception:
     google_requests = None
     google_id_token = None
 
+try:
+    import requests as http_requests
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric import padding, rsa
+except Exception:
+    http_requests = None
+    hashes = None
+    padding = None
+    rsa = None
+
+_GH_JWKS_CACHE: Tuple[Dict[str, Any], float] = ({}, 0.0)
+_GH_ISSUER = "https://token.actions.githubusercontent.com"
+
+
+def _b64url_decode(data: str) -> bytes:
+    pad = "=" * (-len(data) % 4)
+    return base64.urlsafe_b64decode(data + pad)
+
+
+def _fetch_github_jwks() -> Dict[str, Any]:
+    global _GH_JWKS_CACHE
+    now = time.time()
+    if _GH_JWKS_CACHE[0] and now < _GH_JWKS_CACHE[1]:
+        return _GH_JWKS_CACHE[0]
+    if http_requests is None:
+        return {}
+    resp = http_requests.get(f"{_GH_ISSUER}/.well-known/jwks", timeout=8)
+    resp.raise_for_status()
+    jwks = resp.json()
+    keys_by_kid = {k["kid"]: k for k in jwks.get("keys", []) if k.get("kid")}
+    _GH_JWKS_CACHE = (keys_by_kid, now + 3600)
+    return keys_by_kid
+
+
+def verify_github_oidc_token(token: str) -> Dict[str, Any]:
+    """
+    Memverifikasi GitHub Actions OIDC JWT (RS256) langsung terhadap JWKS resmi GitHub
+    (nol shared secret di Cloud Run Starter Tier).
+    """
+    if rsa is None or hashes is None or padding is None:
+        raise ValueError("Library cryptography tidak tersedia untuk verifikasi OIDC.")
+
+    parts = token.split(".")
+    if len(parts) != 3:
+        raise ValueError("Format JWT OIDC tidak valid.")
+
+    header = json.loads(_b64url_decode(parts[0]).decode("utf-8"))
+    payload = json.loads(_b64url_decode(parts[1]).decode("utf-8"))
+    sig = _b64url_decode(parts[2])
+
+    if header.get("alg") != "RS256":
+        raise ValueError("Algoritma OIDC harus RS256.")
+    if payload.get("iss") != _GH_ISSUER:
+        raise ValueError("Issuer OIDC bukan GitHub Actions.")
+
+    now = time.time()
+    if int(payload.get("exp", 0)) <= now:
+        raise ValueError("Token OIDC sudah kedaluwarsa.")
+    if int(payload.get("nbf", 0)) > now + 60:
+        raise ValueError("Token OIDC belum aktif.")
+
+    expected_aud = settings.github_oidc_audience.strip()
+    aud = payload.get("aud")
+    aud_ok = (aud == expected_aud) if isinstance(aud, str) else (expected_aud in (aud or []))
+    if not expected_aud or not aud_ok:
+        raise ValueError("Audience OIDC tidak cocok.")
+
+    expected_repo = settings.github_oidc_repo.strip()
+    if not expected_repo or payload.get("repository", "").lower() != expected_repo.lower():
+        raise ValueError("Repository GitHub OIDC tidak diizinkan.")
+
+    # Hanya izinkan eksekusi dari branch main
+    if payload.get("ref") != "refs/heads/main":
+        raise ValueError("GitHub OIDC hanya diizinkan dari refs/heads/main.")
+
+    kid = header.get("kid")
+    jwks = _fetch_github_jwks()
+    jwk = jwks.get(kid)
+    if not jwk:
+        raise ValueError("Key ID (kid) OIDC tidak ditemukan di JWKS GitHub.")
+
+    n = int.from_bytes(_b64url_decode(jwk["n"]), "big")
+    e = int.from_bytes(_b64url_decode(jwk["e"]), "big")
+    pub_key = rsa.RSAPublicNumbers(e, n).public_key()
+    signing_input = f"{parts[0]}.{parts[1]}".encode("ascii")
+    pub_key.verify(sig, signing_input, padding.PKCS1v15(), hashes.SHA256())
+
+    return {"auth_type": "github_oidc", "repository": payload.get("repository"), "workflow": payload.get("workflow")}
+
+
+def _peek_jwt_issuer(token: str) -> str:
+    try:
+        parts = token.split(".")
+        if len(parts) != 3:
+            return ""
+        payload = json.loads(_b64url_decode(parts[1]).decode("utf-8"))
+        return str(payload.get("iss", ""))
+    except Exception:
+        return ""
+
 
 def verify_mutation_auth(
     authorization: Optional[str] = Header(default=None),
     x_api_key: Optional[str] = Header(default=None),
 ) -> Optional[Dict[str, Any]]:
     """
-    Memverifikasi caller pada endpoint mutasi FastAPI:
-    1. Jika ADMIN_API_KEY cocok, izinkan (untuk CLI worker seperti idx_worker.py).
-    2. Jika FIREBASE_PROJECT_ID diset, wajibkan Firebase Auth Bearer ID Token yang valid.
-    3. Jika OWNER_EMAIL diset, pastikan email terverifikasi cocok dengan pemilik app.
+    Memverifikasi caller pada endpoint mutasi & AI FastAPI:
+    1. Jika ADMIN_API_KEY cocok, izinkan (untuk CLI worker lokal).
+    2. Jika Bearer Token berasal dari GitHub Actions OIDC (DtsA14/Quant- refs/heads/main), verifikasi RS256 JWKS.
+    3. Jika FIREBASE_PROJECT_ID diset, wajibkan Firebase Auth Bearer ID Token yang valid (OWNER_EMAIL).
     """
     if settings.admin_api_key and x_api_key == settings.admin_api_key:
         return {"auth_type": "api_key"}
+
+    if authorization and authorization.startswith("Bearer "):
+        token = authorization.split(" ", 1)[1].strip()
+        if token and _peek_jwt_issuer(token) == _GH_ISSUER:
+            try:
+                return verify_github_oidc_token(token)
+            except Exception as exc:
+                raise HTTPException(status_code=401, detail=f"GitHub OIDC Token tidak valid: {exc}")
 
     if not settings.firebase_project_id:
         if settings.admin_api_key:

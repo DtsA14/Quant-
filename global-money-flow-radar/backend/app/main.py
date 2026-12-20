@@ -9,6 +9,11 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Query, WebSocket, W
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.ai_assistant import fetch_public_news_feed, run_ai_executive_brief, run_ai_extract
+from app.ai_validator import (
+    run_validated_auto_pipeline,
+    validate_flow_override_deterministic,
+    validate_fund_flow_deterministic,
+)
 from app.auth import verify_mutation_auth
 from app.cache import cache
 from app.config import settings
@@ -22,24 +27,53 @@ from app.database import (
     list_snapshot_history,
     upsert_flow_override,
 )
+from app.firestore_state import load_auto_state, record_auto_pipeline_run, resolve_quarantine_entry
 from app.radar_engine import build_default_flow_reconciliation, calculate_sbn_bond_math
 from app.scheduler import refresh_and_cache, scheduler, start_scheduler, stop_scheduler
 from app.schemas import (
+    AIAutoPipelineRequest,
     AIBriefRequest,
     AIExtractRequest,
     BondMathRequest,
     FlowOverrideRequest,
     FundFlowEntryRequest,
     HealthResponse,
+    QuarantineResolveRequest,
 )
 from app.ws_live import live_crypto
+
+
+def _hydrate_auto_applied_on_startup() -> None:
+    """Pulihkan entri auto-applied (PASS) dari Firestore ke store lokal saat cold-start Cloud Run."""
+    try:
+        state = load_auto_state(force_remote=True)
+        for rec in reversed(state.get("auto_applied_log") or []):
+            data = rec.get("data") or {}
+            if rec.get("kind") == "flow_override" and data.get("ticker"):
+                upsert_flow_override(
+                    ticker=str(data["ticker"]).upper(),
+                    flow_score=float(data.get("flow_score", 50.0)),
+                    flow_20d_status=str(data.get("flow_20d_status", "NEUTRAL")),
+                    fundamental_score=data.get("fundamental_score"),
+                    note=f"[Auto-Validated] {data.get('note', '')}",
+                    source_url=data.get("source_url"),
+                )
+            elif rec.get("kind") == "fund_flow" and data.get("provider"):
+                add_fund_flow_entry(data)
+    except Exception:
+        pass
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     init_db()
+
+    def _startup_warmup() -> None:
+        _hydrate_auto_applied_on_startup()
+        refresh_and_cache(settings.default_base_currency)
+
     # Warm-up snapshot di background agar startup TCP probe Cloud Run langsung lolos (<1 detik)
-    warmup_task = asyncio.create_task(asyncio.to_thread(refresh_and_cache, settings.default_base_currency))
+    warmup_task = asyncio.create_task(asyncio.to_thread(_startup_warmup))
     start_scheduler()
     await live_crypto.start()
     yield
@@ -236,7 +270,7 @@ def ai_extract_news(
             detail="Header X-AI-Api-Key wajib diisi (BYOK — kunci hanya dipakai per-request dan tidak disimpan di server).",
         )
     try:
-        return run_ai_extract(
+        res = run_ai_extract(
             provider=req.provider,
             api_key=x_ai_api_key,
             model=req.model,
@@ -246,6 +280,12 @@ def ai_extract_news(
             urls=req.urls,
             enable_web_search=req.enable_web_search,
         )
+        cits = res.get("citations") or []
+        for ov in res.get("flow_overrides") or []:
+            ov["validation"] = validate_flow_override_deterministic(ov, cits)
+        for ff in res.get("fund_flows") or []:
+            ff["validation"] = validate_fund_flow_deterministic(ff, cits)
+        return res
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     except Exception as exc:
@@ -276,6 +316,106 @@ def ai_executive_brief(
         raise HTTPException(status_code=400, detail=str(exc))
     except Exception as exc:
         raise HTTPException(status_code=502, detail=str(exc))
+
+
+@app.get("/api/v1/ai/auto-status", tags=["AI & News"])
+def get_ai_auto_status() -> Dict[str, Any]:
+    """Mengembalikan Auto Executive Brief terbaru, Quarantine Queue, & Validator Audit Log dari Firestore."""
+    return load_auto_state(force_remote=False)
+
+
+@app.post("/api/v1/ai/auto-pipeline", tags=["AI & News"])
+def trigger_ai_auto_pipeline(
+    req: AIAutoPipelineRequest,
+    x_ai_api_key: Optional[str] = Header(default=None, alias="X-AI-Api-Key"),
+    _caller: Optional[Dict[str, Any]] = Depends(verify_mutation_auth),
+) -> Dict[str, Any]:
+    """
+    Endpoint pipeline otomatis (dipicu GitHub Actions OIDC cron atau tombol manual pemilik):
+    1. Collector + AI Extractor -> 2. Multi-Layer Validator (Deterministic + AI Critic)
+    -> 3. Auto-Apply (PASS) / Quarantine (MEDIUM) / Reject -> 4. Auto Executive Brief -> simpan ke Firestore.
+    """
+    if not x_ai_api_key:
+        raise HTTPException(
+            status_code=400,
+            detail="Header X-AI-Api-Key wajib diisi (kunci hanya dikirim per-request dari GitHub Secret / browser).",
+        )
+
+    def _apply_ov(ov: Dict[str, Any]) -> None:
+        upsert_flow_override(
+            ticker=str(ov["ticker"]).upper(),
+            flow_score=float(ov["flow_score"]),
+            flow_20d_status=str(ov["flow_20d_status"]),
+            fundamental_score=ov.get("fundamental_score"),
+            note=f"[Auto-Validated] {ov.get('note', '')}",
+            source_url=ov.get("source_url"),
+        )
+        cache.invalidate_prefix("radar:snapshot:")
+
+    def _apply_ff(ff: Dict[str, Any]) -> None:
+        add_fund_flow_entry(ff)
+        cache.invalidate_prefix("radar:snapshot:")
+
+    try:
+        run_res = run_validated_auto_pipeline(
+            provider=req.provider,
+            api_key=x_ai_api_key,
+            model=req.model,
+            base_currency=req.base_currency,
+            snapshot_builder=refresh_and_cache,
+            apply_override_fn=_apply_ov,
+            apply_fund_flow_fn=_apply_ff,
+            mode=req.mode,
+            enable_web_search=req.enable_web_search,
+        )
+        persisted = record_auto_pipeline_run(run_res)
+        return {
+            "status": "completed",
+            "storage_backend": persisted.get("storage_backend"),
+            "run": persisted.get("last_run"),
+            "latest_brief": persisted.get("latest_brief"),
+            "quarantine_count": len(persisted.get("quarantine_queue") or []),
+            "auto_applied_count": len(run_res.get("auto_applied") or []),
+            "rejected_count": len(run_res.get("rejected_items") or []),
+        }
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
+
+
+@app.post("/api/v1/ai/quarantine/{item_id}/resolve", tags=["AI & News"])
+def resolve_quarantine_item(
+    item_id: str,
+    req: QuarantineResolveRequest,
+    _caller: Optional[Dict[str, Any]] = Depends(verify_mutation_auth),
+) -> Dict[str, Any]:
+    """Menyetujui (approve -> apply ke radar) atau menolak (dismiss) item dari Quarantine Queue."""
+    found, updated_state = resolve_quarantine_entry(item_id=item_id, action=req.action)
+    if found is None:
+        raise HTTPException(status_code=404, detail=f"Item karantina '{item_id}' tidak ditemukan.")
+
+    if req.action == "approve":
+        data = found.get("data") or {}
+        if found.get("kind") == "flow_override" and data.get("ticker"):
+            upsert_flow_override(
+                ticker=str(data["ticker"]).upper(),
+                flow_score=float(data.get("flow_score", 50.0)),
+                flow_20d_status=str(data.get("flow_20d_status", "NEUTRAL")),
+                fundamental_score=data.get("fundamental_score"),
+                note=f"[Approved Quarantine] {data.get('note', '')}",
+                source_url=data.get("source_url"),
+            )
+            cache.invalidate_prefix("radar:snapshot:")
+        elif found.get("kind") == "fund_flow" and data.get("provider"):
+            add_fund_flow_entry(data)
+            cache.invalidate_prefix("radar:snapshot:")
+
+    return {
+        "status": req.action,
+        "item": found,
+        "quarantine_remaining": len(updated_state.get("quarantine_queue") or []),
+    }
 
 
 @app.websocket("/ws/live")

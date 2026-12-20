@@ -2,6 +2,7 @@ import type {
   AIBriefResponse,
   AIExtractResponse,
   AIProvider,
+  AutoPipelineStatus,
   BaseCurrency,
   FlowReconciliationItem,
   HealthStatus,
@@ -166,6 +167,59 @@ export async function runAIBrief(
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: `HTTP ${res.status}` }));
     throw new Error(err.detail || `AI Executive Brief gagal (${res.status})`);
+  }
+  return res.json();
+}
+
+export async function fetchAutoPipelineStatus(): Promise<AutoPipelineStatus> {
+  const res = await fetch(`${API_BASE}/api/v1/ai/auto-status`, { cache: "no-store" });
+  if (!res.ok) throw new Error(`Gagal memuat status auto-pipeline (${res.status})`);
+  return res.json();
+}
+
+export async function triggerAutoPipeline(
+  payload: {
+    provider: AIProvider;
+    model: string;
+    base_currency: BaseCurrency;
+    mode: "daily" | "weekly" | "full";
+    enable_web_search: boolean;
+  },
+  aiApiKey: string,
+  idToken?: string
+): Promise<{ status: string; auto_applied_count: number; quarantine_count: number; rejected_count: number }> {
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    "X-AI-Api-Key": aiApiKey.trim(),
+  };
+  if (idToken) headers.Authorization = `Bearer ${idToken}`;
+  const res = await fetch(`${API_BASE}/api/v1/ai/auto-pipeline`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: `HTTP ${res.status}` }));
+    throw new Error(err.detail || `Auto-pipeline gagal (${res.status})`);
+  }
+  return res.json();
+}
+
+export async function resolveQuarantineItem(
+  itemId: string,
+  action: "approve" | "dismiss",
+  idToken?: string
+): Promise<{ status: string; quarantine_remaining: number }> {
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (idToken) headers.Authorization = `Bearer ${idToken}`;
+  const res = await fetch(`${API_BASE}/api/v1/ai/quarantine/${encodeURIComponent(itemId)}/resolve`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ action }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: `HTTP ${res.status}` }));
+    throw new Error(err.detail || `Gagal memproses item karantina (${res.status})`);
   }
   return res.json();
 }

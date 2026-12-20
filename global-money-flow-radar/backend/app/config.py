@@ -17,7 +17,13 @@ class Settings:
     finnhub_api_key: str = os.getenv("FINNHUB_API_KEY", "")
     admin_api_key: str = os.getenv("ADMIN_API_KEY", "")
     firebase_project_id: str = os.getenv("FIREBASE_PROJECT_ID", "")
+    firestore_database_id: str = os.getenv("FIRESTORE_DATABASE_ID", "money-flow-radar-db")
     owner_email: str = os.getenv("OWNER_EMAIL", "")
+    github_oidc_repo: str = os.getenv("GITHUB_OIDC_REPO", "DtsA14/Quant-")
+    github_oidc_audience: str = os.getenv(
+        "GITHUB_OIDC_AUDIENCE",
+        "https://global-money-flow-api-1048939646469.asia-southeast1.run.app",
+    )
     database_url: str = os.getenv("DATABASE_URL", "sqlite:///./radar_local.db")
     redis_url: str = os.getenv("REDIS_URL", "redis://localhost:6379/0")
     cache_ttl_seconds: int = int(os.getenv("CACHE_TTL_SECONDS", "300"))

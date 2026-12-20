@@ -292,6 +292,13 @@ export interface NewsFeedItem {
   snippet: string;
 }
 
+export interface DeterministicValidation {
+  status: "PASS" | "QUARANTINE" | "REJECT";
+  source_tier: string;
+  corroborating_sources?: number;
+  reasons: string[];
+}
+
 export interface ExtractedFlowOverride {
   ticker: string;
   flow_score: number;
@@ -300,10 +307,12 @@ export interface ExtractedFlowOverride {
   note: string;
   source_url?: string | null;
   evidence_quote?: string;
+  validation?: DeterministicValidation;
 }
 
 export interface ExtractedFundFlow extends FlowReconciliationItem {
   evidence_quote?: string;
+  validation?: DeterministicValidation;
 }
 
 export interface AIExtractResponse {
@@ -330,4 +339,53 @@ export interface AIBriefResponse {
   risks_and_red_flags: string[];
   daily_action_checklist: string[];
   usage?: Record<string, unknown> | null;
+}
+
+export interface ValidatedAutoRecord {
+  id: string;
+  kind: "flow_override" | "fund_flow";
+  task: string;
+  created_at_utc: string;
+  resolved_at_utc?: string;
+  resolved_action?: string;
+  data: Record<string, unknown>;
+  validation: {
+    final_decision: "PASS" | "QUARANTINE" | "REJECT";
+    deterministic_status: string;
+    source_tier: string;
+    corroborating_sources: number;
+    deterministic_reasons: string[];
+    critic_decision: string;
+    critic_reason: string;
+  };
+}
+
+export interface AutoPipelineStatus {
+  storage_backend: string;
+  updated_at_utc: string | null;
+  last_run: {
+    run_id: string;
+    ran_at_utc: string;
+    mode: string;
+    provider: string;
+    model: string;
+    base_currency: string;
+    stats: {
+      auto_applied_count: number;
+      quarantined_count: number;
+      rejected_count: number;
+    };
+    task_summaries: {
+      task: string;
+      status: string;
+      summary: string;
+      extracted_overrides?: number;
+      extracted_fund_flows?: number;
+      citations_count?: number;
+    }[];
+  } | null;
+  latest_brief: AIBriefResponse | null;
+  quarantine_queue: ValidatedAutoRecord[];
+  auto_applied_log: ValidatedAutoRecord[];
+  rejected_log: ValidatedAutoRecord[];
 }

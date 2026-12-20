@@ -5,23 +5,36 @@ import {
   AlertTriangle,
   ArrowUpRight,
   CheckCircle2,
+  Clock,
   FileText,
   Globe,
   KeyRound,
   Newspaper,
+  Play,
   RefreshCw,
   Search,
+  ShieldCheck,
   Sparkles,
+  XCircle,
 } from "lucide-react";
-import { fetchNewsFeed, runAIBrief, runAIExtract } from "@/lib/api";
+import {
+  fetchAutoPipelineStatus,
+  fetchNewsFeed,
+  resolveQuarantineItem,
+  runAIBrief,
+  runAIExtract,
+  triggerAutoPipeline,
+} from "@/lib/api";
 import type {
   AIBriefResponse,
   AIExtractResponse,
   AIProvider,
+  AutoPipelineStatus,
   BaseCurrency,
   ExtractedFlowOverride,
   ExtractedFundFlow,
   NewsFeedItem,
+  ValidatedAutoRecord,
 } from "@/types/radar";
 
 interface AIStudioTabProps {
@@ -30,6 +43,7 @@ interface AIStudioTabProps {
   onEnsureAuth: () => Promise<{ uid: string; idToken: string } | null>;
   onApproveFlowOverride: (item: ExtractedFlowOverride) => Promise<void>;
   onApproveFundFlow: (item: ExtractedFundFlow) => Promise<void>;
+  onRefreshSnapshot?: () => Promise<void>;
 }
 
 const PROVIDER_MODELS: Record<AIProvider, { label: string; value: string }[]> = {
@@ -53,17 +67,25 @@ export function AIStudioTab({
   onEnsureAuth,
   onApproveFlowOverride,
   onApproveFundFlow,
+  onRefreshSnapshot,
 }: AIStudioTabProps) {
   const [provider, setProvider] = useState<AIProvider>("deepseek");
   const [model, setModel] = useState<string>("deepseek-flash");
   const [apiKey, setApiKey] = useState<string>("");
+
+  // Auto-Pipeline & Multi-Layer Validator State (persisted in Firestore)
+  const [autoStatus, setAutoStatus] = useState<AutoPipelineStatus | null>(null);
+  const [autoRunning, setAutoRunning] = useState(false);
+  const [autoMsg, setAutoMsg] = useState<string | null>(null);
+  const [auditTab, setAuditTab] = useState<"quarantine" | "passed" | "rejected">("quarantine");
+  const [resolvingId, setResolvingId] = useState<string | null>(null);
 
   // RSS News Feed state
   const [newsTopic, setNewsTopic] = useState<"all" | "global" | "indonesia" | "commodities" | "crypto">("all");
   const [newsItems, setNewsItems] = useState<NewsFeedItem[]>([]);
   const [newsLoading, setNewsLoading] = useState(false);
 
-  // Executive Brief state
+  // Executive Brief state (auto-populated from scheduled run if available)
   const [focusNote, setFocusNote] = useState("");
   const [briefResult, setBriefResult] = useState<AIBriefResponse | null>(null);
   const [briefLoading, setBriefLoading] = useState(false);
@@ -81,7 +103,22 @@ export function AIStudioTab({
   const [savedKeys, setSavedKeys] = useState<Record<string, boolean>>({});
   const [approveMsg, setApproveMsg] = useState<string | null>(null);
 
-  // Load BYOK key from sessionStorage (never persisted on backend)
+  const loadAutoState = async () => {
+    try {
+      const st = await fetchAutoPipelineStatus();
+      setAutoStatus(st);
+      if (st.latest_brief) {
+        setBriefResult((prev) => prev || st.latest_brief);
+      }
+    } catch {
+      // ignore initial offline error
+    }
+  };
+
+  useEffect(() => {
+    loadAutoState();
+  }, []);
+
   useEffect(() => {
     try {
       const saved = sessionStorage.getItem(`${SESSION_KEY_PREFIX}${provider}`) || "";
@@ -117,6 +154,77 @@ export function AIStudioTab({
     loadNews(newsTopic);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [newsTopic]);
+
+  const handleRunFullAutoPipeline = async (mode: "full" | "daily" | "weekly" = "full") => {
+    setAutoMsg(null);
+    if (!apiKey.trim()) {
+      setAutoMsg(`Masukkan API Key ${provider === "deepseek" ? "DeepSeek" : "OpenRouter"} dulu untuk trigger manual.`);
+      return;
+    }
+    setAutoRunning(true);
+    try {
+      const authCtx = await onEnsureAuth();
+      if (!authCtx) {
+        setAutoMsg("Sign in dengan Google diperlukan untuk menjalankan Auto-Pipeline.");
+        return;
+      }
+      const res = await triggerAutoPipeline(
+        {
+          provider,
+          model,
+          base_currency: baseCurrency,
+          mode,
+          enable_web_search: enableWebSearch,
+        },
+        apiKey,
+        authCtx.idToken
+      );
+      setAutoMsg(
+        `Auto-Pipeline (${mode}) selesai! PASS Auto-Applied: ${res.auto_applied_count} | Quarantine: ${res.quarantine_count} | Rejected: ${res.rejected_count}.`
+      );
+      const fresh = await fetchAutoPipelineStatus();
+      setAutoStatus(fresh);
+      if (fresh.latest_brief) setBriefResult(fresh.latest_brief);
+      if (onRefreshSnapshot) await onRefreshSnapshot();
+    } catch (err) {
+      setAutoMsg(err instanceof Error ? err.message : "Auto-Pipeline gagal dijalankan");
+    } finally {
+      setAutoRunning(false);
+    }
+  };
+
+  const handleResolveQuarantine = async (rec: ValidatedAutoRecord, action: "approve" | "dismiss") => {
+    setResolvingId(rec.id);
+    setAutoMsg(null);
+    try {
+      const authCtx = await onEnsureAuth();
+      if (!authCtx) {
+        setAutoMsg("Sign in dengan Google diperlukan untuk memproses antrean karantina.");
+        return;
+      }
+      // Jika approve, sinkronkan juga ke koleksi Firestore user agar konsisten
+      if (action === "approve") {
+        if (rec.kind === "flow_override") {
+          await onApproveFlowOverride(rec.data as unknown as ExtractedFlowOverride).catch(() => null);
+        } else if (rec.kind === "fund_flow") {
+          await onApproveFundFlow(rec.data as unknown as ExtractedFundFlow).catch(() => null);
+        }
+      }
+      await resolveQuarantineItem(rec.id, action, authCtx.idToken);
+      const fresh = await fetchAutoPipelineStatus();
+      setAutoStatus(fresh);
+      setAutoMsg(
+        action === "approve"
+          ? `Item karantina (${rec.kind}) disetujui & diterapkan ke radar!`
+          : "Item karantina ditolak & dipindahkan ke log rejected."
+      );
+      if (onRefreshSnapshot) await onRefreshSnapshot();
+    } catch (err) {
+      setAutoMsg(err instanceof Error ? err.message : "Gagal memproses item karantina");
+    } finally {
+      setResolvingId(null);
+    }
+  };
 
   const handleGenerateBrief = async () => {
     setBriefError(null);
@@ -214,18 +322,192 @@ export function AIStudioTab({
     }
   };
 
+  const valBadgeClass = (st?: string) => {
+    if (st === "PASS") return "bg-emerald-500/20 text-emerald-300 border-emerald-500/40";
+    if (st === "REJECT") return "bg-rose-500/20 text-rose-300 border-rose-500/40";
+    return "bg-amber-500/20 text-amber-300 border-amber-500/40";
+  };
+
+  const quarantineList = autoStatus?.quarantine_queue || [];
+  const passedList = autoStatus?.auto_applied_log || [];
+  const rejectedList = autoStatus?.rejected_log || [];
+
   return (
     <section className="space-y-6">
+      {/* AUTO-PIPELINE SCHEDULER & MULTI-LAYER VALIDATOR PANEL */}
+      <div className="glass-card rounded-xl p-5 space-y-4 border-l-4 border-l-emerald-400">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 className="text-base font-bold text-white flex items-center gap-2">
+              <ShieldCheck className="w-4 h-4 text-emerald-400" />
+              Auto-Pipeline &amp; Multi-Layer Validator (GitHub Actions OIDC — $0 Starter Tier)
+            </h2>
+            <p className="text-xs text-slate-400 mt-0.5">
+              Jadwal otomatis Senin–Jumat 17:30 WIB (BEI) &amp; Sabtu 08:00 WIB (EPFR/Lipper/ICI): Extractor → Rule Guard (Tier Sumber + Freshness + Anti-HSC) → AI Critic Auditor → Auto-Apply / Quarantine → Auto Executive Brief.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => loadAutoState()}
+              className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-mono flex items-center gap-1"
+            >
+              <RefreshCw className="w-3.5 h-3.5" /> Sync
+            </button>
+            <button
+              type="button"
+              disabled={autoRunning}
+              onClick={() => handleRunFullAutoPipeline("full")}
+              className="px-3.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs flex items-center gap-1.5 disabled:opacity-50"
+            >
+              <Play className={`w-3.5 h-3.5 ${autoRunning ? "animate-pulse" : ""}`} />
+              {autoRunning ? "Menjalankan 3-Layer Pipeline..." : "Jalankan Auto-Pipeline + Validator"}
+            </button>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs font-mono">
+          <div className="p-2.5 rounded-lg bg-slate-900/80 border border-slate-800">
+            <span className="text-[10px] text-slate-400 flex items-center gap-1">
+              <Clock className="w-3 h-3" /> Last Auto Run
+            </span>
+            <span className="text-white font-bold block mt-0.5">
+              {autoStatus?.last_run?.ran_at_utc || "Menunggu cron / run pertama"}
+            </span>
+            <span className="text-[10px] text-cyan-300">{autoStatus?.storage_backend || "-"}</span>
+          </div>
+          <div className="p-2.5 rounded-lg bg-emerald-950/20 border border-emerald-500/30">
+            <span className="text-[10px] text-emerald-300 block">PASS (Auto-Applied)</span>
+            <span className="text-lg font-bold text-emerald-400">{passedList.length}</span>
+          </div>
+          <div className="p-2.5 rounded-lg bg-amber-950/20 border border-amber-500/30">
+            <span className="text-[10px] text-amber-300 block">QUARANTINE (Pending)</span>
+            <span className="text-lg font-bold text-amber-300">{quarantineList.length}</span>
+          </div>
+          <div className="p-2.5 rounded-lg bg-rose-950/20 border border-rose-500/30">
+            <span className="text-[10px] text-rose-300 block">REJECTED (Blocked)</span>
+            <span className="text-lg font-bold text-rose-400">{rejectedList.length}</span>
+          </div>
+        </div>
+
+        {autoMsg && (
+          <p className="p-2.5 rounded-lg bg-slate-900 border border-cyan-500/40 text-cyan-200 text-xs font-mono">
+            {autoMsg}
+          </p>
+        )}
+
+        {/* Quarantine Queue & Validator Audit Log Tabs */}
+        <div className="space-y-3 pt-2 border-t border-slate-800">
+          <div className="flex flex-wrap gap-2 text-xs font-mono">
+            {[
+              { id: "quarantine", label: `Quarantine Queue (${quarantineList.length})` },
+              { id: "passed", label: `Auto-Applied PASS (${passedList.length})` },
+              { id: "rejected", label: `Rejected Audit (${rejectedList.length})` },
+            ].map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => setAuditTab(t.id as "quarantine" | "passed" | "rejected")}
+                className={`px-3 py-1.5 rounded-lg border ${
+                  auditTab === t.id
+                    ? "bg-cyan-500/20 text-cyan-300 border-cyan-500/40 font-bold"
+                    : "bg-slate-900 text-slate-400 border-slate-800"
+                }`}
+              >
+                {t.label}
+              </button>
+            ))}
+          </div>
+
+          {(() => {
+            const activeList =
+              auditTab === "quarantine" ? quarantineList : auditTab === "passed" ? passedList : rejectedList;
+            if (activeList.length === 0) {
+              return (
+                <p className="text-xs text-slate-400">
+                  {auditTab === "quarantine"
+                    ? "Antrean karantina bersih — belum ada item yang menunggu persetujuan."
+                    : "Belum ada catatan audit pada kategori ini."}
+                </p>
+              );
+            }
+            return (
+              <div className="space-y-2.5 text-xs">
+                {activeList.map((rec) => {
+                  const d = rec.data as Record<string, unknown>;
+                  const title =
+                    rec.kind === "flow_override"
+                      ? `${String(d.ticker || "")} • Score ${String(d.flow_score ?? "-")} (${String(d.flow_20d_status || "-")})`
+                      : `${String(d.provider || "")} — ${String(d.asset_class || "")} (${Number(d.net_flow_usd_b ?? 0) >= 0 ? "+" : ""}$${String(d.net_flow_usd_b ?? 0)}B)`;
+                  const desc = String(d.note || d.interpretation || "");
+                  const quote = String(d.evidence_quote || "");
+                  return (
+                    <div
+                      key={rec.id}
+                      className="p-3.5 rounded-xl bg-slate-900/90 border border-slate-700 flex flex-wrap items-start justify-between gap-3"
+                    >
+                      <div className="space-y-1 flex-1 min-w-[240px]">
+                        <div className="flex flex-wrap items-center gap-2 font-mono text-[10px]">
+                          <span className={`px-1.5 py-0.5 rounded border font-bold ${valBadgeClass(rec.validation.final_decision)}`}>
+                            {rec.validation.final_decision}
+                          </span>
+                          <span className="px-1.5 py-0.5 rounded bg-slate-800 text-cyan-300">
+                            {rec.validation.source_tier}
+                          </span>
+                          <span className="text-slate-400">
+                            Rule: {rec.validation.deterministic_status} | Critic: {rec.validation.critic_decision}
+                          </span>
+                        </div>
+                        <p className="font-bold text-white font-mono">{title}</p>
+                        {desc && <p className="text-slate-200">{desc}</p>}
+                        {quote && <p className="text-[11px] italic text-slate-400">&ldquo;{quote}&rdquo;</p>}
+                        <p className="text-[11px] text-amber-300/90">
+                          Validator: {rec.validation.critic_reason}
+                          {rec.validation.deterministic_reasons?.length > 0
+                            ? ` • ${rec.validation.deterministic_reasons.join("; ")}`
+                            : ""}
+                        </p>
+                      </div>
+
+                      {auditTab === "quarantine" && (
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={resolvingId === rec.id}
+                            onClick={() => handleResolveQuarantine(rec, "approve")}
+                            className="px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-[11px] flex items-center gap-1 disabled:opacity-50"
+                          >
+                            <CheckCircle2 className="w-3.5 h-3.5" /> Approve
+                          </button>
+                          <button
+                            type="button"
+                            disabled={resolvingId === rec.id}
+                            onClick={() => handleResolveQuarantine(rec, "dismiss")}
+                            className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-rose-900/60 text-rose-300 border border-rose-500/30 font-bold text-[11px] flex items-center gap-1 disabled:opacity-50"
+                          >
+                            <XCircle className="w-3.5 h-3.5" /> Dismiss
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            );
+          })()}
+        </div>
+      </div>
+
       {/* BYOK PROVIDER SWITCHER BAR */}
       <div className="glass-card rounded-xl p-5 space-y-4 border-l-4 border-l-cyan-400">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <h2 className="text-base font-bold text-white flex items-center gap-2">
               <Sparkles className="w-4 h-4 text-cyan-400" />
-              AI Studio — Executive Brief &amp; News/Research Extractor (BYOK Stateless)
+              Konfigurasi AI Studio (BYOK Stateless — Untuk Trigger Manual)
             </h2>
             <p className="text-xs text-slate-400 mt-0.5">
-              Zero Black-Box Math: AI membaca data deterministik radar atau berita/URL untuk preview saja — tidak pernah mengubah rumus R:R/Verdict atau menyimpan API key di server.
+              Zero Black-Box Math: API key hanya disimpan di sesi browser kamu (atau di GitHub Encrypted Secrets untuk jadwal otomatis).
             </p>
           </div>
           <div className="flex rounded-lg border border-slate-700 bg-slate-900 p-0.5 text-xs font-mono">
@@ -293,12 +575,12 @@ export function AIStudioTab({
 
         {!isSignedIn && (
           <p className="text-[11px] text-amber-300 font-mono">
-            Catatan: Sign in dengan Google di pojok kanan atas diperlukan untuk memanggil endpoint relay AI.
+            Catatan: Sign in dengan Google di pojok kanan atas diperlukan untuk trigger manual atau Approve karantina. (Membaca Auto Brief terbaru tetap bisa langsung!)
           </p>
         )}
       </div>
 
-      {/* PANEL 1: AI EXECUTIVE BRIEF (OUTPUT MORNING NOTE) */}
+      {/* PANEL 1: AI EXECUTIVE BRIEF (AUTO-LOADED + MANUAL REFRESH) */}
       <div className="glass-card rounded-xl p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
@@ -307,7 +589,7 @@ export function AIStudioTab({
               1. AI Executive Brief (Actionable Morning Note — Basis {baseCurrency})
             </h3>
             <p className="text-xs text-slate-400">
-              Membaca seluruh snapshot live (US Treasury, NY Fed, OFR FSI, CFTC COT/TFF, 24 instrumen, SBN FR) menjadi memo keputusan siap-baca 30 detik.
+              Otomatis memuat hasil Auto Brief harian dari Firestore, atau klik tombol untuk buat ulang on-demand.
             </p>
           </div>
           <button
@@ -317,7 +599,7 @@ export function AIStudioTab({
             className="px-4 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs flex items-center gap-1.5 disabled:opacity-50"
           >
             <Sparkles className={`w-3.5 h-3.5 ${briefLoading ? "animate-spin" : ""}`} />
-            {briefLoading ? "Menyusun Brief..." : "Buat Executive Brief Hari Ini"}
+            {briefLoading ? "Menyusun Brief..." : "Buat Brief On-Demand"}
           </button>
         </div>
 
@@ -337,7 +619,7 @@ export function AIStudioTab({
         {briefResult && (
           <div className="space-y-4 pt-2 border-t border-slate-800 text-xs">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <span className="px-2.5 py-1 rounded font-mono font-bold text-[11px] bg-cyan-500/20 text-cyan-300 border border-cyan-500/40">
                   REGIME: {briefResult.regime_label}
                 </span>
@@ -403,18 +685,43 @@ export function AIStudioTab({
         )}
       </div>
 
-      {/* PANEL 2: AI NEWS & RESEARCH EXTRACTOR + FREE LIVE RSS FEED */}
+      {/* PANEL 2: MANUAL AI NEWS & RESEARCH EXTRACTOR + FREE LIVE RSS FEED */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-        {/* Left: Extractor Form + Human-in-the-loop Preview */}
         <div className="lg:col-span-7 glass-card rounded-xl p-5 space-y-4">
-          <div>
-            <h3 className="text-sm font-bold text-white flex items-center gap-2">
-              <Search className="w-4 h-4 text-cyan-400" />
-              2. AI News &amp; Research Extractor (Search / Fetch URL / Paste Teks)
-            </h3>
-            <p className="text-xs text-slate-400">
-              AI mencari berita/mengambil URL &amp; mengekstrak angka arus dana ke preview di bawah. Data hanya disimpan ke Firestore setelah bro klik Approve.
-            </p>
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-bold text-white flex items-center gap-2">
+                <Search className="w-4 h-4 text-cyan-400" />
+                2. AI News &amp; Research Extractor Manual (dengan Rule Validator)
+              </h3>
+              <p className="text-xs text-slate-400">
+                Preset 1-klik atau tempel URL/teks berita untuk ekstraksi angka arus dana ke preview sebelum disimpan.
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-1.5 text-[10px] font-mono">
+              <button
+                type="button"
+                onClick={() => {
+                  setQuery("IHSG asing net buy net sell BBCA BMRI BBRI ADRO INCO TINS MDKA MEDC hari ini");
+                  setTargetType("flow_override");
+                  setEnableWebSearch(true);
+                }}
+                className="px-2 py-1 rounded bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30"
+              >
+                Preset: BEI Foreign Flow
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setQuery("BofA EPFR Lipper weekly global equity bond gold crypto fund flows ICI money market");
+                  setTargetType("fund_flow");
+                  setEnableWebSearch(true);
+                }}
+                className="px-2 py-1 rounded bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 border border-cyan-500/30"
+              >
+                Preset: EPFR/Lipper/ICI
+              </button>
+            </div>
           </div>
 
           <form onSubmit={handleRunExtract} className="space-y-3 text-xs">
@@ -424,7 +731,6 @@ export function AIStudioTab({
                 <input
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
-                  placeholder="mis. EPFR BofA weekly equity flows atau BEI foreign net buy ADRO"
                   className="mt-1 w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-white"
                 />
               </label>
@@ -508,11 +814,10 @@ export function AIStudioTab({
                 <p className="text-slate-200 mt-1">{extractResult.summary}</p>
               </div>
 
-              {/* Preview Flow Overrides */}
               {extractResult.flow_overrides.length > 0 && (
                 <div className="space-y-2">
                   <p className="font-mono font-bold text-emerald-400 text-[10px] uppercase">
-                    Preview Flow Override ({extractResult.flow_overrides.length}) — Verifikasi Sebelum Simpan
+                    Preview Flow Override ({extractResult.flow_overrides.length})
                   </p>
                   {extractResult.flow_overrides.map((ov, idx) => (
                     <div
@@ -520,11 +825,16 @@ export function AIStudioTab({
                       className="p-3 rounded-xl bg-slate-900/90 border border-slate-700 flex flex-wrap items-start justify-between gap-3"
                     >
                       <div className="space-y-1 flex-1 min-w-[200px]">
-                        <div className="flex items-center gap-2 font-mono">
+                        <div className="flex flex-wrap items-center gap-2 font-mono">
                           <span className="font-bold text-white">{ov.ticker}</span>
                           <span className="px-1.5 py-0.5 rounded bg-cyan-500/20 text-cyan-300 text-[10px]">
                             Score {ov.flow_score} &bull; {ov.flow_20d_status}
                           </span>
+                          {ov.validation && (
+                            <span className={`px-1.5 py-0.5 rounded border text-[10px] font-bold ${valBadgeClass(ov.validation.status)}`}>
+                              {ov.validation.status} ({ov.validation.source_tier})
+                            </span>
+                          )}
                         </div>
                         <p className="text-slate-200">{ov.note}</p>
                         {ov.evidence_quote && (
@@ -549,7 +859,6 @@ export function AIStudioTab({
                 </div>
               )}
 
-              {/* Preview Fund Flows */}
               {extractResult.fund_flows.length > 0 && (
                 <div className="space-y-2">
                   <p className="font-mono font-bold text-cyan-300 text-[10px] uppercase">
@@ -561,12 +870,17 @@ export function AIStudioTab({
                       className="p-3 rounded-xl bg-slate-900/90 border border-slate-700 flex flex-wrap items-start justify-between gap-3"
                     >
                       <div className="space-y-1 flex-1 min-w-[200px]">
-                        <div className="flex items-center gap-2 font-mono">
+                        <div className="flex flex-wrap items-center gap-2 font-mono">
                           <span className="font-bold text-cyan-300">{ff.provider}</span>
                           <span className="text-white font-bold">{ff.asset_class}</span>
                           <span className={ff.net_flow_usd_b >= 0 ? "text-emerald-400 font-bold" : "text-rose-400 font-bold"}>
                             {ff.net_flow_usd_b >= 0 ? "+" : ""}${ff.net_flow_usd_b}B
                           </span>
+                          {ff.validation && (
+                            <span className={`px-1.5 py-0.5 rounded border text-[10px] font-bold ${valBadgeClass(ff.validation.status)}`}>
+                              {ff.validation.status} ({ff.validation.source_tier})
+                            </span>
+                          )}
                         </div>
                         <p className="text-slate-300">{ff.interpretation}</p>
                         {ff.evidence_quote && (

@@ -1,0 +1,93 @@
+name: Auto Radar AI Extractor, Validator & Daily Brief
+
+on:
+  schedule:
+    # Senin-Jumat 10:30 UTC = 17:30 WIB (setelah penutupan BEI & rilis rekap foreign flow sore)
+    - cron: "30 10 * * 1-5"
+    # Sabtu 01:00 UTC = 08:00 WIB (rekap mingguan BofA EPFR / LSEG Lipper / ICI & CFTC)
+    - cron: "0 1 * * 6"
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Mode ekstraksi (daily = BEI, weekly = Global EPFR/Lipper/ICI, full = keduanya)"
+        required: false
+        default: "full"
+        type: choice
+        options:
+          - full
+          - daily
+          - weekly
+      model:
+        description: "Model DeepSeek (default: deepseek-flash)"
+        required: false
+        default: "deepseek-flash"
+        type: string
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  run-auto-pipeline:
+    runs-on: ubuntu-latest
+    env:
+      RADAR_API_URL: "https://global-money-flow-api-1048939646469.asia-southeast1.run.app"
+    steps:
+      - name: Check DEEPSEEK_API_KEY secret
+        env:
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+        run: |
+          if [ -z "$DEEPSEEK_API_KEY" ]; then
+            echo "::error::Secret DEEPSEEK_API_KEY belum diisi! Tambahkan di GitHub Repo -> Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+
+      - name: Determine pipeline mode
+        id: cfg
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "mode=${{ inputs.mode }}" >> "$GITHUB_OUTPUT"
+            echo "model=${{ inputs.model }}" >> "$GITHUB_OUTPUT"
+          elif [ "${{ github.event.schedule }}" = "0 1 * * 6" ]; then
+            echo "mode=weekly" >> "$GITHUB_OUTPUT"
+            echo "model=deepseek-flash" >> "$GITHUB_OUTPUT"
+          else
+            echo "mode=daily" >> "$GITHUB_OUTPUT"
+            echo "model=deepseek-flash" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Request GitHub OIDC Token & Trigger Cloud Run Auto-Pipeline
+        env:
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+          PIPELINE_MODE: ${{ steps.cfg.outputs.mode }}
+          PIPELINE_MODEL: ${{ steps.cfg.outputs.model }}
+        run: |
+          set -euo pipefail
+          echo "Meminta GitHub OIDC JWT untuk audience ${RADAR_API_URL}..."
+          OIDC_TOKEN=$(curl -fsSL \
+            -H "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
+            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=${RADAR_API_URL}" | jq -r '.value')
+
+          if [ -z "$OIDC_TOKEN" ] || [ "$OIDC_TOKEN" = "null" ]; then
+            echo "::error::Gagal mendapatkan GitHub OIDC token."
+            exit 1
+          fi
+
+          echo "Memicu /api/v1/ai/auto-pipeline (mode=${PIPELINE_MODE}, model=${PIPELINE_MODEL})..."
+          RESPONSE=$(curl -sS --max-time 180 -w "\n%{http_code}" -X POST \
+            -H "Authorization: Bearer ${OIDC_TOKEN}" \
+            -H "X-AI-Api-Key: ${DEEPSEEK_API_KEY}" \
+            -H "Content-Type: application/json" \
+            -d "{\"provider\":\"deepseek\",\"model\":\"${PIPELINE_MODEL}\",\"base_currency\":\"IDR\",\"mode\":\"${PIPELINE_MODE}\",\"enable_web_search\":true}" \
+            "${RADAR_API_URL}/api/v1/ai/auto-pipeline")
+
+          HTTP_CODE=$(echo "$RESPONSE" | tail -n1)
+          BODY=$(echo "$RESPONSE" | sed '$d')
+
+          echo "HTTP Status: ${HTTP_CODE}"
+          echo "$BODY" | jq '{status, storage_backend, auto_applied_count, quarantine_count, rejected_count, regime: .latest_brief.regime_label, headline: .latest_brief.headline}' || echo "$BODY"
+
+          if [ "$HTTP_CODE" -lt 200 ] || [ "$HTTP_CODE" -ge 300 ]; then
+            echo "::error::Auto-pipeline gagal dengan HTTP ${HTTP_CODE}"
+            exit 1
+          fi

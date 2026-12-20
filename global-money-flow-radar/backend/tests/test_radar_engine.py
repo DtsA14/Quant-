@@ -115,6 +115,51 @@ class TestRadarEnginePRDv11(unittest.TestCase):
         self.assertFalse(_is_safe_public_url("http://localhost/admin"))
         self.assertFalse(_is_safe_public_url("file:///etc/passwd"))
 
+    def test_multi_layer_ai_validator_rules(self) -> None:
+        from app.ai_validator import (
+            _combine_decisions,
+            classify_source_tier,
+            validate_flow_override_deterministic,
+            validate_fund_flow_deterministic,
+        )
+
+        self.assertEqual(classify_source_tier("https://www.ici.org/research/stats/mmf"), "TIER_1")
+        self.assertEqual(classify_source_tier("https://www.reuters.com/markets/"), "TIER_2")
+        self.assertEqual(classify_source_tier("https://random-blog-xyz.example/post"), "TIER_3")
+
+        # HSC Blacklist must always be REJECTED
+        hsc_res = validate_flow_override_deterministic(
+            {"ticker": "BRIS.JK", "flow_score": 80, "flow_20d_status": "POSITIVE", "evidence_quote": "Asing beli Rp50M"},
+            [{"title": "BRIS net buy", "url": "https://kontan.co.id/x", "published": "fetched"}],
+        )
+        self.assertEqual(hsc_res["status"], "REJECT")
+
+        # Tier-1 official source with consistent score & numeric quote passes deterministic guard
+        t1_res = validate_flow_override_deterministic(
+            {
+                "ticker": "ADRO.JK",
+                "flow_score": 78,
+                "flow_20d_status": "POSITIVE",
+                "source_url": "https://www.idx.co.id/summary",
+                "evidence_quote": "ADRO mencatat net buy asing Rp125 miliar hari ini",
+            },
+            [{"title": "ADRO net buy", "url": "https://www.idx.co.id/summary", "published": "fetched"}],
+        )
+        self.assertEqual(t1_res["status"], "PASS")
+
+        # Wildly implausible weekly fund flow ($900B) is rejected by magnitude guard
+        bad_ff = validate_fund_flow_deterministic(
+            {"provider": "BofA", "net_flow_usd_b": 900.0, "evidence_quote": "$900B inflow"},
+            [],
+        )
+        self.assertEqual(bad_ff["status"], "REJECT")
+
+        # Conservative gate: both layers must PASS to auto-apply
+        self.assertEqual(_combine_decisions("PASS", "PASS"), "PASS")
+        self.assertEqual(_combine_decisions("PASS", "QUARANTINE"), "QUARANTINE")
+        self.assertEqual(_combine_decisions("QUARANTINE", "PASS"), "QUARANTINE")
+        self.assertEqual(_combine_decisions("PASS", "REJECT"), "REJECT")
+
 
 if __name__ == "__main__":
     unittest.main()

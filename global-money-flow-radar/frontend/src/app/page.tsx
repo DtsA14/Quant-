@@ -1843,6 +1843,7 @@ export default function HomePage() {
             onEnsureAuth={ensureAuthContext}
             onApproveFlowOverride={handleApproveExtractedOverride}
             onApproveFundFlow={handleApproveExtractedFundFlow}
+            onRefreshSnapshot={() => loadData(true)}
           />
         )}
       </main>
