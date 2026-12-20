@@ -403,12 +403,15 @@ def run_ai_extract(
     query: Optional[str] = None,
     urls: Optional[List[str]] = None,
     enable_web_search: bool = False,
+    extra_universe_tickers: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     """
     AI News & Research Extractor:
     Mengumpulkan konteks dari teks/URL/RSS search/native web search, lalu mengekstrak angka arus dana
-    terstruktur dengan kutipan bukti (evidence_quote) untuk preview human-in-the-loop.
+    terstruktur dengan kutipan bukti (evidence_quote) + saran ticker BEI baru untuk preview human-in-the-loop.
     """
+    active_universe_tickers = list(dict.fromkeys(list(UNIVERSE_TICKERS) + [str(t).upper().strip() for t in (extra_universe_tickers or []) if t]))
+    hsc_blacklist_tickers = {x["ticker"].upper() for x in IDX_HSC_BLACKLIST}
     gathered_blocks: List[str] = []
     citations: List[Dict[str, str]] = []
 
@@ -479,10 +482,14 @@ def run_ai_extract(
         "3. Pisahkan tegas dimensi FLOW (arus mingguan/harian) vs STOCK (saldo/kepemilikan kumulatif).\n"
         "4. HANYA EKSTRAK PERIODE TERBARU: DILARANG mengekstrak angka pembanding pekan sebelumnya atau bulan sebelumnya (mis. jika artikel 18 Des membahas pekan 16 Des lalu menyebut pekan 9 Des / 2 Des / November sebagai perbandingan, ekstrak HANYA periode 16 Des!).\n"
         "5. HORIZON BEI (1D vs 20D/YTD): Untuk flow_overrides, JANGAN menandai flow_20d_status=POSITIVE hanya dari net buy 1 hari jika tren 20D/YTD masih negatif berat (gunakan NEUTRAL atau NEGATIVE sesuai tren 20D/YTD).\n"
-        "6. Ticker untuk flow_overrides WAJIB dipilih dari daftar universe ini saja: "
-        + ", ".join(UNIVERSE_TICKERS)
+        "6. Ticker untuk flow_overrides WAJIB dipilih dari daftar universe aktif ini saja: "
+        + ", ".join(active_universe_tickers)
         + ".\n"
-        "7. Balas HANYA dalam JSON valid sesuai skema berikut:\n"
+        "7. SARAN TICKER BEI BARU (suggested_bei_tickers): Khusus saham BEI (format XXXX.JK) yang BELUM ada di daftar universe aktif di atas — jika berita memuat bukti angka arus masuk asing / akumulasi / katalis kuat (maksimal 3 saham terkuat), masukkan ke `suggested_bei_tickers`. "
+        "DILARANG KERAS menyarankan saham non-BEI (ETF AS/kripto) dan DILARANG menyarankan 14 saham HSC Blacklist: "
+        + ", ".join(sorted(hsc_blacklist_tickers))
+        + ".\n"
+        "8. Balas HANYA dalam JSON valid sesuai skema berikut:\n"
         "{\n"
         '  "summary": "Ringkasan faktual 2-3 kalimat bahasa Indonesia",\n'
         '  "flow_overrides": [\n'
@@ -511,6 +518,16 @@ def run_ai_extract(
         '      "evidence_quote": "Kutipan singkat angka dari sumber"\n'
         "    }\n"
         "  ],\n"
+        '  "suggested_bei_tickers": [\n'
+        "    {\n"
+        '      "ticker": "TLKM.JK",\n'
+        '      "name": "Telkom Indonesia Tbk",\n'
+        '      "signal_direction": "INFLOW",\n'
+        '      "reason": "Alasan singkat + nominal arus asing / katalis (maks 180 karakter)",\n'
+        '      "source_url": "https://...",\n'
+        '      "evidence_quote": "Kutipan singkat angka dari sumber"\n'
+        "    }\n"
+        "  ],\n"
         '  "warnings": ["Catatan keterbatasan data jika ada"]\n'
         "}"
     )
@@ -534,7 +551,7 @@ def run_ai_extract(
     parsed = _extract_json_block(llm_res["content"])
 
     # Sanitasi output agar sesuai schema endpoint simpan kita
-    valid_tickers = set(UNIVERSE_TICKERS)
+    valid_tickers = set(active_universe_tickers)
     clean_overrides: List[Dict[str, Any]] = []
     for ov in parsed.get("flow_overrides") or []:
         if not isinstance(ov, dict):
@@ -613,6 +630,36 @@ def run_ai_extract(
             }
         )
 
+    # Sanitasi Saran Ticker BEI Baru (KHUSUS XXXX.JK, non-universe, non-HSC Blacklist)
+    clean_suggestions: List[Dict[str, Any]] = []
+    seen_sugg = set()
+    for sg in parsed.get("suggested_bei_tickers") or []:
+        if not isinstance(sg, dict):
+            continue
+        raw_tk = str(sg.get("ticker", "")).upper().strip().lstrip("$")
+        if re.fullmatch(r"[A-Z]{4}", raw_tk):
+            raw_tk = f"{raw_tk}.JK"
+        if not re.fullmatch(r"[A-Z]{4}\.JK", raw_tk):
+            continue
+        if raw_tk in valid_tickers or raw_tk in hsc_blacklist_tickers or raw_tk in seen_sugg:
+            continue
+        seen_sugg.add(raw_tk)
+        sig_dir = str(sg.get("signal_direction", "INFLOW")).upper().strip()
+        if sig_dir not in ("INFLOW", "ACCUMULATION", "CATALYST", "OUTFLOW"):
+            sig_dir = "INFLOW"
+        clean_suggestions.append(
+            {
+                "ticker": raw_tk,
+                "name": str(sg.get("name") or f"Emiten BEI {raw_tk.replace('.JK', '')}")[:80],
+                "signal_direction": sig_dir,
+                "reason": str(sg.get("reason") or "Terdeteksi arus dana / katalis kuat dari berita BEI")[:220],
+                "source_url": str(sg.get("source_url") or (citations[0]["url"] if citations else ""))[:300] or None,
+                "evidence_quote": str(sg.get("evidence_quote") or "")[:240],
+            }
+        )
+        if len(clean_suggestions) >= 3:
+            break
+
     return {
         "provider": llm_res["provider"],
         "model": llm_res["model"],
@@ -620,6 +667,7 @@ def run_ai_extract(
         "summary": str(parsed.get("summary") or parsed.get("raw_text") or "Ekstraksi selesai."),
         "flow_overrides": clean_overrides,
         "fund_flows": clean_funds,
+        "suggested_bei_tickers": clean_suggestions,
         "warnings": parsed.get("warnings") if isinstance(parsed.get("warnings"), list) else [],
         "citations": citations[:10],
         "usage": llm_res.get("usage"),

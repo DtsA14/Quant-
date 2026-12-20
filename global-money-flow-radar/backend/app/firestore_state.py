@@ -32,6 +32,9 @@ def _default_state() -> Dict[str, Any]:
         "quarantine_queue": [],
         "auto_applied_log": [],
         "rejected_log": [],
+        "custom_universe": [],
+        "suggested_bei_tickers": [],
+        "dismissed_bei_tickers": [],
         "updated_at_utc": None,
     }
 
@@ -141,6 +144,30 @@ def _sanitize_state_queues(state: Dict[str, Any]) -> Dict[str, Any]:
     state["auto_applied_log"] = dedup_pass
     state["quarantine_queue"] = _dedup_records(raw_q, limit=40)
     state["rejected_log"] = _dedup_records(list(state.get("rejected_log") or []), limit=30)
+
+    # Custom BEI universe & AI suggestions backward-compat sanitization
+    custom_u = list(state.get("custom_universe") or [])
+    seen_cu = set()
+    clean_cu = []
+    for c in custom_u:
+        tk = str(c.get("ticker", "")).upper().strip()
+        if tk and tk not in seen_cu:
+            seen_cu.add(tk)
+            clean_cu.append(c)
+    state["custom_universe"] = clean_cu[:10]
+
+    dismissed = sorted({str(t).upper().strip() for t in (state.get("dismissed_bei_tickers") or []) if t})
+    state["dismissed_bei_tickers"] = dismissed
+    dismissed_set = set(dismissed)
+
+    clean_sugg = []
+    seen_sg = set()
+    for sg in list(state.get("suggested_bei_tickers") or []):
+        tk = str(sg.get("ticker", "")).upper().strip()
+        if tk and tk not in seen_cu and tk not in dismissed_set and tk not in seen_sg:
+            seen_sg.add(tk)
+            clean_sugg.append(sg)
+    state["suggested_bei_tickers"] = clean_sugg[:10]
     return state
 
 
@@ -238,6 +265,23 @@ def record_auto_pipeline_run(run_result: Dict[str, Any]) -> Dict[str, Any]:
 
     existing_rej: List[Dict[str, Any]] = list(state.get("rejected_log") or [])
     state["rejected_log"] = _dedup_records(list(run_result.get("rejected_items") or []) + existing_rej, limit=30)
+
+    # Gabungkan Saran Ticker BEI Baru (hindari duplikat, custom aktif, & dismissed)
+    new_sugg = list(run_result.get("suggested_bei_tickers") or [])
+    if new_sugg:
+        existing_sugg = list(state.get("suggested_bei_tickers") or [])
+        active_custom_set = {str(c.get("ticker", "")).upper() for c in (state.get("custom_universe") or [])}
+        dismissed_set = {str(t).upper() for t in (state.get("dismissed_bei_tickers") or [])}
+        merged_sugg = []
+        seen_sg = set()
+        for sg in new_sugg + existing_sugg:
+            tk = str(sg.get("ticker", "")).upper().strip()
+            if tk and tk not in active_custom_set and tk not in dismissed_set and tk not in seen_sg:
+                seen_sg.add(tk)
+                merged_sugg.append(sg)
+            if len(merged_sugg) >= 10:
+                break
+        state["suggested_bei_tickers"] = merged_sugg
 
     return persist_auto_state(state)
 
@@ -347,3 +391,80 @@ def approve_recommended_quarantine(
     )
     saved = persist_auto_state(state)
     return approved, state["quarantine_queue"], saved
+
+
+def get_custom_universe() -> List[Dict[str, Any]]:
+    """Mengembalikan daftar ticker BEI custom yang aktif (maks 10)."""
+    state = load_auto_state(force_remote=False)
+    return list(state.get("custom_universe") or [])
+
+
+def get_dismissed_bei_tickers() -> List[str]:
+    state = load_auto_state(force_remote=False)
+    return list(state.get("dismissed_bei_tickers") or [])
+
+
+def add_custom_bei_ticker(
+    entry: Dict[str, Any],
+    max_custom: int = 10,
+) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+    """Menambahkan saham BEI tervalidasi ke custom_universe persisten (Firestore) dan menghapusnya dari saran pending."""
+    state = load_auto_state(force_remote=True)
+    custom_u: List[Dict[str, Any]] = list(state.get("custom_universe") or [])
+    ticker = str(entry.get("ticker", "")).upper().strip()
+
+    if any(str(c.get("ticker", "")).upper() == ticker for c in custom_u):
+        raise ValueError(f"{ticker} sudah ada di custom BEI universe.")
+    if len(custom_u) >= max_custom:
+        raise ValueError(f"Batas maksimal {max_custom} custom ticker BEI tercapai — hapus salah satu terlebih dahulu.")
+
+    now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    meta = {
+        "ticker": ticker,
+        "name": str(entry.get("name") or f"Emiten BEI {ticker.replace('.JK', '')}")[:80],
+        "bucket": "INDONESIA_ROTATION",
+        "currency": "IDR",
+        "benchmark": "^JKSE",
+        "asset_class": "IDX_EQUITY",
+        "policy_risk_base": 35,
+        "is_custom": True,
+        "reason": str(entry.get("reason") or "Ditambahkan ke Radar BEI oleh pengguna")[:220],
+        "source_url": entry.get("source_url"),
+        "added_at_utc": now_iso,
+    }
+    custom_u.append(meta)
+    state["custom_universe"] = custom_u
+    state["suggested_bei_tickers"] = [
+        sg for sg in (state.get("suggested_bei_tickers") or []) if str(sg.get("ticker", "")).upper() != ticker
+    ]
+    state["dismissed_bei_tickers"] = [
+        t for t in (state.get("dismissed_bei_tickers") or []) if str(t).upper() != ticker
+    ]
+    saved = persist_auto_state(state)
+    return meta, saved
+
+
+def remove_custom_bei_ticker(ticker: str) -> Tuple[bool, Dict[str, Any]]:
+    """Menghapus ticker BEI custom dari Radar (tidak menyentuh 24 universe inti)."""
+    state = load_auto_state(force_remote=True)
+    tk = str(ticker or "").upper().strip()
+    custom_u: List[Dict[str, Any]] = list(state.get("custom_universe") or [])
+    new_u = [c for c in custom_u if str(c.get("ticker", "")).upper() != tk]
+    if len(new_u) == len(custom_u):
+        return False, state
+    state["custom_universe"] = new_u
+    saved = persist_auto_state(state)
+    return True, saved
+
+
+def dismiss_suggested_bei_ticker(ticker: str) -> Tuple[bool, Dict[str, Any]]:
+    """Menolak saran ticker BEI agar tidak muncul lagi di antrean saran."""
+    state = load_auto_state(force_remote=True)
+    tk = str(ticker or "").upper().strip()
+    sugg: List[Dict[str, Any]] = list(state.get("suggested_bei_tickers") or [])
+    new_sugg = [sg for sg in sugg if str(sg.get("ticker", "")).upper() != tk]
+    dismissed = sorted(set(list(state.get("dismissed_bei_tickers") or []) + [tk]))
+    state["suggested_bei_tickers"] = new_sugg
+    state["dismissed_bei_tickers"] = dismissed
+    saved = persist_auto_state(state)
+    return len(new_sugg) < len(sugg), saved

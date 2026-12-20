@@ -10,9 +10,12 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.ai_assistant import fetch_public_news_feed, run_ai_executive_brief, run_ai_extract
 from app.ai_validator import (
+    VALID_UNIVERSE_SET,
     _has_hard_integrity_error,
+    normalize_bei_ticker,
     run_layer_c_crosscheck,
     run_validated_auto_pipeline,
+    validate_bei_ticker_candidate,
     validate_flow_override_deterministic,
     validate_fund_flow_deterministic,
 )
@@ -30,11 +33,16 @@ from app.database import (
     upsert_flow_override,
 )
 from app.firestore_state import (
+    add_custom_bei_ticker,
     apply_layer_c_quarantine_results,
     approve_recommended_quarantine,
     clear_quarantine_queue,
+    dismiss_suggested_bei_ticker,
+    get_custom_universe,
+    get_dismissed_bei_tickers,
     load_auto_state,
     record_auto_pipeline_run,
+    remove_custom_bei_ticker,
     resolve_quarantine_entry,
 )
 from app.radar_engine import build_default_flow_reconciliation, calculate_sbn_bond_math
@@ -44,6 +52,7 @@ from app.schemas import (
     AIBriefRequest,
     AIExtractRequest,
     BondMathRequest,
+    CustomBeiTickerRequest,
     FlowOverrideRequest,
     FundFlowEntryRequest,
     HealthResponse,
@@ -280,6 +289,9 @@ def ai_extract_news(
             detail="Header X-AI-Api-Key wajib diisi (BYOK — kunci hanya dipakai per-request dan tidak disimpan di server).",
         )
     try:
+        custom_tickers = [str(c.get("ticker", "")).upper() for c in get_custom_universe() if c.get("ticker")]
+        dismissed_set = set(get_dismissed_bei_tickers())
+        existing_set = set(VALID_UNIVERSE_SET) | set(custom_tickers)
         res = run_ai_extract(
             provider=req.provider,
             api_key=x_ai_api_key,
@@ -289,12 +301,24 @@ def ai_extract_news(
             query=req.query,
             urls=req.urls,
             enable_web_search=req.enable_web_search,
+            extra_universe_tickers=custom_tickers,
         )
         cits = res.get("citations") or []
         for ov in res.get("flow_overrides") or []:
-            ov["validation"] = validate_flow_override_deterministic(ov, cits)
+            ov["validation"] = validate_flow_override_deterministic(ov, cits, extra_valid_tickers=custom_tickers)
         for ff in res.get("fund_flows") or []:
             ff["validation"] = validate_fund_flow_deterministic(ff, cits)
+        verified_sugg: List[Dict[str, Any]] = []
+        for sg in res.get("suggested_bei_tickers") or []:
+            chk = validate_bei_ticker_candidate(
+                sg,
+                existing_tickers=existing_set,
+                dismissed_tickers=dismissed_set,
+                verify_live_price=True,
+            )
+            if chk.get("valid"):
+                verified_sugg.append(chk)
+        res["suggested_bei_tickers"] = verified_sugg
         return res
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
@@ -330,7 +354,7 @@ def ai_executive_brief(
 
 @app.get("/api/v1/ai/auto-status", tags=["AI & News"])
 def get_ai_auto_status() -> Dict[str, Any]:
-    """Mengembalikan Auto Executive Brief terbaru, Quarantine Queue, & Validator Audit Log dari Firestore."""
+    """Mengembalikan Auto Executive Brief terbaru, Quarantine Queue, Custom BEI Universe, & Saran Ticker BEI dari Firestore."""
     return load_auto_state(force_remote=False)
 
 
@@ -343,7 +367,7 @@ def trigger_ai_auto_pipeline(
     """
     Endpoint pipeline otomatis (dipicu GitHub Actions OIDC cron atau tombol manual pemilik):
     1. Collector + AI Extractor -> 2. Multi-Layer Validator (Deterministic + AI Critic)
-    -> 3. Auto-Apply (PASS) / Quarantine (MEDIUM) / Reject -> 4. Auto Executive Brief -> simpan ke Firestore.
+    -> 3. Lapisan C Cross-Check Verifier -> 4. Auto Executive Brief -> simpan ke Firestore.
     """
     if not x_ai_api_key:
         raise HTTPException(
@@ -367,6 +391,8 @@ def trigger_ai_auto_pipeline(
         cache.invalidate_prefix("radar:snapshot:")
 
     try:
+        custom_tickers = [str(c.get("ticker", "")).upper() for c in get_custom_universe() if c.get("ticker")]
+        dismissed_tickers = get_dismissed_bei_tickers()
         run_res = run_validated_auto_pipeline(
             provider=req.provider,
             api_key=x_ai_api_key,
@@ -377,6 +403,8 @@ def trigger_ai_auto_pipeline(
             apply_fund_flow_fn=_apply_ff,
             mode=req.mode,
             enable_web_search=req.enable_web_search,
+            extra_universe_tickers=custom_tickers,
+            dismissed_tickers=dismissed_tickers,
         )
         persisted = record_auto_pipeline_run(run_res)
         return {
@@ -387,6 +415,7 @@ def trigger_ai_auto_pipeline(
             "quarantine_count": len(persisted.get("quarantine_queue") or []),
             "auto_applied_count": len(run_res.get("auto_applied") or []),
             "rejected_count": len(run_res.get("rejected_items") or []),
+            "suggested_bei_count": len(persisted.get("suggested_bei_tickers") or []),
         }
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
@@ -500,6 +529,85 @@ def resolve_quarantine_item(
         "status": req.action,
         "item": found,
         "quarantine_remaining": len(updated_state.get("quarantine_queue") or []),
+    }
+
+
+@app.post("/api/v1/universe/custom", tags=["Universe & AI"])
+def add_custom_bei_instrument(
+    req: CustomBeiTickerRequest,
+    _caller: Optional[Dict[str, Any]] = Depends(verify_mutation_auth),
+) -> Dict[str, Any]:
+    """
+    Menambahkan saham BEI (XXXX.JK) baru ke custom_universe Radar setelah validasi ketat:
+    - Wajib format saham BEI (.JK)
+    - Blokir 14 HSC Blacklist
+    - Validasi harga aktif >=60 hari & likuiditas >= Rp 5M/hari di Yahoo Finance
+    - Maksimal +10 ticker custom agar radar tetap fokus & cepat.
+    """
+    custom_tickers = {str(c.get("ticker", "")).upper() for c in get_custom_universe() if c.get("ticker")}
+    existing_set = set(VALID_UNIVERSE_SET) | custom_tickers
+    check = validate_bei_ticker_candidate(
+        {
+            "ticker": req.ticker,
+            "name": req.name,
+            "reason": req.reason,
+            "source_url": req.source_url,
+        },
+        existing_tickers=existing_set,
+        dismissed_tickers=None,
+        verify_live_price=True,
+    )
+    if not check.get("valid"):
+        raise HTTPException(status_code=400, detail=check.get("reason") or "Ticker BEI tidak lolos validasi.")
+
+    try:
+        meta, updated = add_custom_bei_ticker(check, max_custom=10)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    cache.invalidate_prefix("radar:snapshot:")
+    return {
+        "status": "added",
+        "instrument": meta,
+        "market_check": {
+            "last_price_idr": check.get("last_price_idr"),
+            "ret_20d_pct": check.get("ret_20d_pct"),
+            "median_turnover_idr_b": check.get("median_turnover_idr_b"),
+        },
+        "custom_universe_count": len(updated.get("custom_universe") or []),
+    }
+
+
+@app.delete("/api/v1/universe/custom/{ticker}", tags=["Universe & AI"])
+def delete_custom_bei_instrument(
+    ticker: str,
+    _caller: Optional[Dict[str, Any]] = Depends(verify_mutation_auth),
+) -> Dict[str, Any]:
+    """Menghapus saham BEI custom dari Radar (24 universe inti tetap utuh)."""
+    tk = normalize_bei_ticker(ticker)
+    removed, updated = remove_custom_bei_ticker(tk)
+    if not removed:
+        raise HTTPException(status_code=404, detail=f"Custom ticker '{tk}' tidak ditemukan.")
+    cache.invalidate_prefix("radar:snapshot:")
+    return {
+        "status": "removed",
+        "ticker": tk,
+        "custom_universe_count": len(updated.get("custom_universe") or []),
+    }
+
+
+@app.post("/api/v1/ai/suggestions/{ticker}/dismiss", tags=["AI & News"])
+def dismiss_bei_suggestion(
+    ticker: str,
+    _caller: Optional[Dict[str, Any]] = Depends(verify_mutation_auth),
+) -> Dict[str, Any]:
+    """Menolak (dismiss) saran ticker BEI agar tidak disarankan ulang."""
+    tk = normalize_bei_ticker(ticker)
+    _removed, updated = dismiss_suggested_bei_ticker(tk)
+    return {
+        "status": "dismissed",
+        "ticker": tk,
+        "suggestions_remaining": len(updated.get("suggested_bei_tickers") or []),
     }
 
 

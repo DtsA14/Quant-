@@ -281,3 +281,55 @@ export async function runQuarantineCrossCheck(
   }
   return res.json();
 }
+
+export async function addCustomBeiTicker(
+  payload: { ticker: string; name?: string; reason?: string; source_url?: string | null },
+  idToken?: string
+): Promise<{ status: string; custom_universe_count: number }> {
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (idToken) headers.Authorization = `Bearer ${idToken}`;
+  const res = await fetch(`${API_BASE}/api/v1/universe/custom`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: `HTTP ${res.status}` }));
+    throw new Error(err.detail || `Gagal menambahkan ticker BEI (${res.status})`);
+  }
+  return res.json();
+}
+
+export async function removeCustomBeiTicker(
+  ticker: string,
+  idToken?: string
+): Promise<{ status: string; ticker: string; custom_universe_count: number }> {
+  const headers: Record<string, string> = {};
+  if (idToken) headers.Authorization = `Bearer ${idToken}`;
+  const res = await fetch(`${API_BASE}/api/v1/universe/custom/${encodeURIComponent(ticker)}`, {
+    method: "DELETE",
+    headers,
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: `HTTP ${res.status}` }));
+    throw new Error(err.detail || `Gagal menghapus custom ticker BEI (${res.status})`);
+  }
+  return res.json();
+}
+
+export async function dismissBeiSuggestion(
+  ticker: string,
+  idToken?: string
+): Promise<{ status: string; ticker: string; suggestions_remaining: number }> {
+  const headers: Record<string, string> = {};
+  if (idToken) headers.Authorization = `Bearer ${idToken}`;
+  const res = await fetch(`${API_BASE}/api/v1/ai/suggestions/${encodeURIComponent(ticker)}/dismiss`, {
+    method: "POST",
+    headers,
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: `HTTP ${res.status}` }));
+    throw new Error(err.detail || `Gagal dismiss saran ticker BEI (${res.status})`);
+  }
+  return res.json();
+}

@@ -11,17 +11,22 @@ import {
   KeyRound,
   Newspaper,
   Play,
+  Plus,
   RefreshCw,
   Search,
   ShieldCheck,
   Sparkles,
+  Trash2,
   XCircle,
 } from "lucide-react";
 import {
+  addCustomBeiTicker,
   approveRecommendedQuarantine,
   clearAllQuarantine,
+  dismissBeiSuggestion,
   fetchAutoPipelineStatus,
   fetchNewsFeed,
+  removeCustomBeiTicker,
   resolveQuarantineItem,
   runAIBrief,
   runAIExtract,
@@ -37,6 +42,7 @@ import type {
   ExtractedFlowOverride,
   ExtractedFundFlow,
   NewsFeedItem,
+  SuggestedBeiTicker,
   ValidatedAutoRecord,
 } from "@/types/radar";
 
@@ -105,6 +111,90 @@ export function AIStudioTab({
   const [extractError, setExtractError] = useState<string | null>(null);
   const [savedKeys, setSavedKeys] = useState<Record<string, boolean>>({});
   const [approveMsg, setApproveMsg] = useState<string | null>(null);
+
+  // BEI Custom Watchlist & AI Discovery state
+  const [manualBeiTicker, setManualBeiTicker] = useState("");
+  const [beiBusy, setBeiBusy] = useState<string | null>(null);
+  const [beiMsg, setBeiMsg] = useState<string | null>(null);
+
+  const handleAddBeiTicker = async (cand: {
+    ticker: string;
+    name?: string;
+    reason?: string;
+    source_url?: string | null;
+  }) => {
+    const cleanTk = cand.ticker.trim().toUpperCase();
+    if (!cleanTk) return;
+    setBeiBusy(cleanTk);
+    setBeiMsg(null);
+    try {
+      const authCtx = await onEnsureAuth();
+      if (!authCtx) {
+        setBeiMsg("Sign in dengan Google diperlukan untuk menambahkan ticker BEI ke Radar.");
+        return;
+      }
+      await addCustomBeiTicker(
+        {
+          ticker: cleanTk,
+          name: cand.name,
+          reason: cand.reason,
+          source_url: cand.source_url,
+        },
+        authCtx.idToken
+      );
+      setManualBeiTicker("");
+      await loadAutoState();
+      if (onRefreshSnapshot) {
+        await onRefreshSnapshot();
+      }
+      setBeiMsg(`${cleanTk} berhasil ditambahkan ke Radar BEI & langsung dihitung di engine deterministik.`);
+    } catch (err) {
+      setBeiMsg(err instanceof Error ? err.message : `Gagal menambahkan ${cleanTk}`);
+    } finally {
+      setBeiBusy(null);
+    }
+  };
+
+  const handleRemoveBeiTicker = async (ticker: string) => {
+    setBeiBusy(`del:${ticker}`);
+    setBeiMsg(null);
+    try {
+      const authCtx = await onEnsureAuth();
+      if (!authCtx) {
+        setBeiMsg("Sign in dengan Google diperlukan untuk menghapus ticker custom.");
+        return;
+      }
+      await removeCustomBeiTicker(ticker, authCtx.idToken);
+      await loadAutoState();
+      if (onRefreshSnapshot) {
+        await onRefreshSnapshot();
+      }
+      setBeiMsg(`${ticker} dihapus dari Custom BEI Watchlist.`);
+    } catch (err) {
+      setBeiMsg(err instanceof Error ? err.message : `Gagal menghapus ${ticker}`);
+    } finally {
+      setBeiBusy(null);
+    }
+  };
+
+  const handleDismissBeiSuggestion = async (ticker: string) => {
+    setBeiBusy(`dis:${ticker}`);
+    setBeiMsg(null);
+    try {
+      const authCtx = await onEnsureAuth();
+      if (!authCtx) {
+        setBeiMsg("Sign in dengan Google diperlukan untuk dismiss saran ticker.");
+        return;
+      }
+      await dismissBeiSuggestion(ticker, authCtx.idToken);
+      await loadAutoState();
+      setBeiMsg(`Saran ${ticker} di-dismiss.`);
+    } catch (err) {
+      setBeiMsg(err instanceof Error ? err.message : `Gagal dismiss ${ticker}`);
+    } finally {
+      setBeiBusy(null);
+    }
+  };
 
   const loadAutoState = async () => {
     try {
@@ -652,6 +742,147 @@ export function AIStudioTab({
             );
           })()}
         </div>
+
+        {/* SARAN TICKER BEI BARU (AI DISCOVERY) & CUSTOM WATCHLIST BEI */}
+        <div className="border-t border-slate-800 pt-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-xs font-bold uppercase tracking-wider text-emerald-300 flex items-center gap-1.5">
+                <Sparkles className="w-3.5 h-3.5" />
+                Saran Ticker BEI Baru (AI Discovery) &amp; Custom Watchlist ({(autoStatus?.custom_universe || []).length}/10)
+              </h3>
+              <p className="text-[11px] text-slate-400">
+                Khusus saham BEI (.JK) di luar 24 universe inti. Otomatis lolos filter Anti-HSC Blacklist, riwayat harga ≥60 hari, &amp; likuiditas ≥ Rp 5M/hari — baru masuk Radar jika kamu klik + Tambah.
+              </p>
+            </div>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (manualBeiTicker.trim()) {
+                  handleAddBeiTicker({ ticker: manualBeiTicker.trim() });
+                }
+              }}
+              className="flex items-center gap-1.5"
+            >
+              <input
+                type="text"
+                value={manualBeiTicker}
+                onChange={(e) => setManualBeiTicker(e.target.value.toUpperCase())}
+                placeholder="Tambah BEI (mis. TLKM)"
+                className="px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-white font-mono text-[11px] w-44"
+              />
+              <button
+                type="submit"
+                disabled={beiBusy !== null || !manualBeiTicker.trim()}
+                className="px-2.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-[11px] flex items-center gap-1 disabled:opacity-50"
+              >
+                <Plus className="w-3.5 h-3.5" /> Tambah
+              </button>
+            </form>
+          </div>
+
+          {beiMsg && (
+            <div className="px-3 py-2 rounded-lg bg-slate-900/90 border border-emerald-500/30 text-[11px] text-emerald-200 font-mono">
+              {beiMsg}
+            </div>
+          )}
+
+          {/* Active Custom BEI Watchlist Chips */}
+          {(autoStatus?.custom_universe || []).length > 0 && (
+            <div className="flex flex-wrap gap-2">
+              {(autoStatus?.custom_universe || []).map((cu) => (
+                <div
+                  key={cu.ticker}
+                  className="inline-flex items-center gap-2 px-2.5 py-1 rounded-lg bg-emerald-950/50 border border-emerald-500/35 text-[11px] font-mono text-emerald-200"
+                >
+                  <span className="font-bold text-white">{cu.ticker}</span>
+                  <span className="text-slate-400 hidden sm:inline">{cu.name}</span>
+                  <button
+                    type="button"
+                    disabled={beiBusy !== null}
+                    onClick={() => handleRemoveBeiTicker(cu.ticker)}
+                    title={`Hapus ${cu.ticker} dari Radar`}
+                    className="text-rose-300 hover:text-rose-200 disabled:opacity-50"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {/* Pending AI-Discovered BEI Suggestions */}
+          {(autoStatus?.suggested_bei_tickers || []).length > 0 ? (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 text-xs">
+              {(autoStatus?.suggested_bei_tickers || []).map((sg: SuggestedBeiTicker) => (
+                <div
+                  key={sg.ticker}
+                  className="p-3.5 rounded-xl bg-slate-900/90 border border-emerald-500/30 flex flex-col justify-between gap-2.5"
+                >
+                  <div className="space-y-1">
+                    <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10px]">
+                      <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 font-bold">
+                        SARAN BEI • {sg.signal_direction}
+                      </span>
+                      {sg.source_tier && (
+                        <span className="px-1.5 py-0.5 rounded bg-slate-800 text-cyan-300">{sg.source_tier}</span>
+                      )}
+                      {sg.last_price_idr != null && (
+                        <span className="text-slate-300">
+                          Rp {sg.last_price_idr.toLocaleString("id-ID")}
+                          {sg.ret_20d_pct != null ? ` (${sg.ret_20d_pct >= 0 ? "+" : ""}${sg.ret_20d_pct}% 20D)` : ""}
+                        </span>
+                      )}
+                      {sg.median_turnover_idr_b != null && (
+                        <span className="text-slate-400">• Likuiditas Rp {sg.median_turnover_idr_b}M/hari</span>
+                      )}
+                    </div>
+                    <p className="font-bold text-white font-mono">
+                      {sg.ticker} <span className="text-slate-400 font-normal">• {sg.name}</span>
+                    </p>
+                    <p className="text-slate-200">{sg.reason}</p>
+                    {sg.evidence_quote && (
+                      <p className="text-[11px] italic text-slate-400">&ldquo;{sg.evidence_quote}&rdquo;</p>
+                    )}
+                    {sg.source_url && (
+                      <a
+                        href={sg.source_url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-0.5 text-[10px] font-mono text-cyan-300 hover:underline"
+                      >
+                        Sumber Berita <ArrowUpRight className="w-3 h-3" />
+                      </a>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2 pt-1">
+                    <button
+                      type="button"
+                      disabled={beiBusy !== null}
+                      onClick={() => handleAddBeiTicker(sg)}
+                      className="px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-[11px] flex items-center gap-1 disabled:opacity-50"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      {beiBusy === sg.ticker ? "Menambahkan..." : "Tambah ke Radar"}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={beiBusy !== null}
+                      onClick={() => handleDismissBeiSuggestion(sg.ticker)}
+                      className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-rose-900/60 text-rose-300 border border-rose-500/30 font-bold text-[11px] flex items-center gap-1 disabled:opacity-50"
+                    >
+                      <XCircle className="w-3.5 h-3.5" /> Dismiss
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <p className="text-[11px] text-slate-400">
+              Belum ada saran ticker BEI baru dari Auto-Pipeline — akan terisi otomatis saat berita mendeteksi arus masuk kuat pada emiten BEI di luar 24 universe utama (atau kamu bisa tambah manual di kanan atas).
+            </p>
+          )}
+        </div>
       </div>
 
       {/* BYOK PROVIDER SWITCHER BAR */}
@@ -1061,7 +1292,51 @@ export function AIStudioTab({
                 </div>
               )}
 
-              {extractResult.flow_overrides.length === 0 && extractResult.fund_flows.length === 0 && (
+              {(extractResult.suggested_bei_tickers || []).length > 0 && (
+                <div className="space-y-2">
+                  <p className="font-mono text-[11px] uppercase text-emerald-300 font-bold">
+                    Saran Ticker BEI Baru (Di Luar 24 Universe Inti • Terverifikasi Anti-HSC &amp; Likuid)
+                  </p>
+                  {(extractResult.suggested_bei_tickers || []).map((sg, idx) => (
+                    <div
+                      key={`${sg.ticker}-${idx}`}
+                      className="p-3 rounded-lg bg-emerald-950/30 border border-emerald-500/35 flex flex-wrap items-center justify-between gap-2"
+                    >
+                      <div className="space-y-0.5 flex-1 min-w-[220px]">
+                        <div className="flex flex-wrap items-center gap-2 font-mono">
+                          <span className="font-bold text-white">{sg.ticker}</span>
+                          <span className="text-emerald-300 text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/20 border border-emerald-500/30 font-bold">
+                            {sg.signal_direction}
+                          </span>
+                          {sg.last_price_idr != null && (
+                            <span className="text-slate-300 text-[11px]">
+                              Rp {sg.last_price_idr.toLocaleString("id-ID")}
+                              {sg.median_turnover_idr_b != null ? ` • Liq Rp ${sg.median_turnover_idr_b}M/hr` : ""}
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-slate-200">{sg.reason}</p>
+                        {sg.evidence_quote && (
+                          <p className="text-[11px] italic text-slate-400">&ldquo;{sg.evidence_quote}&rdquo;</p>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        disabled={beiBusy !== null}
+                        onClick={() => handleAddBeiTicker(sg)}
+                        className="px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-[11px] flex items-center gap-1 disabled:opacity-50"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        {beiBusy === sg.ticker ? "Menambahkan..." : "Tambah ke Radar"}
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {extractResult.flow_overrides.length === 0 &&
+                extractResult.fund_flows.length === 0 &&
+                (extractResult.suggested_bei_tickers || []).length === 0 && (
                 <p className="text-amber-300 font-mono text-[11px]">
                   Tidak ada angka arus dana eksplisit yang terverifikasi untuk disimpan otomatis (guardrail Zero Hallucination aktif).
                 </p>

@@ -239,6 +239,7 @@ def validate_flow_override_deterministic(
     item: Dict[str, Any],
     citations: List[Dict[str, str]],
     max_age_days: int = 5,
+    extra_valid_tickers: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     """Lapisan A: Deterministic Rule Guard untuk kandidat Flow Override ticker."""
     reasons: List[str] = []
@@ -259,11 +260,12 @@ def validate_flow_override_deterministic(
             "source_tier": "BLOCKED",
             "reasons": [f"{ticker} masuk daftar 14 HSC Blacklist (FTSE/S&P DJI) — diblokir otomatis."],
         }
-    if ticker not in VALID_UNIVERSE_SET:
+    active_valid_set = VALID_UNIVERSE_SET | {str(t).upper().strip() for t in (extra_valid_tickers or []) if t}
+    if ticker not in active_valid_set:
         return {
             "status": "REJECT",
             "source_tier": "UNKNOWN",
-            "reasons": [f"{ticker} tidak berada di 24 instrumen universe utama."],
+            "reasons": [f"{ticker} tidak berada di universe utama maupun custom BEI aktif."],
         }
 
     # 2. Source Trust Tier (termasuk DeepSeek Search authority >= 3)
@@ -588,27 +590,63 @@ def _has_hard_integrity_error(record: Dict[str, Any]) -> Optional[str]:
     return None
 
 
+_ID_MONTHS = {
+    1: "Januari",
+    2: "Februari",
+    3: "Maret",
+    4: "April",
+    5: "Mei",
+    6: "Juni",
+    7: "Juli",
+    8: "Agustus",
+    9: "September",
+    10: "Oktober",
+    11: "November",
+    12: "Desember",
+}
+_EN_MONTHS = {
+    1: "January",
+    2: "February",
+    3: "March",
+    4: "April",
+    5: "May",
+    6: "June",
+    7: "July",
+    8: "August",
+    9: "September",
+    10: "October",
+    11: "November",
+    12: "December",
+}
+
+
+def _current_month_stamps() -> Tuple[str, str]:
+    now = datetime.now(timezone.utc)
+    return f"{_ID_MONTHS[now.month]} {now.year}", f"{_EN_MONTHS[now.month]} {now.year}"
+
+
 def _build_crosscheck_query(record: Dict[str, Any]) -> str:
-    """Bangun query pencarian pembanding yang ringkas & bisa dishare antar item serumpun."""
+    """Bangun query pencarian pembanding yang ringkas + stempel bulan/tahun berjalan otomatis."""
+    month_id, month_en = _current_month_stamps()
     kind = str(record.get("kind", "")).lower()
     data = record.get("data") or {}
     if kind == "flow_override":
         ticker = str(data.get("ticker", "")).upper().strip()
         base = ticker.split(".")[0].split("-")[0]
         if ticker.endswith(".JK"):
-            return f"{base} net buy OR net sell asing BEI terbaru"
-        return f"{base} ETF OR fund flows weekly inflows outflows"
+            return f"{base} net buy OR net sell asing BEI {month_id}"
+        return f"{base} ETF OR fund flows weekly {month_en}"
     prov = str(data.get("provider", "")).lower()
     if "lseg" in prov or "lipper" in prov:
-        return "LSEG Lipper global equity money market bond fund flows weekly"
+        return f"LSEG Lipper global equity money market bond fund flows {month_en}"
     if "bofa" in prov or "epfr" in prov or "bank of america" in prov:
-        return "BofA EPFR Flow Show equity money market bond gold crypto flows weekly"
+        return f"BofA EPFR Flow Show equity money market bond gold crypto flows {month_en}"
     if "ici" in prov:
-        return "ICI mutual fund ETF weekly flows money market"
+        return f"ICI mutual fund ETF weekly flows money market {month_en}"
     if "bei" in prov or "idx" in prov:
-        return "BEI IHSG net foreign buy sell mingguan terbaru"
+        return f"BEI IHSG net foreign buy sell mingguan {month_id}"
     asset = str(data.get("asset_class", "fund flows"))[:40]
-    return f"{data.get('provider', '')} {asset} fund flows weekly".strip()
+    return f"{data.get('provider', '')} {asset} fund flows {month_en}".strip()
 
 
 def run_layer_c_crosscheck(
@@ -863,6 +901,97 @@ def run_layer_c_crosscheck(
     )
 
 
+_BEI_TICKER_RE = re.compile(r"^[A-Z]{4}\.JK$")
+
+
+def normalize_bei_ticker(raw: str) -> str:
+    tk = str(raw or "").upper().strip().lstrip("$")
+    if re.fullmatch(r"[A-Z]{4}", tk):
+        tk = f"{tk}.JK"
+    return tk
+
+
+def validate_bei_ticker_candidate(
+    cand: Dict[str, Any],
+    existing_tickers: Optional[set] = None,
+    dismissed_tickers: Optional[set] = None,
+    verify_live_price: bool = True,
+    min_history_days: int = 60,
+    min_daily_turnover_idr: float = 5_000_000_000.0,
+) -> Dict[str, Any]:
+    """
+    Validasi kandidat Saran Ticker BEI Baru (KHUSUS XXXX.JK):
+    1. Format XXXX.JK wajib.
+    2. Dilarang keras jika masuk 14 HSC Blacklist (FTSE/S&P DJI).
+    3. Tidak duplikat dengan 24 universe inti, custom universe aktif, atau daftar dismissed.
+    4. Opsional: cek harga & likuiditas live di Yahoo Finance (>=60 hari perdagangan & median nilai transaksi >= Rp 5M/hari).
+    """
+    ticker = normalize_bei_ticker(cand.get("ticker", ""))
+    if not _BEI_TICKER_RE.match(ticker):
+        return {"valid": False, "ticker": ticker, "reason": f"Format '{ticker}' bukan kode saham BEI (wajib XXXX.JK)."}
+    if ticker in HSC_BLACKLIST_SET:
+        return {"valid": False, "ticker": ticker, "reason": f"{ticker} masuk daftar 14 HSC Blacklist — diblokir otomatis."}
+    if existing_tickers and ticker in existing_tickers:
+        return {"valid": False, "ticker": ticker, "reason": f"{ticker} sudah ada di universe Radar."}
+    if dismissed_tickers and ticker in dismissed_tickers:
+        return {"valid": False, "ticker": ticker, "reason": f"{ticker} sudah pernah di-dismiss."}
+
+    last_price_idr: Optional[float] = None
+    ret_20d_pct: Optional[float] = None
+    median_turnover_idr_b: Optional[float] = None
+    history_days: int = 0
+
+    if verify_live_price:
+        try:
+            import yfinance as yf  # local import agar tetap jalan di offline unit test
+
+            df = yf.Ticker(ticker).history(period="6mo", auto_adjust=True)
+            if df is None or df.empty:
+                return {"valid": False, "ticker": ticker, "reason": f"{ticker} tidak memiliki data harga aktif di Yahoo Finance."}
+            df = df.dropna(subset=["Close", "Volume"])
+            history_days = int(len(df))
+            if history_days < min_history_days:
+                return {
+                    "valid": False,
+                    "ticker": ticker,
+                    "reason": f"Riwayat harga {ticker} terlalu pendek ({history_days} hari < minimal {min_history_days} hari).",
+                }
+            last_price_idr = round(float(df["Close"].iloc[-1]), 2)
+            if len(df) >= 21:
+                p20 = float(df["Close"].iloc[-21])
+                if p20 > 0:
+                    ret_20d_pct = round(((last_price_idr / p20) - 1.0) * 100.0, 2)
+            turnover_series = (df["Close"] * df["Volume"]).tail(20)
+            med_turnover = float(turnover_series.median()) if len(turnover_series) > 0 else 0.0
+            median_turnover_idr_b = round(med_turnover / 1e9, 2)
+            if med_turnover < min_daily_turnover_idr:
+                return {
+                    "valid": False,
+                    "ticker": ticker,
+                    "reason": f"Likuiditas {ticker} terlalu tipis (median Rp {median_turnover_idr_b}M/hari < batas Rp {round(min_daily_turnover_idr / 1e9, 1)}M/hari).",
+                }
+        except Exception as exc:
+            return {"valid": False, "ticker": ticker, "reason": f"Gagal memverifikasi data pasar {ticker}: {str(exc)[:100]}"}
+
+    src_url = cand.get("source_url")
+    tier = classify_source_tier(src_url, str(cand.get("reason") or ""))
+    return {
+        "valid": True,
+        "ticker": ticker,
+        "name": str(cand.get("name") or f"Emiten BEI {ticker.replace('.JK', '')}")[:80],
+        "signal_direction": str(cand.get("signal_direction") or "INFLOW").upper(),
+        "reason": str(cand.get("reason") or "Terdeteksi arus dana / katalis kuat dari berita BEI")[:220],
+        "evidence_quote": str(cand.get("evidence_quote") or "")[:240],
+        "source_url": str(src_url)[:300] if src_url else None,
+        "source_tier": tier,
+        "last_price_idr": last_price_idr,
+        "ret_20d_pct": ret_20d_pct,
+        "median_turnover_idr_b": median_turnover_idr_b,
+        "history_days": history_days,
+        "discovered_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    }
+
+
 def run_validated_auto_pipeline(
     provider: Literal["deepseek", "openrouter"],
     api_key: str,
@@ -873,22 +1002,25 @@ def run_validated_auto_pipeline(
     apply_fund_flow_fn,
     mode: Literal["daily", "weekly", "full"] = "full",
     enable_web_search: bool = True,
+    extra_universe_tickers: Optional[List[str]] = None,
+    dismissed_tickers: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     """
     Menjalankan pipeline otomatis 3 lapis:
-    1. Collector + AI Extractor (BEI Foreign Flow &/atau Global EPFR/Lipper/ICI)
+    1. Collector + AI Extractor (BEI Foreign Flow &/atau Global EPFR/Lipper/ICI + Saran Ticker BEI Baru)
     2. Multi-Layer Validator (Lapisan A Deterministic Rule Guard + Lapisan B AI Critic)
     3. Lapisan C Autonomous Cross-Check Verifier (auto-triage + verifikasi silang domain independen)
     4. Routing (PASS -> Auto-Apply, QUARANTINE -> Pending Queue, REJECT -> Audit Log) + Auto Executive Brief.
     """
     run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    month_id, month_en = _current_month_stamps()
     tasks: List[Tuple[str, Literal["flow_override", "fund_flow"], str]] = []
     if mode in ("daily", "full"):
         tasks.append(
             (
                 "BEI Foreign Flow & Indonesia Macro",
                 "flow_override",
-                '("BBCA" OR "BMRI" OR "BBRI" OR "ADRO" OR "INCO") ("net buy" OR "net sell" OR "asing")',
+                f'("BBCA" OR "BMRI" OR "BBRI" OR "ADRO" OR "INCO" OR "IHSG") ("net buy" OR "net sell" OR "asing") "{month_id}"',
             )
         )
     if mode in ("weekly", "full"):
@@ -896,7 +1028,7 @@ def run_validated_auto_pipeline(
             (
                 "Global Fund Flows (EPFR / Lipper / ICI)",
                 "fund_flow",
-                '("Lipper" OR "EPFR" OR "BofA" OR "ICI") ("fund flows" OR "equity funds" OR "money market")',
+                f'("Lipper" OR "EPFR" OR "BofA" OR "ICI") ("fund flows" OR "equity funds" OR "money market") "{month_en}"',
             )
         )
 
@@ -904,6 +1036,10 @@ def run_validated_auto_pipeline(
     quarantine_items: List[Dict[str, Any]] = []
     rejected_items: List[Dict[str, Any]] = []
     task_summaries: List[Dict[str, Any]] = []
+    raw_bei_suggestions: List[Dict[str, Any]] = []
+
+    active_valid_tickers = set(VALID_UNIVERSE_SET) | {str(t).upper().strip() for t in (extra_universe_tickers or []) if t}
+    dismissed_set = {str(t).upper().strip() for t in (dismissed_tickers or []) if t}
 
     for label, target_type, query in tasks:
         try:
@@ -914,6 +1050,7 @@ def run_validated_auto_pipeline(
                 target_type=target_type,
                 query=query,
                 enable_web_search=enable_web_search,
+                extra_universe_tickers=extra_universe_tickers,
             )
         except Exception as exc:
             task_summaries.append({"task": label, "status": "ERROR", "summary": str(exc)})
@@ -922,6 +1059,8 @@ def run_validated_auto_pipeline(
         citations = ext.get("citations") or []
         ovs = ext.get("flow_overrides") or []
         ffs = ext.get("fund_flows") or []
+        for sg in ext.get("suggested_bei_tickers") or []:
+            raw_bei_suggestions.append(sg)
 
         critic_map = run_ai_critic_audit(
             provider=provider,
@@ -934,7 +1073,12 @@ def run_validated_auto_pipeline(
 
         # Evaluate Flow Overrides
         for idx, ov in enumerate(ovs):
-            det = validate_flow_override_deterministic(ov, citations, max_age_days=5)
+            det = validate_flow_override_deterministic(
+                ov,
+                citations,
+                max_age_days=5,
+                extra_valid_tickers=extra_universe_tickers,
+            )
             crit = critic_map.get(f"ov_{idx}", {"decision": "QUARANTINE", "reason": "Tidak ada putusan AI Critic."})
             final_dec = _combine_decisions(det["status"], crit["decision"])
             record = {
@@ -1001,6 +1145,27 @@ def run_validated_auto_pipeline(
             }
         )
 
+    # Validasi live (HSC Blacklist + yfinance >=60d + likuiditas >=Rp 5M/hari) untuk Saran Ticker BEI Baru
+    verified_bei_suggestions: List[Dict[str, Any]] = []
+    seen_sg = set()
+    for sg in raw_bei_suggestions:
+        tk = normalize_bei_ticker(sg.get("ticker", ""))
+        if not tk or tk in seen_sg:
+            continue
+        seen_sg.add(tk)
+        if not _evidence_has_number(str(sg.get("evidence_quote") or "")):
+            continue
+        check = validate_bei_ticker_candidate(
+            sg,
+            existing_tickers=active_valid_tickers,
+            dismissed_tickers=dismissed_set,
+            verify_live_price=True,
+        )
+        if check.get("valid"):
+            verified_bei_suggestions.append(check)
+        if len(verified_bei_suggestions) >= 3:
+            break
+
     # Lapisan C: Autonomous Cross-Check Verifier untuk zona abu-abu (Rule QUARANTINE + Critic PASS)
     layer_c_stats = {"checked": 0, "promoted": 0, "auto_rejected": 0, "remaining": len(quarantine_items)}
     if quarantine_items:
@@ -1044,10 +1209,12 @@ def run_validated_auto_pipeline(
             "layer_c_checked": layer_c_stats.get("checked", 0),
             "layer_c_promoted": layer_c_stats.get("promoted", 0),
             "layer_c_rejected": layer_c_stats.get("auto_rejected", 0),
+            "suggested_bei_count": len(verified_bei_suggestions),
         },
         "task_summaries": task_summaries,
         "auto_applied": auto_applied,
         "quarantine_items": quarantine_items,
         "rejected_items": rejected_items,
+        "suggested_bei_tickers": verified_bei_suggestions,
         "latest_brief": brief,
     }

@@ -315,6 +315,34 @@ export interface ExtractedFundFlow extends FlowReconciliationItem {
   validation?: DeterministicValidation;
 }
 
+export interface SuggestedBeiTicker {
+  ticker: string;
+  name: string;
+  signal_direction: string;
+  reason: string;
+  evidence_quote?: string;
+  source_url?: string | null;
+  source_tier?: string;
+  last_price_idr?: number | null;
+  ret_20d_pct?: number | null;
+  median_turnover_idr_b?: number | null;
+  history_days?: number;
+  discovered_at_utc?: string;
+}
+
+export interface CustomBeiInstrument {
+  ticker: string;
+  name: string;
+  bucket: string;
+  currency: string;
+  benchmark: string;
+  asset_class: string;
+  is_custom?: boolean;
+  reason?: string;
+  source_url?: string | null;
+  added_at_utc?: string;
+}
+
 export interface AIExtractResponse {
   provider: string;
   model: string;
@@ -322,6 +350,7 @@ export interface AIExtractResponse {
   summary: string;
   flow_overrides: ExtractedFlowOverride[];
   fund_flows: ExtractedFundFlow[];
+  suggested_bei_tickers?: SuggestedBeiTicker[];
   warnings: string[];
   citations: { title: string; url: string; published: string }[];
   usage?: Record<string, unknown> | null;
@@ -380,6 +409,7 @@ export interface AutoPipelineStatus {
       layer_c_checked?: number;
       layer_c_promoted?: number;
       layer_c_rejected?: number;
+      suggested_bei_count?: number;
     };
     task_summaries: {
       task: string;
@@ -394,4 +424,7 @@ export interface AutoPipelineStatus {
   quarantine_queue: ValidatedAutoRecord[];
   auto_applied_log: ValidatedAutoRecord[];
   rejected_log: ValidatedAutoRecord[];
+  custom_universe?: CustomBeiInstrument[];
+  suggested_bei_tickers?: SuggestedBeiTicker[];
+  dismissed_bei_tickers?: string[];
 }

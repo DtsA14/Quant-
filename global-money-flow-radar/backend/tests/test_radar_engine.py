@@ -269,6 +269,43 @@ class TestRadarEnginePRDv11(unittest.TestCase):
         self.assertEqual(len(lc_rejected), 2)
         self.assertEqual(lc_stats["auto_rejected"], 2)
 
+        # Layer C automatic month/year stamp & BEI-only Ticker Discovery guardrails
+        from app.ai_validator import (
+            VALID_UNIVERSE_SET,
+            _build_crosscheck_query,
+            _current_month_stamps,
+            normalize_bei_ticker,
+            validate_bei_ticker_candidate,
+        )
+
+        month_id, month_en = _current_month_stamps()
+        q_bei = _build_crosscheck_query({"kind": "flow_override", "data": {"ticker": "BBCA.JK"}})
+        q_gl = _build_crosscheck_query({"kind": "fund_flow", "data": {"provider": "LSEG (Lipper)"}})
+        self.assertIn(month_id, q_bei)
+        self.assertIn(month_en, q_gl)
+
+        self.assertEqual(normalize_bei_ticker("tlkm"), "TLKM.JK")
+        # Non-BEI rejected
+        self.assertFalse(validate_bei_ticker_candidate({"ticker": "XLK"}, verify_live_price=False)["valid"])
+        # HSC Blacklist rejected
+        self.assertFalse(validate_bei_ticker_candidate({"ticker": "BRIS.JK"}, verify_live_price=False)["valid"])
+        # Core universe duplicate rejected
+        self.assertFalse(
+            validate_bei_ticker_candidate({"ticker": "BBCA.JK"}, existing_tickers=VALID_UNIVERSE_SET, verify_live_price=False)["valid"]
+        )
+        # Dismissed rejected
+        self.assertFalse(
+            validate_bei_ticker_candidate({"ticker": "TLKM.JK"}, dismissed_tickers={"TLKM.JK"}, verify_live_price=False)["valid"]
+        )
+        # Valid BEI candidate accepted
+        ok_bei = validate_bei_ticker_candidate(
+            {"ticker": "TLKM", "name": "Telkom Indonesia Tbk", "reason": "Inflow asing Rp150M"},
+            existing_tickers=VALID_UNIVERSE_SET,
+            verify_live_price=False,
+        )
+        self.assertTrue(ok_bei["valid"])
+        self.assertEqual(ok_bei["ticker"], "TLKM.JK")
+
 
 if __name__ == "__main__":
     unittest.main()

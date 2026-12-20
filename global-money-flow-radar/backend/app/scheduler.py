@@ -9,6 +9,7 @@ from apscheduler.schedulers.background import BackgroundScheduler
 from app.cache import cache
 from app.config import settings
 from app.database import get_all_flow_overrides, list_fund_flow_entries, save_snapshot
+from app.firestore_state import get_custom_universe
 from app.radar_engine import (
     INSTRUMENT_UNIVERSE,
     analyze_instrument,
@@ -34,7 +35,7 @@ scheduler = BackgroundScheduler(timezone="Asia/Jakarta")
 
 
 def build_radar_snapshot(base_currency: str = "IDR") -> Dict[str, Any]:
-    """Menjalankan Quant Engine (Demo atau Live) + menyuntikkan flow overrides & fund flows dari database."""
+    """Menjalankan Quant Engine (Demo atau Live) + menyuntikkan flow overrides, fund flows & custom BEI universe."""
     base_ccy = base_currency.upper()
     db_overrides = get_all_flow_overrides()
     custom_fund_flows = list_fund_flow_entries()
@@ -50,9 +51,15 @@ def build_radar_snapshot(base_currency: str = "IDR") -> Dict[str, Any]:
     # LIVE MODE (eksekusi paralel seluruh endpoint publik resmi gratis: US Treasury, NY Fed, OFR FSI, CFTC, DefiLlama, Yahoo)
     from concurrent.futures import ThreadPoolExecutor
 
+    custom_universe = get_custom_universe()
+    core_tickers = {m["ticker"] for m in INSTRUMENT_UNIVERSE}
+    active_universe = list(INSTRUMENT_UNIVERSE) + [
+        {**c, "is_custom": True} for c in custom_universe if c.get("ticker") and c["ticker"] not in core_tickers
+    ]
+
     all_tickers = sorted(
-        {m["ticker"] for m in INSTRUMENT_UNIVERSE if not m.get("is_parameter_benchmark")}
-        | {m["benchmark"] for m in INSTRUMENT_UNIVERSE if m.get("benchmark")}
+        {m["ticker"] for m in active_universe if not m.get("is_parameter_benchmark")}
+        | {m["benchmark"] for m in active_universe if m.get("benchmark")}
         | {"IDR=X", "DX-Y.NYB", "^TNX", "^IRX", "^FVX", "^JKSE"}
     )
     with ThreadPoolExecutor(max_workers=8) as pool:
@@ -87,7 +94,7 @@ def build_radar_snapshot(base_currency: str = "IDR") -> Dict[str, Any]:
             base_currency=base_ccy,
             usdidr_rate=usdidr_rate,
         )
-        for m in INSTRUMENT_UNIVERSE
+        for m in active_universe
     ]
 
     sbn_fr0103 = calculate_sbn_bond_math(

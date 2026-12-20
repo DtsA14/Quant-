@@ -1496,6 +1496,7 @@ def analyze_instrument(
         "name": meta["name"],
         "bucket": bucket,
         "currency": meta["currency"],
+        "is_custom": bool(meta.get("is_custom", False)),
         "fx_exposure_note": f"Kena risiko kurs {meta['currency']}/{base_currency}" if meta["currency"] != base_currency else "Sesuai mata uang dasar",
         "fx_carry_simulation": fx_sim,
         "price_action": {

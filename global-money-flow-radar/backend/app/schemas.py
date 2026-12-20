@@ -75,6 +75,13 @@ class QuarantineCrossCheckRequest(BaseModel):
     model: str = Field(default="deepseek-flash", min_length=2, max_length=120)
 
 
+class CustomBeiTickerRequest(BaseModel):
+    ticker: str = Field(..., min_length=4, max_length=16, description="Kode saham BEI (mis. TLKM.JK atau TLKM)")
+    name: Optional[str] = Field(None, max_length=80)
+    reason: Optional[str] = Field(None, max_length=240)
+    source_url: Optional[str] = Field(None, max_length=300)
+
+
 class HealthResponse(BaseModel):
     status: str
     version: str
