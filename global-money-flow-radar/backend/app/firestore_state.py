@@ -166,8 +166,29 @@ def persist_auto_state(state: Dict[str, Any]) -> Dict[str, Any]:
         return state
 
 
+def _record_dedup_key(rec: Dict[str, Any]) -> str:
+    kind = str(rec.get("kind", "")).lower()
+    d = rec.get("data") or {}
+    if kind == "flow_override":
+        return f"ov|{str(d.get('ticker', '')).upper()}|{str(d.get('flow_20d_status', '')).upper()}"
+    return f"ff|{str(d.get('provider', '')).strip().lower()}|{str(d.get('asset_class', '')).strip().lower()}|{str(d.get('period', '')).strip().lower()}"
+
+
+def _dedup_records(records: List[Dict[str, Any]], limit: int) -> List[Dict[str, Any]]:
+    seen = set()
+    out: List[Dict[str, Any]] = []
+    for rec in records:
+        key = _record_dedup_key(rec)
+        if key not in seen:
+            seen.add(key)
+            out.append(rec)
+        if len(out) >= limit:
+            break
+    return out
+
+
 def record_auto_pipeline_run(run_result: Dict[str, Any]) -> Dict[str, Any]:
-    """Menggabungkan hasil auto-pipeline terbaru ke state persisten (Firestore + local fallback)."""
+    """Menggabungkan hasil auto-pipeline terbaru ke state persisten (Firestore + local fallback) dengan anti-duplikat."""
     state = load_auto_state(force_remote=True)
     state["last_run"] = {
         "run_id": run_result["run_id"],
@@ -181,19 +202,33 @@ def record_auto_pipeline_run(run_result: Dict[str, Any]) -> Dict[str, Any]:
     }
     state["latest_brief"] = run_result["latest_brief"]
 
-    # Prepend new quarantine items (hindari duplikat ticker/asset_class yang masih pending)
     existing_q: List[Dict[str, Any]] = list(state.get("quarantine_queue") or [])
     new_q: List[Dict[str, Any]] = list(run_result.get("quarantine_items") or [])
-    combined_q = new_q + existing_q
-    state["quarantine_queue"] = combined_q[:40]
+    state["quarantine_queue"] = _dedup_records(new_q + existing_q, limit=40)
 
     existing_pass: List[Dict[str, Any]] = list(state.get("auto_applied_log") or [])
-    state["auto_applied_log"] = (list(run_result.get("auto_applied") or []) + existing_pass)[:30]
+    state["auto_applied_log"] = _dedup_records(list(run_result.get("auto_applied") or []) + existing_pass, limit=30)
 
     existing_rej: List[Dict[str, Any]] = list(state.get("rejected_log") or [])
-    state["rejected_log"] = (list(run_result.get("rejected_items") or []) + existing_rej)[:30]
+    state["rejected_log"] = _dedup_records(list(run_result.get("rejected_items") or []) + existing_rej, limit=30)
 
     return persist_auto_state(state)
+
+
+def clear_quarantine_queue() -> Tuple[int, Dict[str, Any]]:
+    """Menolak (dismiss) seluruh item pending di quarantine_queue sekaligus dalam 1 klik."""
+    state = load_auto_state(force_remote=True)
+    queue: List[Dict[str, Any]] = list(state.get("quarantine_queue") or [])
+    if not queue:
+        return 0, state
+    now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    for it in queue:
+        it["resolved_at_utc"] = now_iso
+        it["resolved_action"] = "dismiss_all"
+    state["quarantine_queue"] = []
+    state["rejected_log"] = _dedup_records(queue + list(state.get("rejected_log") or []), limit=30)
+    saved = persist_auto_state(state)
+    return len(queue), saved
 
 
 def resolve_quarantine_entry(item_id: str, action: str) -> Tuple[Optional[Dict[str, Any]], Dict[str, Any]]:

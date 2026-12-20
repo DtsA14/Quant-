@@ -275,14 +275,23 @@ def get_all_flow_overrides() -> Dict[str, Dict[str, Any]]:
         db.close()
 
 
+def _fund_flow_dedup_key(entry: Dict[str, Any]) -> str:
+    prov = str(entry.get("provider", "")).strip().lower()
+    asset = str(entry.get("asset_class", "")).strip().lower()
+    period = str(entry.get("period", "")).strip().lower()
+    return f"{prov}|{asset}|{period}"
+
+
 def add_fund_flow_entry(entry: Dict[str, Any]) -> Dict[str, Any]:
     record = {
         **entry,
         "updated_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
     }
+    target_key = _fund_flow_dedup_key(record)
     if _USE_JSON_FALLBACK:
         with _STORE_LOCK:
             rows = _MEM_STORE.setdefault("fund_flows", [])
+            rows = [r for r in rows if _fund_flow_dedup_key(r) != target_key]
             rows.append(record)
             _MEM_STORE["fund_flows"] = rows[-30:]
             _persist_json_store()
@@ -290,6 +299,15 @@ def add_fund_flow_entry(entry: Dict[str, Any]) -> Dict[str, Any]:
 
     db = SessionLocal()
     try:
+        existing_rows = db.query(FundFlowRecord).all()
+        for existing in existing_rows:
+            try:
+                if _fund_flow_dedup_key(json.loads(existing.payload_json)) == target_key:
+                    existing.payload_json = json.dumps(record)
+                    db.commit()
+                    return record
+            except Exception:
+                continue
         rec = FundFlowRecord(payload_json=json.dumps(record))
         db.add(rec)
         db.commit()

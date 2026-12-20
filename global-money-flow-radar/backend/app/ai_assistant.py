@@ -439,13 +439,20 @@ def run_ai_extract(
                     url = str(h.get("url") or "")
                     pub = str(h.get("date") or "recent")[:32]
                     site = str(h.get("site_name") or "")
-                    auth = h.get("authority", -1)
+                    auth = int(h.get("authority", -1)) if h.get("authority") is not None else -1
                     body = str(h.get("content") or h.get("summary") or h.get("snippet") or "")[:2400]
                     if title and url:
                         blocks.append(
                             f"- ({pub}) [{site or 'Web'} | authority:{auth}] {title}\n  URL: {url}\n  EXCERPT: {body}"
                         )
-                        citations.append({"title": f"{title} - {site}" if site else title, "url": url, "published": pub})
+                        citations.append(
+                            {
+                                "title": f"{title} - {site}" if site else title,
+                                "url": url,
+                                "published": pub,
+                                "authority": auth,
+                            }
+                        )
                 if blocks:
                     gathered_blocks.append(f"[DEEPSEEK LIVE SEARCH RESULTS FOR: {query.strip()}]\n" + "\n\n".join(blocks))
 
@@ -457,7 +464,7 @@ def run_ai_extract(
             for h in rss_hits[:8]:
                 lines.append(f"- ({h['published']}) [{h['source']}] {h['title']} | {h['snippet']} | URL: {h['link']}")
                 if h["link"] not in seen_urls:
-                    citations.append({"title": h["title"], "url": h["link"], "published": h["published"]})
+                    citations.append({"title": h["title"], "url": h["link"], "published": h["published"], "authority": -1})
                     seen_urls.add(h["link"])
             gathered_blocks.append(f"[LIVE PUBLIC NEWS RSS FOR: {query.strip()}]\n" + "\n".join(lines))
 
@@ -470,10 +477,12 @@ def run_ai_extract(
         "1. HANYA ekstrak angka arus dana / kepemilikan / katalis yang benar-benar ada di sumber/web.\n"
         "2. DILARANG mengarang angka. Jika tidak ada data valid untuk flow_overrides atau fund_flows, kembalikan array kosong [].\n"
         "3. Pisahkan tegas dimensi FLOW (arus mingguan/harian) vs STOCK (saldo/kepemilikan kumulatif).\n"
-        "4. Ticker untuk flow_overrides WAJIB dipilih dari daftar universe ini saja: "
+        "4. HANYA EKSTRAK PERIODE TERBARU: DILARANG mengekstrak angka pembanding pekan sebelumnya atau bulan sebelumnya (mis. jika artikel 18 Des membahas pekan 16 Des lalu menyebut pekan 9 Des / 2 Des / November sebagai perbandingan, ekstrak HANYA periode 16 Des!).\n"
+        "5. HORIZON BEI (1D vs 20D/YTD): Untuk flow_overrides, JANGAN menandai flow_20d_status=POSITIVE hanya dari net buy 1 hari jika tren 20D/YTD masih negatif berat (gunakan NEUTRAL atau NEGATIVE sesuai tren 20D/YTD).\n"
+        "6. Ticker untuk flow_overrides WAJIB dipilih dari daftar universe ini saja: "
         + ", ".join(UNIVERSE_TICKERS)
         + ".\n"
-        "5. Balas HANYA dalam JSON valid sesuai skema berikut:\n"
+        "7. Balas HANYA dalam JSON valid sesuai skema berikut:\n"
         "{\n"
         '  "summary": "Ringkasan faktual 2-3 kalimat bahasa Indonesia",\n'
         '  "flow_overrides": [\n'

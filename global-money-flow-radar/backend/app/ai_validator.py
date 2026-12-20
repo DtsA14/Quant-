@@ -20,51 +20,113 @@ from app.radar_engine import IDX_HSC_BLACKLIST
 HSC_BLACKLIST_SET = {x["ticker"].upper() for x in IDX_HSC_BLACKLIST}
 VALID_UNIVERSE_SET = set(UNIVERSE_TICKERS)
 
-# Sumber Primer Resmi (Tier 1) & Media Finansial Kredibel (Tier 2)
+# Sumber Primer Resmi (Tier 1: Bank Sentral, Kementerian, Regulator, Bursa, Indeks & Asosiasi Resmi)
 TIER_1_DOMAINS = (
+    # Global & US Official
     "federalreserve.gov",
     "home.treasury.gov",
+    "treasury.gov",
     "newyorkfed.org",
     "financialresearch.gov",
     "cftc.gov",
+    "sec.gov",
+    "bls.gov",
+    "bea.gov",
+    "fred.stlouisfed.org",
     "ici.org",
+    "bis.org",
+    "imf.org",
+    "worldbank.org",
+    "ecb.europa.eu",
+    "boj.or.jp",
+    "bankofengland.co.uk",
+    "gold.org",
+    "msci.com",
+    "ftserussell.com",
+    "lseg.com",
+    "spglobal.com",
+    "cmegroup.com",
+    "lme.com",
+    "defillama.com",
+    "epfr.com",
+    # Indonesia Official
     "bi.go.id",
     "djppr.kemenkeu.go.id",
     "kemenkeu.go.id",
     "idx.co.id",
     "ksei.co.id",
-    "gold.org",
-    "msci.com",
-    "ftserussell.com",
-    "bis.org",
-    "imf.org",
+    "ojk.go.id",
+    "bps.go.id",
+    "ibpa.co.id",
+    "phei.co.id",
 )
 
+# Media Finansial Kredibel, Wire Services, Portal Data Pasar & Media Bisnis Indonesia (Tier 2)
 TIER_2_DOMAINS = (
+    # Global Wire Services & Financial Press
     "reuters.com",
     "bloomberg.com",
     "wsj.com",
     "ft.com",
+    "economist.com",
+    "barrons.com",
     "cnbc.com",
-    "cnbcindonesia.com",
-    "kontan.co.id",
-    "bisnis.com",
-    "investor.id",
-    "bloombergtechnoz.com",
+    "marketwatch.com",
+    "forbes.com",
+    "fortune.com",
+    "businessinsider.com",
+    "apnews.com",
+    "nikkei.com",
+    "asia.nikkei.com",
+    "scmp.com",
+    "caixinglobal.com",
+    "caixin.com",
+    "channelnewsasia.com",
+    "straitstimes.com",
+    # Global Research, ETF, Commodities & Crypto Flow Portals
     "finance.yahoo.com",
     "yahoo.com",
-    "kitco.com",
+    "morningstar.com",
+    "tradingview.com",
     "investing.com",
-    "marketwatch.com",
-    "barrons.com",
+    "nasdaq.com",
+    "msn.com",
+    "seekingalpha.com",
+    "etf.com",
+    "etftrends.com",
+    "kitco.com",
+    "mining.com",
+    "oilprice.com",
+    "fitchratings.com",
+    "moodys.com",
     "coindesk.com",
     "theblock.co",
+    "cointelegraph.com",
+    "farside.co.uk",
+    "sosovalue.com",
+    "glassnode.com",
+    "coinshares.com",
+    # Indonesia Capital Market & Business Media
+    "kontan.co.id",
+    "bisnis.com",
+    "cnbcindonesia.com",
+    "investor.id",
+    "bloombergtechnoz.com",
     "katadata.co.id",
     "idnfinancials.com",
     "bareksa.com",
-    "liputan6.com",
-    "detik.com",
+    "pluang.com",
+    "stockbit.com",
+    "idxchannel.com",
+    "emitennews.com",
+    "infobanknews.com",
+    "tempo.co",
     "kompas.com",
+    "detik.com",
+    "liputan6.com",
+    "cnnindonesia.com",
+    "antaranews.com",
+    "thejakartapost.com",
 )
 
 TIER_2_PUBLISHER_KEYWORDS = (
@@ -77,16 +139,27 @@ TIER_2_PUBLISHER_KEYWORDS = (
     "bisnis",
     "investor.id",
     "yahoo finance",
+    "morningstar",
+    "tradingview",
+    "nasdaq",
     "kitco",
     "investing.com",
     "marketwatch",
+    "barron",
     "coindesk",
+    "the block",
+    "coinshares",
+    "farside",
     "katadata",
     "idnfinancials",
+    "pluang",
+    "idx channel",
+    "emitennews",
     "bank indonesia",
     "federal reserve",
     "ici",
     "bofa",
+    "bank of america",
     "lipper",
     "lseg",
     "epfr",
@@ -95,7 +168,7 @@ TIER_2_PUBLISHER_KEYWORDS = (
 _NUM_RE = re.compile(r"\d+(?:[.,]\d+)?")
 
 
-def classify_source_tier(url: Optional[str], title_or_source: str = "") -> str:
+def classify_source_tier(url: Optional[str], title_or_source: str = "", authority: int = -1) -> str:
     """Mengklasifikasikan kredibilitas sumber menjadi TIER_1, TIER_2, atau TIER_3."""
     host = ""
     if url:
@@ -116,6 +189,10 @@ def classify_source_tier(url: Optional[str], title_or_source: str = "") -> str:
     if host == "news.google.com" or not host:
         if any(pub in low for pub in TIER_2_PUBLISHER_KEYWORDS):
             return "TIER_2"
+
+    # DeepSeek Search authority >= 3 menandakan sumber berotoritas tinggi (mis. sindikasi Reuters/EPFR)
+    if authority >= 3:
+        return "TIER_2"
     return "TIER_3"
 
 
@@ -153,8 +230,10 @@ def validate_flow_override_deterministic(
     score = float(item.get("flow_score", 50.0))
     quote = str(item.get("evidence_quote") or "").strip()
     src_url = item.get("source_url") or (citations[0]["url"] if citations else None)
-    src_title = next((c.get("title", "") for c in citations if c.get("url") == src_url), "")
-    src_pub = next((c.get("published", "") for c in citations if c.get("url") == src_url), "")
+    matched_cit = next((c for c in citations if c.get("url") == src_url), {})
+    src_title = str(matched_cit.get("title", ""))
+    src_pub = str(matched_cit.get("published", ""))
+    src_auth = int(matched_cit.get("authority", -1)) if matched_cit.get("authority") is not None else -1
 
     # 1. Universe & HSC Blacklist Guard
     if ticker in HSC_BLACKLIST_SET:
@@ -170,8 +249,8 @@ def validate_flow_override_deterministic(
             "reasons": [f"{ticker} tidak berada di 24 instrumen universe utama."],
         }
 
-    # 2. Source Trust Tier
-    tier = classify_source_tier(src_url, f"{src_title} {item.get('note', '')}")
+    # 2. Source Trust Tier (termasuk DeepSeek Search authority >= 3)
+    tier = classify_source_tier(src_url, f"{src_title} {item.get('note', '')}", authority=src_auth)
     if tier == "TIER_3":
         reasons.append("Sumber belum termasuk whitelist resmi/media finansial Tier-1/Tier-2.")
 
@@ -197,7 +276,7 @@ def validate_flow_override_deterministic(
     # 6. Cross-source corroboration count (berapa sitasi yang menyebut ticker / kata kunci)
     base_sym = ticker.split(".")[0].split("-")[0].lower()
     corroborating = sum(
-        1 for c in citations if base_sym in (c.get("title", "").lower() + " " + c.get("url", "").lower())
+        1 for c in citations if base_sym in (str(c.get("title", "")).lower() + " " + str(c.get("url", "")).lower())
     )
 
     if len(reasons) >= 2:
@@ -221,7 +300,7 @@ def validate_flow_override_deterministic(
 
 def validate_fund_flow_deterministic(
     item: Dict[str, Any],
-    citations: List[Dict[str, str]],
+    citations: List[Dict[str, Any]],
     max_age_days: int = 10,
 ) -> Dict[str, Any]:
     """Lapisan A: Deterministic Rule Guard untuk kandidat Global Fund Flow (EPFR/Lipper/ICI)."""
@@ -230,8 +309,10 @@ def validate_fund_flow_deterministic(
     stock_t = item.get("stock_usd_t")
     quote = str(item.get("evidence_quote") or "").strip()
     src_url = item.get("source_url") or (citations[0]["url"] if citations else None)
-    src_title = next((c.get("title", "") for c in citations if c.get("url") == src_url), "")
-    src_pub = next((c.get("published", "") for c in citations if c.get("url") == src_url), "")
+    matched_cit = next((c for c in citations if c.get("url") == src_url), {})
+    src_title = str(matched_cit.get("title", ""))
+    src_pub = str(matched_cit.get("published", ""))
+    src_auth = int(matched_cit.get("authority", -1)) if matched_cit.get("authority") is not None else -1
 
     # 1. Magnitude Sanity Guard
     if abs(net_b) > 500.0:
@@ -247,8 +328,8 @@ def validate_fund_flow_deterministic(
             "reasons": [f"Nominal stock tidak wajar (${stock_t}T)."],
         }
 
-    # 2. Source Tier & Freshness
-    tier = classify_source_tier(src_url, f"{src_title} {item.get('provider', '')}")
+    # 2. Source Tier & Freshness (termasuk DeepSeek Search authority >= 3)
+    tier = classify_source_tier(src_url, f"{src_title} {item.get('provider', '')}", authority=src_auth)
     if tier == "TIER_3":
         reasons.append("Sumber belum termasuk whitelist Tier-1/Tier-2.")
 
@@ -267,7 +348,7 @@ def validate_fund_flow_deterministic(
         1
         for c in citations
         if any(
-            kw in (c.get("title", "").lower())
+            kw in (str(c.get("title", "")).lower())
             for kw in ("flow", "inflow", "outflow", "epfr", "lipper", "ici", "bofa", "fund")
         )
     )
@@ -297,11 +378,11 @@ def run_ai_critic_audit(
     model: str,
     flow_overrides: List[Dict[str, Any]],
     fund_flows: List[Dict[str, Any]],
-    citations: List[Dict[str, str]],
+    citations: List[Dict[str, Any]],
 ) -> Dict[str, Dict[str, Any]]:
     """
     Lapisan B: AI Skeptical Critic (Second-Pass Auditor).
-    Mengecek kesalahan umum ekstraksi LLM: salah Stock vs Flow, salah 1D vs YTD, salah satuan Miliar vs Triliun.
+    Mengecek kesalahan umum ekstraksi LLM: salah Stock vs Flow, salah 1D vs YTD, salah satuan, & periode pembanding lama.
     """
     if not flow_overrides and not fund_flows:
         return {}
@@ -314,12 +395,13 @@ def run_ai_critic_audit(
 
     system_prompt = (
         "Kamu adalah Skeptical Quant Auditor (Lapisan Validator ke-2).\n"
-        "Tugasmu memeriksa kandidat ekstraksi data pasar berikut dan mencegah data palsu/salah tafsir masuk ke sistem.\n"
-        "Cek 4 hal ketat:\n"
+        "Tugasmu memeriksa kandidat ekstraksi data pasar berikut dan mencegah data palsu/lama/salah tafsir masuk ke sistem.\n"
+        "Cek 5 hal ketat:\n"
         "1. Apakah evidence_quote benar-benar mendukung angka & arah (POSITIVE/NEGATIVE) yang diekstrak?\n"
         "2. Apakah tidak tertukar antara STOCK (saldo kumulatif) vs FLOW (arus harian/mingguan)?\n"
-        "3. Apakah tidak tertukar antara horizon 1D/5D/20D vs YTD (misal net buy 1 hari tidak otomatis membuat 20D POSITIVE jika tren masih outflow)?\n"
+        "3. Apakah tidak tertukar antara horizon 1D/5D/20D vs YTD (misal net buy 1 hari TIDAK cukup untuk 20D POSITIVE jika tren masih outflow -> wajib QUARANTINE/REJECT)?\n"
         "4. Apakah satuan akurat (USD Billion vs Million; IDR Miliar vs Triliun)?\n"
+        "5. HANYA PERIODE TERBARU: Jika kandidat fund_flow ternyata angka periode pembanding lama (mis. pekan lalu / 2 pekan lalu / bulan lalu seperti 2 Des, 9 Des, atau November ketika sudah ada data pekan lebih baru di sitasi), WAJIB beri putusan REJECT dengan alasan 'Angka periode pembanding lama (bukan periode terbaru)'.\n"
         "Balas HANYA dalam JSON valid:\n"
         "{\n"
         '  "verdicts": [\n'

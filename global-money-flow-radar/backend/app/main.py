@@ -27,7 +27,12 @@ from app.database import (
     list_snapshot_history,
     upsert_flow_override,
 )
-from app.firestore_state import load_auto_state, record_auto_pipeline_run, resolve_quarantine_entry
+from app.firestore_state import (
+    clear_quarantine_queue,
+    load_auto_state,
+    record_auto_pipeline_run,
+    resolve_quarantine_entry,
+)
 from app.radar_engine import build_default_flow_reconciliation, calculate_sbn_bond_math
 from app.scheduler import refresh_and_cache, scheduler, start_scheduler, stop_scheduler
 from app.schemas import (
@@ -382,6 +387,15 @@ def trigger_ai_auto_pipeline(
         raise HTTPException(status_code=400, detail=str(exc))
     except Exception as exc:
         raise HTTPException(status_code=502, detail=str(exc))
+
+
+@app.post("/api/v1/ai/quarantine/clear", tags=["AI & News"])
+def clear_all_quarantine_items(
+    _caller: Optional[Dict[str, Any]] = Depends(verify_mutation_auth),
+) -> Dict[str, Any]:
+    """Menolak (dismiss) seluruh item pending di Quarantine Queue dalam 1 klik."""
+    cleared, _updated = clear_quarantine_queue()
+    return {"status": "cleared", "cleared_count": cleared}
 
 
 @app.post("/api/v1/ai/quarantine/{item_id}/resolve", tags=["AI & News"])

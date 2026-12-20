@@ -124,7 +124,12 @@ class TestRadarEnginePRDv11(unittest.TestCase):
         )
 
         self.assertEqual(classify_source_tier("https://www.ici.org/research/stats/mmf"), "TIER_1")
+        self.assertEqual(classify_source_tier("https://www.ojk.go.id/id/"), "TIER_1")
         self.assertEqual(classify_source_tier("https://www.reuters.com/markets/"), "TIER_2")
+        self.assertEqual(classify_source_tier("https://www.morningstar.com/funds"), "TIER_2")
+        self.assertEqual(classify_source_tier("https://www.tradingview.com/news/"), "TIER_2")
+        self.assertEqual(classify_source_tier("https://farside.co.uk/btc/"), "TIER_2")
+        self.assertEqual(classify_source_tier("https://unknown-mirror.example/news", "", authority=3), "TIER_2")
         self.assertEqual(classify_source_tier("https://random-blog-xyz.example/post"), "TIER_3")
 
         # HSC Blacklist must always be REJECTED

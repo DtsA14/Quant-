@@ -223,3 +223,17 @@ export async function resolveQuarantineItem(
   }
   return res.json();
 }
+
+export async function clearAllQuarantine(idToken?: string): Promise<{ status: string; cleared_count: number }> {
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (idToken) headers.Authorization = `Bearer ${idToken}`;
+  const res = await fetch(`${API_BASE}/api/v1/ai/quarantine/clear`, {
+    method: "POST",
+    headers,
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: `HTTP ${res.status}` }));
+    throw new Error(err.detail || `Gagal membersihkan antrean karantina (${res.status})`);
+  }
+  return res.json();
+}

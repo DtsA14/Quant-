@@ -18,6 +18,7 @@ import {
   XCircle,
 } from "lucide-react";
 import {
+  clearAllQuarantine,
   fetchAutoPipelineStatus,
   fetchNewsFeed,
   resolveQuarantineItem,
@@ -414,25 +415,57 @@ export function AIStudioTab({
 
         {/* Quarantine Queue & Validator Audit Log Tabs */}
         <div className="space-y-3 pt-2 border-t border-slate-800">
-          <div className="flex flex-wrap gap-2 text-xs font-mono">
-            {[
-              { id: "quarantine", label: `Quarantine Queue (${quarantineList.length})` },
-              { id: "passed", label: `Auto-Applied PASS (${passedList.length})` },
-              { id: "rejected", label: `Rejected Audit (${rejectedList.length})` },
-            ].map((t) => (
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-mono">
+            <div className="flex flex-wrap gap-2">
+              {[
+                { id: "quarantine", label: `Quarantine Queue (${quarantineList.length})` },
+                { id: "passed", label: `Auto-Applied PASS (${passedList.length})` },
+                { id: "rejected", label: `Rejected Audit (${rejectedList.length})` },
+              ].map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => setAuditTab(t.id as "quarantine" | "passed" | "rejected")}
+                  className={`px-3 py-1.5 rounded-lg border ${
+                    auditTab === t.id
+                      ? "bg-cyan-500/20 text-cyan-300 border-cyan-500/40 font-bold"
+                      : "bg-slate-900 text-slate-400 border-slate-800"
+                  }`}
+                >
+                  {t.label}
+                </button>
+              ))}
+            </div>
+
+            {auditTab === "quarantine" && quarantineList.length > 0 && (
               <button
-                key={t.id}
                 type="button"
-                onClick={() => setAuditTab(t.id as "quarantine" | "passed" | "rejected")}
-                className={`px-3 py-1.5 rounded-lg border ${
-                  auditTab === t.id
-                    ? "bg-cyan-500/20 text-cyan-300 border-cyan-500/40 font-bold"
-                    : "bg-slate-900 text-slate-400 border-slate-800"
-                }`}
+                disabled={resolvingId === "__all__"}
+                onClick={async () => {
+                  setResolvingId("__all__");
+                  setAutoMsg(null);
+                  try {
+                    const authCtx = await onEnsureAuth();
+                    if (!authCtx) {
+                      setAutoMsg("Sign in dengan Google diperlukan untuk membersihkan karantina.");
+                      return;
+                    }
+                    const res = await clearAllQuarantine(authCtx.idToken);
+                    const fresh = await fetchAutoPipelineStatus();
+                    setAutoStatus(fresh);
+                    setAutoMsg(`${res.cleared_count} item karantina di-dismiss sekaligus.`);
+                  } catch (err) {
+                    setAutoMsg(err instanceof Error ? err.message : "Gagal dismiss all karantina");
+                  } finally {
+                    setResolvingId(null);
+                  }
+                }}
+                className="px-2.5 py-1.5 rounded-lg bg-rose-950/50 hover:bg-rose-900/60 text-rose-300 border border-rose-500/40 text-[11px] font-bold flex items-center gap-1 disabled:opacity-50"
               >
-                {t.label}
+                <XCircle className="w-3.5 h-3.5" />
+                {resolvingId === "__all__" ? "Membersihkan..." : `Dismiss All (${quarantineList.length})`}
               </button>
-            ))}
+            )}
           </div>
 
           {(() => {
@@ -447,6 +480,10 @@ export function AIStudioTab({
                 </p>
               );
             }
+            const fmtUsdB = (v: unknown) => {
+              const n = Number(v ?? 0);
+              return n < 0 ? `-$${Math.abs(n)}B` : `+$${n}B`;
+            };
             return (
               <div className="space-y-2.5 text-xs">
                 {activeList.map((rec) => {
@@ -454,7 +491,7 @@ export function AIStudioTab({
                   const title =
                     rec.kind === "flow_override"
                       ? `${String(d.ticker || "")} • Score ${String(d.flow_score ?? "-")} (${String(d.flow_20d_status || "-")})`
-                      : `${String(d.provider || "")} — ${String(d.asset_class || "")} (${Number(d.net_flow_usd_b ?? 0) >= 0 ? "+" : ""}$${String(d.net_flow_usd_b ?? 0)}B)`;
+                      : `${String(d.provider || "")} — ${String(d.asset_class || "")} (${fmtUsdB(d.net_flow_usd_b)})`;
                   const desc = String(d.note || d.interpretation || "");
                   const quote = String(d.evidence_quote || "");
                   return (
