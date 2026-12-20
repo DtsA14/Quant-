@@ -276,10 +276,22 @@ def get_all_flow_overrides() -> Dict[str, Dict[str, Any]]:
 
 
 def _fund_flow_dedup_key(entry: Dict[str, Any]) -> str:
-    prov = str(entry.get("provider", "")).strip().lower()
-    asset = str(entry.get("asset_class", "")).strip().lower()
-    period = str(entry.get("period", "")).strip().lower()
-    return f"{prov}|{asset}|{period}"
+    prov = str(entry.get("provider", "")).lower()
+    if "bofa" in prov or "epfr" in prov or "bank of america" in prov:
+        prov_norm = "bofa"
+    elif "lseg" in prov or "lipper" in prov:
+        prov_norm = "lseg"
+    elif "ici" in prov:
+        prov_norm = "ici"
+    elif "bei" in prov or "idx" in prov:
+        prov_norm = "bei"
+    else:
+        prov_norm = prov.strip()
+    cleaned = "".join(ch if ch.isalnum() else " " for ch in str(entry.get("asset_class", "")).lower())
+    stop = {"funds", "fund", "sector", "global", "flow", "show", "data", "weekly", "pekan"}
+    tokens = sorted({w for w in cleaned.split() if w and w not in stop})
+    asset_norm = "-".join(tokens) if tokens else cleaned.strip()
+    return f"{prov_norm}|{asset_norm}"
 
 
 def add_fund_flow_entry(entry: Dict[str, Any]) -> Dict[str, Any]:

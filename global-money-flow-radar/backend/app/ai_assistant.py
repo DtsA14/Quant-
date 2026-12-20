@@ -585,9 +585,21 @@ def run_ai_extract(
             stock_val = float(stock_raw) if stock_raw is not None else None
         except Exception:
             stock_val = None
+        raw_prov = str(ff.get("provider") or "External Research")[:80]
+        low_p = raw_prov.lower()
+        if "bofa" in low_p or "epfr" in low_p or "bank of america" in low_p:
+            norm_prov = "BofA (EPFR)"
+        elif "lseg" in low_p or "lipper" in low_p:
+            norm_prov = "LSEG (Lipper)"
+        elif "ici" in low_p:
+            norm_prov = "ICI"
+        elif "bei" in low_p or "idx" in low_p:
+            norm_prov = "BEI"
+        else:
+            norm_prov = raw_prov
         clean_funds.append(
             {
-                "provider": str(ff.get("provider") or "External Research")[:80],
+                "provider": norm_prov,
                 "asset_class": str(ff.get("asset_class") or "Global Market")[:100],
                 "period": str(ff.get("period") or datetime.now(timezone.utc).strftime("%Y-%m-%d"))[:60],
                 "dimension": dim,

@@ -133,6 +133,17 @@ def _save_local(state: Dict[str, Any]) -> None:
         pass
 
 
+def _sanitize_state_queues(state: Dict[str, Any]) -> Dict[str, Any]:
+    """Pastikan antrean selalu bersih dari duplikat per-ticker/fund-flow dan tidak bentrok dengan item yang sudah PASS."""
+    dedup_pass = _dedup_records(list(state.get("auto_applied_log") or []), limit=30)
+    passed_keys = {_record_dedup_key(r) for r in dedup_pass}
+    raw_q = [r for r in (state.get("quarantine_queue") or []) if _record_dedup_key(r) not in passed_keys]
+    state["auto_applied_log"] = dedup_pass
+    state["quarantine_queue"] = _dedup_records(raw_q, limit=40)
+    state["rejected_log"] = _dedup_records(list(state.get("rejected_log") or []), limit=30)
+    return state
+
+
 def load_auto_state(force_remote: bool = False) -> Dict[str, Any]:
     global _STATE_CACHE
     with _LOCK:
@@ -140,12 +151,12 @@ def load_auto_state(force_remote: bool = False) -> Dict[str, Any]:
             return _STATE_CACHE
         remote = _read_firestore_state()
         if remote is not None:
-            _STATE_CACHE = remote
-            _save_local(remote)
-            return remote
+            _STATE_CACHE = _sanitize_state_queues(remote)
+            _save_local(_STATE_CACHE)
+            return _STATE_CACHE
         if _LOCAL_PATH.exists():
             try:
-                _STATE_CACHE = json.loads(_LOCAL_PATH.read_text(encoding="utf-8"))
+                _STATE_CACHE = _sanitize_state_queues(json.loads(_LOCAL_PATH.read_text(encoding="utf-8")))
                 return _STATE_CACHE
             except Exception:
                 pass

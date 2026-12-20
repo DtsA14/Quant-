@@ -316,7 +316,16 @@ def validate_fund_flow_deterministic(
     src_pub = str(matched_cit.get("published", ""))
     src_auth = int(matched_cit.get("authority", -1)) if matched_cit.get("authority") is not None else -1
 
-    # 1. Magnitude Sanity Guard
+    # 1. Magnitude & Dimension Sanity Guard
+    dim = str(item.get("dimension", "FLOW")).upper().strip()
+    if dim == "FLOW" and net_b == 0.0:
+        return {
+            "status": "REJECT",
+            "source_tier": "INVALID",
+            "reasons": ["Dimensi FLOW tetapi net_flow_usd_b = 0 (tidak ada nominal arus aktual)."],
+        }
+    if dim == "STOCK" and stock_t is None:
+        reasons.append("Dimensi STOCK tetapi nilai stock_usd_t kosong.")
     if abs(net_b) > 500.0:
         return {
             "status": "REJECT",
@@ -330,7 +339,16 @@ def validate_fund_flow_deterministic(
             "reasons": [f"Nominal stock tidak wajar (${stock_t}T)."],
         }
 
-    # 2. Source Tier & Freshness (termasuk DeepSeek Search authority >= 3)
+    # 2. Sign vs Evidence Quote Consistency Guard (anti-terbalik tanda +/- pada Global Fund Flows)
+    q_low = quote.lower()
+    has_out = any(w in q_low for w in ("outflow", "withdrew", "shed", "lost", "redemption", "net sell", "流出", "keluar"))
+    has_in = any(w in q_low for w in ("inflow", "drew", "attracted", "took in", "net buy", "net purchases", "流入", "masuk"))
+    if has_out and not has_in and net_b > 0:
+        reasons.append(f"Inkonsistensi tanda: kutipan menyatakan outflow tapi net_flow_usd_b positif (+${net_b}B).")
+    elif has_in and not has_out and net_b < 0:
+        reasons.append(f"Inkonsistensi tanda: kutipan menyatakan inflow tapi net_flow_usd_b negatif (${net_b}B).")
+
+    # 3. Source Tier & Freshness (termasuk DeepSeek Search authority >= 3)
     tier = classify_source_tier(src_url, f"{src_title} {item.get('provider', '')}", authority=src_auth)
     if tier == "TIER_3":
         reasons.append("Sumber belum termasuk whitelist Tier-1/Tier-2.")
@@ -370,7 +388,7 @@ def validate_fund_flow_deterministic(
         "status": "PASS",
         "source_tier": tier,
         "corroborating_sources": corroborating,
-        "reasons": [f"Lolos rule guard ({tier}, {corroborating} sitasi terkonfirmasi, skala nominal valid)."],
+        "reasons": [f"Lolos rule guard ({tier}, {corroborating} sitasi terkonfirmasi, skala & tanda valid)."],
     }
 
 
@@ -397,14 +415,15 @@ def run_ai_critic_audit(
 
     system_prompt = (
         "Kamu adalah Skeptical Quant Auditor (Lapisan Validator ke-2).\n"
-        "Tugasmu memeriksa kandidat ekstraksi data pasar berikut dan mencegah data palsu/lama/salah tafsir masuk ke sistem.\n"
-        "Cek 6 hal ketat:\n"
+        "Tugasmu memeriksa kandidat ekstraksi data pasar berikut dan mencegah data palsu/lama/duplikat/salah tafsir masuk ke sistem.\n"
+        "Cek 7 hal ketat:\n"
         "1. Apakah evidence_quote benar-benar mendukung angka & arah (POSITIVE/NEGATIVE/NEUTRAL) yang diekstrak?\n"
         "2. Apakah tidak tertukar antara STOCK (saldo kumulatif) vs FLOW (arus harian/mingguan)?\n"
         "3. Apakah tidak tertukar antara horizon 1D/5D/20D vs YTD (misal net buy 1 hari TIDAK cukup untuk 20D POSITIVE jika tren masih outflow -> wajib QUARANTINE/REJECT)?\n"
         "4. Apakah satuan akurat (USD Billion vs Million; IDR Miliar vs Triliun)?\n"
         "5. HANYA PERIODE TERBARU: Jika kandidat fund_flow ternyata angka periode pembanding lama (mis. pekan lalu / 2 pekan lalu / bulan lalu seperti 2 Des, 9 Des, atau November ketika sudah ada data pekan lebih baru di sitasi), WAJIB beri putusan REJECT dengan alasan 'Angka periode pembanding lama (bukan periode terbaru)'.\n"
-        "6. KONSISTENSI SKOR vs STATUS: Untuk flow_override, POSITIVE wajib score >= 60, NEUTRAL wajib score 40–60, NEGATIVE wajib score <= 40. Jika score dan status bertabrakan (mis. score 32 tapi status NEUTRAL, atau score 70 tapi NEUTRAL), WAJIB REJECT!\n"
+        "6. KONSISTENSI SKOR vs STATUS (flow_override): POSITIVE wajib score >= 60, NEUTRAL wajib score 40–60, NEGATIVE wajib score <= 40. Jika bertabrakan, WAJIB REJECT!\n"
+        "7. KONSISTENSI TANDA & ANTI-DUPLIKAT (fund_flow): Pastikan tanda +/- pada net_flow_usd_b 100% cocok dengan evidence_quote (outflow = negatif, inflow = positif), dan jika ada 2 kandidat fund_flow untuk provider & kelas aset yang sama persis di batch ini, lolosan hanya 1 yang paling akurat dan REJECT duplikatnya!\n"
         "Balas HANYA dalam JSON valid:\n"
         "{\n"
         '  "verdicts": [\n'

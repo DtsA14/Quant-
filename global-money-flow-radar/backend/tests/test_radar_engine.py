@@ -176,6 +176,23 @@ class TestRadarEnginePRDv11(unittest.TestCase):
         self.assertNotEqual(mismatch_neutral["status"], "PASS")
         self.assertTrue(any("NEUTRAL" in r for r in mismatch_neutral["reasons"]))
 
+        # Global Fund Flow sign-vs-quote mismatch (outflow quote but positive net_flow_usd_b)
+        sign_mismatch_ff = validate_fund_flow_deterministic(
+            {
+                "provider": "LSEG (Lipper)",
+                "dimension": "FLOW",
+                "net_flow_usd_b": 8.1,
+                "source_url": "https://www.reuters.com/markets/",
+                "evidence_quote": "Investors withdrew a net $8.1 billion in outflows",
+            },
+            [
+                {"title": "Reuters fund flows 1", "url": "https://www.reuters.com/markets/", "published": "fetched"},
+                {"title": "Bloomberg fund flows 2", "url": "https://www.bloomberg.com/markets/", "published": "fetched"},
+            ],
+        )
+        self.assertNotEqual(sign_mismatch_ff["status"], "PASS")
+        self.assertTrue(any("tanda" in r.lower() for r in sign_mismatch_ff["reasons"]))
+
         # Conservative gate: both layers must PASS to auto-apply
         self.assertEqual(_combine_decisions("PASS", "PASS"), "PASS")
         self.assertEqual(_combine_decisions("PASS", "QUARANTINE"), "QUARANTINE")
