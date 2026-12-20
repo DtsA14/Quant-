@@ -1,0 +1,657 @@
+from __future__ import annotations
+
+import ipaddress
+import json
+import re
+import socket
+import xml.etree.ElementTree as ET
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+from html import unescape
+from typing import Any, Dict, List, Literal, Optional
+from urllib.parse import quote_plus, urlparse
+
+from app.radar_engine import IDX_HSC_BLACKLIST, INSTRUMENT_UNIVERSE
+
+try:
+    import requests
+except ImportError:
+    requests = None
+
+UNIVERSE_TICKERS = [m["ticker"] for m in INSTRUMENT_UNIVERSE]
+
+PUBLIC_RSS_FEEDS: List[Dict[str, str]] = [
+    {
+        "topic": "global",
+        "source": "Federal Reserve",
+        "url": "https://www.federalreserve.gov/feeds/press_monetary.xml",
+    },
+    {
+        "topic": "global",
+        "source": "Global Flows (News)",
+        "url": "https://news.google.com/rss/search?q=EPFR+OR+Lipper+%22fund+flows%22+OR+%22Treasury+yield%22+when:7d&hl=en-US&gl=US&ceid=US:en",
+    },
+    {
+        "topic": "indonesia",
+        "source": "BEI & MSCI Indonesia",
+        "url": "https://news.google.com/rss/search?q=IHSG+%22net+buy%22+OR+%22net+sell%22+OR+%22MSCI+Indonesia%22+OR+%22BI+Rate%22+when:7d&hl=id&gl=ID&ceid=ID:id",
+    },
+    {
+        "topic": "commodities",
+        "source": "Gold, Copper & Oil",
+        "url": "https://news.google.com/rss/search?q=%22gold+ETF%22+OR+%22copper+inventory%22+OR+%22CFTC+positioning%22+when:7d&hl=en-US&gl=US&ceid=US:en",
+    },
+    {
+        "topic": "crypto",
+        "source": "Crypto & Stablecoins",
+        "url": "https://news.google.com/rss/search?q=%22bitcoin+ETF+flows%22+OR+%22stablecoin+supply%22+when:7d&hl=en-US&gl=US&ceid=US:en",
+    },
+]
+
+_HTML_TAG_RE = re.compile(r"<[^>]+>")
+_SCRIPT_STYLE_RE = re.compile(r"<(script|style|noscript)[^>]*>.*?</\1>", re.IGNORECASE | re.DOTALL)
+_WS_RE = re.compile(r"\s+")
+
+
+def _strip_html(raw: str, max_chars: int = 5000) -> str:
+    cleaned = _SCRIPT_STYLE_RE.sub(" ", raw or "")
+    cleaned = _HTML_TAG_RE.sub(" ", cleaned)
+    cleaned = unescape(cleaned)
+    cleaned = _WS_RE.sub(" ", cleaned).strip()
+    return cleaned[:max_chars]
+
+
+def _is_safe_public_url(url: str) -> bool:
+    """SSRF guard: hanya izinkan URL publik http/https yang tidak mengarah ke IP privat/loopback/metadata."""
+    try:
+        parsed = urlparse(url.strip())
+        if parsed.scheme not in ("http", "https") or not parsed.hostname:
+            return False
+        host = parsed.hostname.lower()
+        if host in ("localhost", "127.0.0.1", "0.0.0.0", "::1") or host.endswith(".internal") or host.endswith(".local"):
+            return False
+        infos = socket.getaddrinfo(host, None)
+        for info in infos:
+            ip = ipaddress.ip_address(info[4][0])
+            if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved:
+                return False
+        return True
+    except Exception:
+        return False
+
+
+def _parse_rss_xml(xml_text: str, source: str, topic: str, limit: int = 6) -> List[Dict[str, str]]:
+    items: List[Dict[str, str]] = []
+    try:
+        root = ET.fromstring(xml_text)
+        # RSS 2.0 <item> or Atom <entry>
+        nodes = root.findall(".//item") or root.findall(".//{http://www.w3.org/2005/Atom}entry")
+        for node in nodes[:limit]:
+            title = (
+                node.findtext("title")
+                or node.findtext("{http://www.w3.org/2005/Atom}title")
+                or ""
+            ).strip()
+            link = (node.findtext("link") or "").strip()
+            if not link:
+                link_el = node.find("{http://www.w3.org/2005/Atom}link")
+                if link_el is not None:
+                    link = (link_el.attrib.get("href") or "").strip()
+            pub = (
+                node.findtext("pubDate")
+                or node.findtext("{http://www.w3.org/2005/Atom}updated")
+                or ""
+            ).strip()
+            desc = (
+                node.findtext("description")
+                or node.findtext("{http://www.w3.org/2005/Atom}summary")
+                or ""
+            )
+            src_el = node.find("source")
+            src_name = (src_el.text.strip() if (src_el is not None and src_el.text) else source)
+            if title and link:
+                items.append(
+                    {
+                        "title": unescape(title),
+                        "link": link,
+                        "published": pub[:32],
+                        "source": src_name,
+                        "topic": topic,
+                        "snippet": _strip_html(desc, max_chars=260),
+                    }
+                )
+    except Exception:
+        return items
+    return items
+
+
+def fetch_public_news_feed(topic: str = "all", query: Optional[str] = None, limit_per_feed: int = 5) -> List[Dict[str, str]]:
+    """Menarik feed berita makro, arus dana global, & BEI dari RSS publik gratis tanpa API key."""
+    if requests is None:
+        return []
+    headers = {"User-Agent": "Mozilla/5.0 (compatible; GlobalMoneyFlowRadar/1.2)"}
+
+    if query and query.strip():
+        q_enc = quote_plus(f"{query.strip()} when:14d")
+        feeds = [
+            {
+                "topic": "search",
+                "source": "Web News Search",
+                "url": f"https://news.google.com/rss/search?q={q_enc}&hl=en-US&gl=US&ceid=US:en",
+            },
+            {
+                "topic": "search",
+                "source": "Berita ID",
+                "url": f"https://news.google.com/rss/search?q={q_enc}&hl=id&gl=ID&ceid=ID:id",
+            },
+        ]
+    else:
+        t = (topic or "all").lower()
+        feeds = PUBLIC_RSS_FEEDS if t == "all" else [f for f in PUBLIC_RSS_FEEDS if f["topic"] == t]
+
+    def _pull(feed: Dict[str, str]) -> List[Dict[str, str]]:
+        try:
+            resp = requests.get(feed["url"], headers=headers, timeout=8)
+            if not resp.ok:
+                return []
+            return _parse_rss_xml(resp.text, feed["source"], feed["topic"], limit=limit_per_feed)
+        except Exception:
+            return []
+
+    out: List[Dict[str, str]] = []
+    seen_titles = set()
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        for batch in pool.map(_pull, feeds):
+            for it in batch:
+                key = it["title"].lower()[:70]
+                if key not in seen_titles:
+                    seen_titles.add(key)
+                    out.append(it)
+    return out
+
+
+def fetch_public_url_text(url: str, max_chars: int = 6000) -> Dict[str, str]:
+    """Mengambil konten teks bersih dari URL publik (dilengkapi SSRF guard)."""
+    if requests is None:
+        return {"url": url, "error": "requests tidak tersedia", "text": ""}
+    if not _is_safe_public_url(url):
+        return {"url": url, "error": "URL ditolak (harus http/https publik, non-privat).", "text": ""}
+    try:
+        resp = requests.get(
+            url,
+            headers={"User-Agent": "Mozilla/5.0 (compatible; GlobalMoneyFlowRadar/1.2)"},
+            timeout=10,
+        )
+        resp.raise_for_status()
+        ctype = (resp.headers.get("Content-Type") or "").lower()
+        if "text" not in ctype and "json" not in ctype and "xml" not in ctype:
+            return {"url": url, "error": f"Tipe konten tidak didukung ({ctype})", "text": ""}
+        return {"url": url, "text": _strip_html(resp.text, max_chars=max_chars)}
+    except Exception as exc:
+        return {"url": url, "error": str(exc), "text": ""}
+
+
+def _extract_json_block(content: str) -> Dict[str, Any]:
+    raw = (content or "").strip()
+    if raw.startswith("```"):
+        raw = re.sub(r"^```(?:json)?\s*", "", raw, flags=re.IGNORECASE)
+        raw = re.sub(r"\s*```$", "", raw)
+    try:
+        return json.loads(raw)
+    except Exception:
+        start = raw.find("{")
+        end = raw.rfind("}")
+        if start != -1 and end != -1 and end > start:
+            try:
+                return json.loads(raw[start : end + 1])
+            except Exception:
+                pass
+    return {"raw_text": raw}
+
+
+def _call_llm_provider(
+    provider: Literal["deepseek", "openrouter"],
+    api_key: str,
+    model: str,
+    system_prompt: str,
+    user_prompt: str,
+    enable_web_search: bool = False,
+    expect_json: bool = True,
+) -> Dict[str, Any]:
+    """
+    Memanggil DeepSeek Direct API atau OpenRouter secara stateless (key hanya dipakai di request ini,
+    tidak pernah disimpan di disk, log, atau env server).
+    """
+    if requests is None:
+        raise RuntimeError("Library requests tidak tersedia di server.")
+    if not api_key or len(api_key.strip()) < 8:
+        raise ValueError("API key tidak valid atau kosong. Masukkan API key di panel AI (BYOK).")
+
+    key = api_key.strip()
+
+    if provider == "deepseek":
+        chosen_model = (model or "deepseek-flash").strip()
+        headers = {
+            "Authorization": f"Bearer {key}",
+            "Content-Type": "application/json",
+        }
+        # Jika web search aktif pada DeepSeek, coba Responses API dengan native server-side web_search/web_fetch dulu;
+        # jika model/akun belum mendukung endpoint Responses, otomatis fallback ke /v1/chat/completions.
+        if enable_web_search:
+            try:
+                r_resp = requests.post(
+                    "https://api.deepseek.com/v1/responses",
+                    headers=headers,
+                    json={
+                        "model": chosen_model,
+                        "instructions": system_prompt,
+                        "input": user_prompt,
+                        "tools": [{"type": "web_search"}, {"type": "web_fetch"}],
+                    },
+                    timeout=55,
+                )
+                if r_resp.ok:
+                    data = r_resp.json()
+                    text_parts: List[str] = []
+                    if isinstance(data.get("output_text"), str):
+                        text_parts.append(data["output_text"])
+                    for item in data.get("output") or []:
+                        for c in item.get("content") or []:
+                            if isinstance(c, dict) and c.get("text"):
+                                text_parts.append(c["text"])
+                    combined = "\n".join(text_parts).strip()
+                    if combined:
+                        return {
+                            "provider": "deepseek",
+                            "model": chosen_model,
+                            "used_native_web_search": True,
+                            "content": combined,
+                            "usage": data.get("usage"),
+                        }
+            except Exception:
+                pass
+
+        payload: Dict[str, Any] = {
+            "model": chosen_model,
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+            "temperature": 0.15,
+        }
+        if expect_json:
+            payload["response_format"] = {"type": "json_object"}
+
+        resp = requests.post(
+            "https://api.deepseek.com/v1/chat/completions",
+            headers=headers,
+            json=payload,
+            timeout=50,
+        )
+        if not resp.ok:
+            # Fallback sekali jika model lama/alias ditolak atau json_object tidak didukung
+            err_body = resp.text[:400]
+            raise RuntimeError(f"DeepSeek API error ({resp.status_code}): {err_body}")
+        data = resp.json()
+        content = data["choices"][0]["message"]["content"]
+        return {
+            "provider": "deepseek",
+            "model": data.get("model", chosen_model),
+            "used_native_web_search": False,
+            "content": content,
+            "usage": data.get("usage"),
+        }
+
+    # OpenRouter
+    chosen_model = (model or "deepseek/deepseek-chat-v3-0324").strip()
+    headers = {
+        "Authorization": f"Bearer {key}",
+        "Content-Type": "application/json",
+        "HTTP-Referer": "https://money-flow-radar.cloud.run",
+        "X-Title": "Global Money Flow Radar",
+    }
+    payload = {
+        "model": chosen_model,
+        "messages": [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_prompt},
+        ],
+        "temperature": 0.15,
+    }
+    if enable_web_search:
+        payload["plugins"] = [{"id": "web", "max_results": 5}]
+    if expect_json:
+        payload["response_format"] = {"type": "json_object"}
+
+    resp = requests.post(
+        "https://openrouter.ai/api/v1/chat/completions",
+        headers=headers,
+        json=payload,
+        timeout=55,
+    )
+    if not resp.ok and expect_json and resp.status_code == 400:
+        # Beberapa model :free di OpenRouter tidak menerima response_format=json_object
+        payload.pop("response_format", None)
+        resp = requests.post(
+            "https://openrouter.ai/api/v1/chat/completions",
+            headers=headers,
+            json=payload,
+            timeout=55,
+        )
+    if not resp.ok:
+        raise RuntimeError(f"OpenRouter API error ({resp.status_code}): {resp.text[:400]}")
+    data = resp.json()
+    content = data["choices"][0]["message"]["content"]
+    return {
+        "provider": "openrouter",
+        "model": data.get("model", chosen_model),
+        "used_native_web_search": enable_web_search,
+        "content": content,
+        "usage": data.get("usage"),
+    }
+
+
+def run_ai_extract(
+    provider: Literal["deepseek", "openrouter"],
+    api_key: str,
+    model: str,
+    target_type: Literal["both", "flow_override", "fund_flow"] = "both",
+    text: Optional[str] = None,
+    query: Optional[str] = None,
+    urls: Optional[List[str]] = None,
+    enable_web_search: bool = False,
+) -> Dict[str, Any]:
+    """
+    AI News & Research Extractor:
+    Mengumpulkan konteks dari teks/URL/RSS search/native web search, lalu mengekstrak angka arus dana
+    terstruktur dengan kutipan bukti (evidence_quote) untuk preview human-in-the-loop.
+    """
+    gathered_blocks: List[str] = []
+    citations: List[Dict[str, str]] = []
+
+    if text and text.strip():
+        gathered_blocks.append(f"[USER PROVIDED TEXT]\n{text.strip()[:12000]}")
+
+    for raw_url in (urls or [])[:3]:
+        u = raw_url.strip()
+        if not u:
+            continue
+        fetched = fetch_public_url_text(u, max_chars=5000)
+        if fetched.get("text"):
+            gathered_blocks.append(f"[FETCHED URL: {u}]\n{fetched['text']}")
+            citations.append({"title": u, "url": u, "published": "fetched"})
+        elif fetched.get("error"):
+            gathered_blocks.append(f"[URL FETCH WARNING: {u}] {fetched['error']}")
+
+    if query and query.strip():
+        rss_hits = fetch_public_news_feed(query=query.strip(), limit_per_feed=5)
+        if rss_hits:
+            lines = []
+            for h in rss_hits[:8]:
+                lines.append(f"- ({h['published']}) [{h['source']}] {h['title']} | {h['snippet']} | URL: {h['link']}")
+                citations.append({"title": h["title"], "url": h["link"], "published": h["published"]})
+            gathered_blocks.append(f"[LIVE PUBLIC NEWS SEARCH FOR: {query.strip()}]\n" + "\n".join(lines))
+
+    if not gathered_blocks and not enable_web_search:
+        raise ValueError("Masukkan teks berita/riset, URL publik, atau topik pencarian terlebih dahulu.")
+
+    system_prompt = (
+        "Kamu adalah analis ekstraksi data kuantitatif pasar modal yang sangat disiplin (Zero Hallucination).\n"
+        "ATURAN KETAT:\n"
+        "1. HANYA ekstrak angka arus dana / kepemilikan / katalis yang benar-benar ada di sumber/web.\n"
+        "2. DILARANG mengarang angka. Jika tidak ada data valid untuk flow_overrides atau fund_flows, kembalikan array kosong [].\n"
+        "3. Pisahkan tegas dimensi FLOW (arus mingguan/harian) vs STOCK (saldo/kepemilikan kumulatif).\n"
+        "4. Ticker untuk flow_overrides WAJIB dipilih dari daftar universe ini saja: "
+        + ", ".join(UNIVERSE_TICKERS)
+        + ".\n"
+        "5. Balas HANYA dalam JSON valid sesuai skema berikut:\n"
+        "{\n"
+        '  "summary": "Ringkasan faktual 2-3 kalimat bahasa Indonesia",\n'
+        '  "flow_overrides": [\n'
+        "    {\n"
+        '      "ticker": "ADRO.JK",\n'
+        '      "flow_score": 78,\n'
+        '      "flow_20d_status": "POSITIVE",\n'
+        '      "fundamental_score": 75,\n'
+        '      "note": "Ringkasan bukti arus + periode (maks 160 karakter)",\n'
+        '      "source_url": "https://...",\n'
+        '      "evidence_quote": "Kutipan singkat angka dari sumber"\n'
+        "    }\n"
+        "  ],\n"
+        '  "fund_flows": [\n'
+        "    {\n"
+        '      "provider": "BofA (EPFR) / LSEG (Lipper) / ICI / BEI",\n'
+        '      "asset_class": "Global Equities",\n'
+        '      "period": "Pekan 18 Des 2026",\n'
+        '      "dimension": "FLOW",\n'
+        '      "net_flow_usd_b": 12.5,\n'
+        '      "stock_usd_t": null,\n'
+        '      "universe_note": "Cakupan dana/metodologi",\n'
+        '      "interpretation": "Interpretasi singkat",\n'
+        '      "confidence": "MEDIUM",\n'
+        '      "source_url": "https://...",\n'
+        '      "evidence_quote": "Kutipan singkat angka dari sumber"\n'
+        "    }\n"
+        "  ],\n"
+        '  "warnings": ["Catatan keterbatasan data jika ada"]\n'
+        "}"
+    )
+
+    user_prompt = (
+        f"Target ekstraksi: {target_type}\n"
+        f"Topik/Fokus: {query or 'Sesuai konteks di bawah'}\n"
+        f"Tanggal hari ini (UTC): {datetime.now(timezone.utc).strftime('%Y-%m-%d')}\n\n"
+        + ("\n\n".join(gathered_blocks) if gathered_blocks else "Gunakan web search/fetch untuk mencari data terbaru terkait topik di atas.")
+    )
+
+    llm_res = _call_llm_provider(
+        provider=provider,
+        api_key=api_key,
+        model=model,
+        system_prompt=system_prompt,
+        user_prompt=user_prompt,
+        enable_web_search=enable_web_search,
+        expect_json=True,
+    )
+    parsed = _extract_json_block(llm_res["content"])
+
+    # Sanitasi output agar sesuai schema endpoint simpan kita
+    valid_tickers = set(UNIVERSE_TICKERS)
+    clean_overrides: List[Dict[str, Any]] = []
+    for ov in parsed.get("flow_overrides") or []:
+        if not isinstance(ov, dict):
+            continue
+        tk = str(ov.get("ticker", "")).upper().strip()
+        if tk not in valid_tickers:
+            continue
+        status = str(ov.get("flow_20d_status", "NEUTRAL")).upper().strip()
+        if status not in ("POSITIVE", "NEUTRAL", "NEGATIVE"):
+            status = "NEUTRAL"
+        try:
+            fscore = max(0.0, min(100.0, float(ov.get("flow_score", 50.0))))
+        except Exception:
+            fscore = 50.0
+        fund_raw = ov.get("fundamental_score")
+        try:
+            fund_val = max(0.0, min(100.0, float(fund_raw))) if fund_raw is not None else None
+        except Exception:
+            fund_val = None
+        clean_overrides.append(
+            {
+                "ticker": tk,
+                "flow_score": round(fscore, 1),
+                "flow_20d_status": status,
+                "fundamental_score": round(fund_val, 1) if fund_val is not None else None,
+                "note": str(ov.get("note") or "Diekstrak via AI News Extractor")[:240],
+                "source_url": str(ov.get("source_url") or (citations[0]["url"] if citations else ""))[:300] or None,
+                "evidence_quote": str(ov.get("evidence_quote") or "")[:240],
+            }
+        )
+
+    clean_funds: List[Dict[str, Any]] = []
+    for ff in parsed.get("fund_flows") or []:
+        if not isinstance(ff, dict):
+            continue
+        try:
+            net_val = float(ff.get("net_flow_usd_b"))
+        except Exception:
+            continue
+        dim = str(ff.get("dimension", "FLOW")).upper().strip()
+        if dim not in ("FLOW", "STOCK"):
+            dim = "FLOW"
+        conf = str(ff.get("confidence", "MEDIUM")).upper().strip()
+        if conf not in ("HIGH", "MEDIUM", "LOW"):
+            conf = "MEDIUM"
+        stock_raw = ff.get("stock_usd_t")
+        try:
+            stock_val = float(stock_raw) if stock_raw is not None else None
+        except Exception:
+            stock_val = None
+        clean_funds.append(
+            {
+                "provider": str(ff.get("provider") or "External Research")[:80],
+                "asset_class": str(ff.get("asset_class") or "Global Market")[:100],
+                "period": str(ff.get("period") or datetime.now(timezone.utc).strftime("%Y-%m-%d"))[:60],
+                "dimension": dim,
+                "net_flow_usd_b": round(net_val, 2),
+                "stock_usd_t": round(stock_val, 3) if stock_val is not None else None,
+                "universe_note": str(ff.get("universe_note") or "Diekstrak dari sumber berita/riset")[:200],
+                "interpretation": str(ff.get("interpretation") or "Menunggu verifikasi analis")[:200],
+                "confidence": conf,
+                "source_url": str(ff.get("source_url") or (citations[0]["url"] if citations else ""))[:300] or None,
+                "evidence_quote": str(ff.get("evidence_quote") or "")[:240],
+            }
+        )
+
+    return {
+        "provider": llm_res["provider"],
+        "model": llm_res["model"],
+        "used_native_web_search": llm_res["used_native_web_search"],
+        "summary": str(parsed.get("summary") or parsed.get("raw_text") or "Ekstraksi selesai."),
+        "flow_overrides": clean_overrides,
+        "fund_flows": clean_funds,
+        "warnings": parsed.get("warnings") if isinstance(parsed.get("warnings"), list) else [],
+        "citations": citations[:10],
+        "usage": llm_res.get("usage"),
+    }
+
+
+def _compact_snapshot_for_brief(snapshot: Dict[str, Any]) -> Dict[str, Any]:
+    """Menyaring payload snapshot deterministik agar padat token & 100% akurat untuk Executive Brief."""
+    macro = {}
+    for k, m in (snapshot.get("macro_plumbing") or {}).items():
+        if isinstance(m, dict) and m.get("value") is not None:
+            macro[k] = {
+                "val": m.get("value"),
+                "unit": m.get("unit"),
+                "wk_chg": m.get("weekly_flow"),
+                "date": m.get("observation_date"),
+                "src": m.get("provider"),
+            }
+
+    instruments = []
+    for inst in snapshot.get("instruments") or []:
+        instruments.append(
+            {
+                "ticker": inst["ticker"],
+                "bucket": inst["bucket"],
+                "ccy": inst["currency"],
+                "close": inst.get("price_action", {}).get("last_close"),
+                "stale": inst.get("price_action", {}).get("is_stale"),
+                "opp": inst.get("scores", {}).get("opportunity_score"),
+                "mom": inst.get("scores", {}).get("momentum_score"),
+                "risk": inst.get("scores", {}).get("risk_score"),
+                "conf": inst.get("scores", {}).get("evidence_confidence"),
+                "flow_20d": inst.get("flow_and_positioning", {}).get("flow_20d_status"),
+                "rr_cur": inst.get("execution_levels", {}).get("rr_current"),
+                "rr_pb": inst.get("execution_levels", {}).get("rr_pullback"),
+                "pb_entry": inst.get("execution_levels", {}).get("pullback_entry"),
+                "stop": inst.get("execution_levels", {}).get("stop_loss"),
+                "verdict": inst["verdict"],
+            }
+        )
+
+    id_div = snapshot.get("indonesia_deep_dive") or {}
+    return {
+        "meta": snapshot.get("meta"),
+        "macro_plumbing": macro,
+        "cftc_cot": snapshot.get("cftc_cot"),
+        "cftc_tff": snapshot.get("cftc_tff"),
+        "indonesia_macro": id_div.get("macro_kpis"),
+        "hsc_blacklist_tickers": [x["ticker"] for x in IDX_HSC_BLACKLIST],
+        "alert_triggers": snapshot.get("alert_triggers"),
+        "sbn_fr": [
+            {
+                "ticker": b["ticker"],
+                "ytm": b["bond_specs"]["ytm_gross_pct"],
+                "mod_dur": b["bond_specs"]["modified_duration_yrs"],
+                "rr": b["scenario_math"]["risk_reward_ratio"],
+                "verdict": b["verdict"],
+            }
+            for b in (snapshot.get("fixed_income_sbn") or [])
+        ],
+        "instruments": instruments,
+    }
+
+
+def run_ai_executive_brief(
+    provider: Literal["deepseek", "openrouter"],
+    api_key: str,
+    model: str,
+    snapshot: Dict[str, Any],
+    focus_note: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    AI Executive Brief:
+    Membaca seluruh snapshot deterministik radar dan menyusun memo keputusan harian terstruktur.
+    Guardrail PRD v1.1: AI DILARANG mengubah Gatekeeper Verdict atau mengarang angka baru.
+    """
+    compact = _compact_snapshot_for_brief(snapshot)
+    system_prompt = (
+        "Kamu adalah Chief Investment Strategist untuk Global Money Flow & Capital Rotation Radar (berbasis Indonesia).\n"
+        "ATURAN WAJIB (ZERO BLACK-BOX MATH):\n"
+        "1. Gunakan HANYA angka dan Gatekeeper Verdict dari JSON snapshot deterministik yang diberikan.\n"
+        "2. DILARANG mengubah verdict: jika instrumen berstatus WAIT, jangan pernah rekomendasikan BUY.\n"
+        "3. Jelaskan implikasi praktis untuk investor berbasis IDR/USD (perhatikan FX carry, durasi SBN, & daftar 14 HSC Blacklist).\n"
+        "4. Balas HANYA dalam JSON valid dengan struktur:\n"
+        "{\n"
+        '  "regime_label": "RISK-ON | MIXED / ROTATIONAL | DEFENSIVE / RISK-OFF",\n'
+        '  "headline": "Judul singkat 1 kalimat tajam dalam Bahasa Indonesia",\n'
+        '  "macro_pulse": ["Poin makro 1 dengan angka eksak", "Poin makro 2", "Poin makro 3"],\n'
+        '  "top_actionable_setups": [\n'
+        '    {"ticker": "SGOV", "verdict": "BUY CANDIDATE...", "rationale": "Alasan singkat berbasis skor & level"}\n'
+        "  ],\n"
+        '  "risks_and_red_flags": ["Risiko 1", "Risiko 2", "Risiko 3"],\n'
+        '  "daily_action_checklist": ["Aksi konkret 1 hari ini", "Aksi 2", "Aksi 3"]\n'
+        "}"
+    )
+
+    user_prompt = (
+        f"Fokus tambahan dari user: {focus_note or 'Ringkas regime global, peluang rotasi terbaik, dan risiko utama Indonesia hari ini.'}\n\n"
+        f"SNAPSHOT RADAR DETERMINISTIK:\n{json.dumps(compact, ensure_ascii=False)}"
+    )
+
+    llm_res = _call_llm_provider(
+        provider=provider,
+        api_key=api_key,
+        model=model,
+        system_prompt=system_prompt,
+        user_prompt=user_prompt,
+        enable_web_search=False,
+        expect_json=True,
+    )
+    parsed = _extract_json_block(llm_res["content"])
+
+    return {
+        "provider": llm_res["provider"],
+        "model": llm_res["model"],
+        "generated_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "snapshot_generated_at": snapshot.get("meta", {}).get("generated_at_utc"),
+        "regime_label": str(parsed.get("regime_label") or "MIXED / ROTATIONAL"),
+        "headline": str(parsed.get("headline") or parsed.get("raw_text") or "Executive Brief selesai dibuat."),
+        "macro_pulse": parsed.get("macro_pulse") if isinstance(parsed.get("macro_pulse"), list) else [],
+        "top_actionable_setups": parsed.get("top_actionable_setups") if isinstance(parsed.get("top_actionable_setups"), list) else [],
+        "risks_and_red_flags": parsed.get("risks_and_red_flags") if isinstance(parsed.get("risks_and_red_flags"), list) else [],
+        "daily_action_checklist": parsed.get("daily_action_checklist") if isinstance(parsed.get("daily_action_checklist"), list) else [],
+        "usage": llm_res.get("usage"),
+    }

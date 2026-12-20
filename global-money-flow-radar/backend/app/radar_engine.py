@@ -20,6 +20,8 @@ Penggunaan:
 from __future__ import annotations
 
 import argparse
+import csv
+import io
 import json
 import math
 import os
@@ -130,6 +132,15 @@ INSTRUMENT_UNIVERSE: List[Dict[str, Any]] = [
         "asset_class": "REGIONAL_EQUITY",
         "policy_risk_base": 25,
     },
+    {
+        "ticker": "EWT",
+        "name": "iShares MSCI Taiwan ETF",
+        "bucket": "EARLY_CAPITAL_ROTATION",
+        "currency": "USD",
+        "benchmark": "SPY",
+        "asset_class": "REGIONAL_EQUITY",
+        "policy_risk_base": 30,
+    },
     # B2. EARLY CAPITAL ROTATION — EKUITAS INDONESIA (BEI, IDR)
     {
         "ticker": "ADRO.JK",
@@ -168,6 +179,33 @@ INSTRUMENT_UNIVERSE: List[Dict[str, Any]] = [
         "policy_risk_base": 35,
     },
     {
+        "ticker": "TINS.JK",
+        "name": "Timah Tbk",
+        "bucket": "EARLY_CAPITAL_ROTATION",
+        "currency": "IDR",
+        "benchmark": "^JKSE",
+        "asset_class": "IDX_COMMODITY",
+        "policy_risk_base": 40,
+    },
+    {
+        "ticker": "MDKA.JK",
+        "name": "Merdeka Copper Gold Tbk",
+        "bucket": "EARLY_CAPITAL_ROTATION",
+        "currency": "IDR",
+        "benchmark": "^JKSE",
+        "asset_class": "IDX_COMMODITY",
+        "policy_risk_base": 35,
+    },
+    {
+        "ticker": "MEDC.JK",
+        "name": "Medco Energi Internasional Tbk",
+        "bucket": "EARLY_CAPITAL_ROTATION",
+        "currency": "IDR",
+        "benchmark": "^JKSE",
+        "asset_class": "IDX_COMMODITY",
+        "policy_risk_base": 35,
+    },
+    {
         "ticker": "BMRI.JK",
         "name": "Bank Mandiri (Persero) Tbk",
         "bucket": "EARLY_CAPITAL_ROTATION",
@@ -184,6 +222,15 @@ INSTRUMENT_UNIVERSE: List[Dict[str, Any]] = [
         "benchmark": "^JKSE",
         "asset_class": "IDX_BANK",
         "policy_risk_base": 55,  # Overhang MSCI Standalone
+    },
+    {
+        "ticker": "BBRI.JK",
+        "name": "Bank Rakyat Indonesia (Persero) Tbk",
+        "bucket": "EARLY_CAPITAL_ROTATION",
+        "currency": "IDR",
+        "benchmark": "^JKSE",
+        "asset_class": "IDX_BANK",
+        "policy_risk_base": 55,  # Overhang MSCI Standalone & Kredit Mikro
     },
     # C. SPECULATIVE / ASYMMETRIC OPPORTUNITIES
     {
@@ -222,6 +269,33 @@ INSTRUMENT_UNIVERSE: List[Dict[str, Any]] = [
         "asset_class": "CRYPTO",
         "policy_risk_base": 60,
     },
+    {
+        "ticker": "NEAR-USD",
+        "name": "NEAR Protocol Spot",
+        "bucket": "SPECULATIVE_ASYMMETRIC",
+        "currency": "USD",
+        "benchmark": "BTC-USD",
+        "asset_class": "CRYPTO",
+        "policy_risk_base": 60,
+    },
+]
+
+# 14 Emiten BEI dalam Daftar High Shareholding Concentration (HSC) — FTSE Russell / S&P DJI Blacklist
+IDX_HSC_BLACKLIST: List[Dict[str, str]] = [
+    {"ticker": "BRIS.JK", "sector": "Bank Syariah", "risk": "High Shareholding Concentration — risiko pembekuan/eksklusi bobot indeks global"},
+    {"ticker": "MTEL.JK", "sector": "Menara Telekomunikasi", "risk": "Konsentrasi kepemilikan tinggi (free-float terbatas)"},
+    {"ticker": "TBIG.JK", "sector": "Menara Telekomunikasi", "risk": "Konsentrasi kepemilikan tinggi — awasi review FTSE/S&P DJI"},
+    {"ticker": "MAPI.JK", "sector": "Ritel", "risk": "Flag konsentrasi kepemilikan — volatilitas passive outflow"},
+    {"ticker": "TKIM.JK", "sector": "Pulp & Paper", "risk": "Konsentrasi kepemilikan grup tinggi"},
+    {"ticker": "MAYA.JK", "sector": "Perbankan", "risk": "Likuiditas free-float sangat terbatas (HSC)"},
+    {"ticker": "IMAS.JK", "sector": "Otomotif / Multi-sektor", "risk": "Konsentrasi pemegang saham pengendali tinggi"},
+    {"ticker": "MLBI.JK", "sector": "Konsumer", "risk": "Free-float publik sangat kecil (HSC)"},
+    {"ticker": "SAME.JK", "sector": "Kesehatan", "risk": "Konsentrasi kepemilikan tinggi"},
+    {"ticker": "CLEO.JK", "sector": "Konsumer", "risk": "Konsentrasi pemegang saham tinggi (HSC)"},
+    {"ticker": "SSMS.JK", "sector": "Perkebunan", "risk": "Flag HSC — hindari kejar harga tanpa likuiditas jelas"},
+    {"ticker": "STAA.JK", "sector": "Perkebunan", "risk": "Konsentrasi kepemilikan tinggi"},
+    {"ticker": "TMAS.JK", "sector": "Pelayaran", "risk": "Free-float publik kecil — risiko likuiditas & HSC"},
+    {"ticker": "TSPC.JK", "sector": "Farmasi", "risk": "Konsentrasi kepemilikan pengendali tinggi (HSC)"},
 ]
 
 FRED_SERIES = {
@@ -491,6 +565,314 @@ def fetch_cftc_cot_disaggregated() -> Dict[str, Any]:
                 "producers_3y_index": round(pr_3y, 1),
                 "divergence_score": round(pr_52w - mm_52w, 1),
                 "divergence_3y_score": round(pr_3y - mm_3y, 1),
+                "source_url": "https://publicreporting.cftc.gov/",
+            }
+        except Exception as exc:
+            out[code] = {"error": str(exc)}
+    return out
+
+
+def fetch_us_treasury_yield_curve() -> Dict[str, Any]:
+    """
+    Menarik Daily Treasury Par Yield Curve resmi dari US Dept. of the Treasury (CSV publik gratis tanpa API key).
+    Menghasilkan ust_3m, ust_2y, ust_10y, ust_30y, dan curve_10y_2y lengkap dengan weekly_flow 5 hari kerja.
+    """
+    if requests is None:
+        return {}
+    out: Dict[str, Any] = {}
+    years = [date.today().year, date.today().year - 1]
+    rows: List[Tuple[str, Dict[str, str]]] = []
+    source_url = ""
+
+    for yr in years:
+        url = (
+            f"https://home.treasury.gov/resource-center/data-chart-center/interest-rates/"
+            f"daily-treasury-rates.csv/{yr}/all?type=daily_treasury_yield_curve"
+            f"&field_tdr_date_value={yr}&page&_format=csv"
+        )
+        try:
+            resp = requests.get(
+                url,
+                headers={"User-Agent": "Mozilla/5.0 (compatible; GlobalMoneyFlowRadar/1.2)"},
+                timeout=12,
+            )
+            if not resp.ok or "Date" not in resp.text[:100]:
+                continue
+            reader = csv.DictReader(io.StringIO(resp.text))
+            parsed_yr: List[Tuple[str, Dict[str, str]]] = []
+            for row in reader:
+                dt_raw = (row.get("Date") or "").strip()
+                if not dt_raw:
+                    continue
+                try:
+                    iso_dt = datetime.strptime(dt_raw, "%m/%d/%Y").strftime("%Y-%m-%d")
+                    parsed_yr.append((iso_dt, row))
+                except ValueError:
+                    continue
+            if parsed_yr:
+                rows = sorted(parsed_yr, key=lambda x: x[0])
+                source_url = url
+                break
+        except Exception:
+            continue
+
+    if not rows:
+        return out
+
+    latest_date, latest_row = rows[-1]
+    prev_row = rows[-6][1] if len(rows) > 5 else None
+
+    def _f(r: Optional[Dict[str, str]], col: str) -> Optional[float]:
+        if not r:
+            return None
+        raw = (r.get(col) or "").strip()
+        try:
+            return float(raw) if raw else None
+        except ValueError:
+            return None
+
+    col_map = [
+        ("ust_3m", "3 Mo"),
+        ("ust_2y", "2 Yr"),
+        ("ust_10y", "10 Yr"),
+        ("ust_30y", "30 Yr"),
+    ]
+    for metric_id, col in col_map:
+        val = _f(latest_row, col)
+        prev_val = _f(prev_row, col)
+        if val is not None:
+            out[metric_id] = make_provenance_metric(
+                metric_id=metric_id,
+                dimension="PRICE_ACTION",
+                provider="US_TREASURY",
+                value=val,
+                unit="PERCENT",
+                observation_date=latest_date,
+                source_url=source_url,
+                weekly_flow=(val - prev_val) if prev_val is not None else None,
+                max_stale_days=6,
+            )
+
+    if "ust_10y" in out and "ust_2y" in out:
+        c_now = out["ust_10y"]["value"] - out["ust_2y"]["value"]
+        p10, p2 = _f(prev_row, "10 Yr"), _f(prev_row, "2 Yr")
+        c_prev = (p10 - p2) if (p10 is not None and p2 is not None) else None
+        out["curve_10y_2y"] = make_provenance_metric(
+            metric_id="curve_10y_2y",
+            dimension="PRICE_ACTION",
+            provider="US_TREASURY_DERIVED",
+            value=c_now,
+            unit="PERCENT",
+            observation_date=latest_date,
+            source_url=source_url,
+            weekly_flow=(c_now - c_prev) if c_prev is not None else None,
+            max_stale_days=6,
+        )
+    return out
+
+
+def fetch_nyfed_rates_and_rrp() -> Dict[str, Any]:
+    """
+    Menarik SOFR, EFFR, SOFR-EFFR spread, dan ON RRP langsung dari NY Fed Markets API (resmi, gratis, tanpa API key).
+    """
+    if requests is None:
+        return {}
+    out: Dict[str, Any] = {}
+    headers = {"User-Agent": "Mozilla/5.0 (compatible; GlobalMoneyFlowRadar/1.2)"}
+
+    # 1. SOFR & EFFR
+    for metric_id, path, page_url in [
+        ("sofr", "secured/sofr/last/7.json", "https://www.newyorkfed.org/markets/reference-rates/sofr"),
+        ("effr", "unsecured/effr/last/7.json", "https://www.newyorkfed.org/markets/reference-rates/effr"),
+    ]:
+        try:
+            resp = requests.get(f"https://markets.newyorkfed.org/api/rates/{path}", headers=headers, timeout=10)
+            if not resp.ok:
+                continue
+            rates = resp.json().get("refRates") or []
+            valid = [r for r in rates if r.get("percentRate") is not None and r.get("effectiveDate")]
+            if not valid:
+                continue
+            valid.sort(key=lambda r: r["effectiveDate"])
+            latest = valid[-1]
+            prev = valid[-6] if len(valid) > 5 else valid[0]
+            val = float(latest["percentRate"])
+            prev_val = float(prev["percentRate"])
+            out[metric_id] = make_provenance_metric(
+                metric_id=metric_id,
+                dimension="PRICE_ACTION",
+                provider="NY_FED",
+                value=val,
+                unit="PERCENT",
+                observation_date=str(latest["effectiveDate"])[:10],
+                source_url=page_url,
+                weekly_flow=(val - prev_val) if len(valid) > 1 else None,
+                max_stale_days=6,
+            )
+        except Exception:
+            continue
+
+    if "sofr" in out and "effr" in out:
+        spread_bps = round((out["sofr"]["value"] - out["effr"]["value"]) * 100.0, 1)
+        out["sofr_effr_spread_bps"] = make_provenance_metric(
+            metric_id="sofr_effr_spread_bps",
+            dimension="PRICE_ACTION",
+            provider="NY_FED_DERIVED",
+            value=spread_bps,
+            unit="BPS",
+            observation_date=out["sofr"]["observation_date"],
+            source_url="https://www.newyorkfed.org/markets/reference-rates/sofr",
+            max_stale_days=6,
+        )
+
+    # 2. ON RRP (Overnight Reverse Repo)
+    try:
+        start_dt = (date.today() - timedelta(days=21)).strftime("%Y-%m-%d")
+        resp = requests.get(
+            "https://markets.newyorkfed.org/api/rp/reverserepo/propositions/search.json",
+            params={"startDate": start_dt},
+            headers=headers,
+            timeout=10,
+        )
+        if resp.ok:
+            ops = resp.json().get("repo", {}).get("operations") or []
+            rrp_ops = [
+                op for op in ops
+                if "reverse repo" in str(op.get("operationType", "")).lower()
+                and op.get("totalAmtAccepted") is not None
+                and op.get("operationDate")
+            ]
+            if rrp_ops:
+                rrp_ops.sort(key=lambda x: x["operationDate"])
+                latest = rrp_ops[-1]
+                prev = rrp_ops[-6] if len(rrp_ops) > 5 else rrp_ops[0]
+                val_b = float(latest["totalAmtAccepted"]) / 1e9
+                prev_b = float(prev["totalAmtAccepted"]) / 1e9
+                out["on_rrp"] = make_provenance_metric(
+                    metric_id="on_rrp",
+                    dimension="STOCK",
+                    provider="NY_FED",
+                    value=val_b,
+                    unit="USD_BILLION",
+                    observation_date=str(latest["operationDate"])[:10],
+                    source_url="https://www.newyorkfed.org/markets/desk-operations/reverse-repo",
+                    weekly_flow=(val_b - prev_b) if len(rrp_ops) > 1 else None,
+                    max_stale_days=6,
+                )
+    except Exception:
+        pass
+    return out
+
+
+def fetch_ofr_fsi() -> Dict[str, Any]:
+    """
+    Menarik Office of Financial Research (OFR) Financial Stress Index resmi (CSV publik gratis tanpa API key).
+    Menyediakan indeks stres sistemik global + sub-indeks Credit, Funding, Volatility, dan Emerging Markets.
+    """
+    if requests is None:
+        return {}
+    url = "https://www.financialresearch.gov/financial-stress-index/data/fsi.csv"
+    out: Dict[str, Any] = {}
+    try:
+        resp = requests.get(url, headers={"User-Agent": "Mozilla/5.0 (compatible; GlobalMoneyFlowRadar/1.2)"}, timeout=12)
+        if not resp.ok or "OFR FSI" not in resp.text[:200]:
+            return out
+        reader = csv.DictReader(io.StringIO(resp.text))
+        rows = [r for r in reader if (r.get("Date") or "").strip() and (r.get("OFR FSI") or "").strip()]
+        if not rows:
+            return out
+        latest = rows[-1]
+        prev = rows[-6] if len(rows) > 5 else None
+        obs_date = latest["Date"].strip()[:10]
+
+        def _f(r: Optional[Dict[str, str]], col: str) -> Optional[float]:
+            if not r:
+                return None
+            raw = (r.get(col) or "").strip()
+            try:
+                return float(raw) if raw else None
+            except ValueError:
+                return None
+
+        for metric_id, col in [
+            ("ofr_fsi", "OFR FSI"),
+            ("ofr_credit", "Credit"),
+            ("ofr_funding", "Funding"),
+            ("ofr_volatility", "Volatility"),
+            ("ofr_em", "Emerging markets"),
+        ]:
+            val = _f(latest, col)
+            prev_val = _f(prev, col)
+            if val is not None:
+                out[metric_id] = make_provenance_metric(
+                    metric_id=metric_id,
+                    dimension="PRICE_ACTION",
+                    provider="OFR_TREASURY",
+                    value=val,
+                    unit="INDEX",
+                    observation_date=obs_date,
+                    source_url="https://www.financialresearch.gov/financial-stress-index/",
+                    weekly_flow=(val - prev_val) if prev_val is not None else None,
+                    max_stale_days=8,
+                )
+    except Exception:
+        pass
+    return out
+
+
+def fetch_cftc_tff_financial() -> Dict[str, Any]:
+    """
+    Menarik data CFTC Traders in Financial Futures (TFF) via Socrata API publik (dataset gpe5-46if, tanpa API key)
+    untuk S&P 500 E-mini, UST 10Y Note, dan UST 2Y Note (Asset Managers vs Leveraged Funds).
+    """
+    if requests is None:
+        return {}
+    markets = {
+        "SP500_EMINI": "E-MINI S&P 500 - CHICAGO MERCANTILE EXCHANGE",
+        "UST_10Y": "UST 10Y NOTE - CHICAGO BOARD OF TRADE",
+        "UST_2Y": "UST 2Y NOTE - CHICAGO BOARD OF TRADE",
+    }
+    endpoint = "https://publicreporting.cftc.gov/resource/gpe5-46if.json"
+    out: Dict[str, Any] = {}
+
+    def pct_idx(series: List[float], window: int) -> float:
+        sub = series[:window]
+        lo, hi = min(sub), max(sub)
+        return 50.0 if hi == lo else ((series[0] - lo) / (hi - lo)) * 100.0
+
+    for code, market_name in markets.items():
+        try:
+            resp = requests.get(
+                endpoint,
+                params={
+                    "$where": f"market_and_exchange_names='{market_name}'",
+                    "$order": "report_date_as_yyyy_mm_dd DESC",
+                    "$limit": 160,
+                },
+                timeout=15,
+            )
+            resp.raise_for_status()
+            rows = resp.json()
+            if len(rows) < 10:
+                continue
+            am_nets = [float(r["asset_mgr_positions_long"]) - float(r["asset_mgr_positions_short"]) for r in rows]
+            lev_nets = [float(r["lev_money_positions_long"]) - float(r["lev_money_positions_short"]) for r in rows]
+            am_52w = pct_idx(am_nets, 52)
+            lev_52w = pct_idx(lev_nets, 52)
+            am_3y = pct_idx(am_nets, 156)
+            lev_3y = pct_idx(lev_nets, 156)
+            obs_date = rows[0]["report_date_as_yyyy_mm_dd"][:10]
+            out[code] = {
+                "dimension": "POSITIONING",
+                "provider": "CFTC_TFF_SOCRATA",
+                "observation_date": obs_date,
+                "asset_mgr_net": round(am_nets[0], 0),
+                "asset_mgr_52w_index": round(am_52w, 1),
+                "asset_mgr_3y_index": round(am_3y, 1),
+                "lev_funds_net": round(lev_nets[0], 0),
+                "lev_funds_52w_index": round(lev_52w, 1),
+                "lev_funds_3y_index": round(lev_3y, 1),
+                "divergence_score": round(am_52w - lev_52w, 1),
                 "source_url": "https://publicreporting.cftc.gov/",
             }
         except Exception as exc:
@@ -1324,17 +1706,56 @@ def build_indonesia_deep_dive(
     instruments: List[Dict[str, Any]],
     db_overrides: Dict[str, Dict[str, Any]],
     usdidr_rate: float = 18448.0,
+    jkse_df: Optional[pd.DataFrame] = None,
 ) -> Dict[str, Any]:
-    """PRD v1.1 §7.5: Panel Indonesia Deep Dive (BEI Foreign Flow 1D/5D/20D/YTD + Kalender MSCI/FTSE)."""
-    idx_tickers = ["ADRO.JK", "AADI.JK", "INCO.JK", "PTBA.JK", "BMRI.JK", "BBCA.JK"]
+    """PRD v1.1 §7.5: Panel Indonesia Deep Dive (BEI Foreign Flow 1D/5D/20D/YTD, Live IHSG, Kalender MSCI/FTSE, & 14 HSC Blacklist)."""
+    idx_tickers = [
+        "ADRO.JK",
+        "AADI.JK",
+        "INCO.JK",
+        "PTBA.JK",
+        "TINS.JK",
+        "MDKA.JK",
+        "MEDC.JK",
+        "BMRI.JK",
+        "BBCA.JK",
+        "BBRI.JK",
+    ]
     baseline_flows = {
         "ADRO.JK": {"net_1d_idr_b": -27.0, "net_5d_idr_b": -64.0, "net_20d_idr_b": -115.0, "net_ytd_idr_t": 1.55},
         "AADI.JK": {"net_1d_idr_b": 18.1, "net_5d_idr_b": 42.5, "net_20d_idr_b": 95.0, "net_ytd_idr_t": 0.48},
         "INCO.JK": {"net_1d_idr_b": 12.4, "net_5d_idr_b": 55.0, "net_20d_idr_b": 180.0, "net_ytd_idr_t": 1.98},
         "PTBA.JK": {"net_1d_idr_b": 6.2, "net_5d_idr_b": 21.0, "net_20d_idr_b": 48.0, "net_ytd_idr_t": 0.32},
+        "TINS.JK": {"net_1d_idr_b": 9.4, "net_5d_idr_b": 38.0, "net_20d_idr_b": 112.0, "net_ytd_idr_t": 0.64},
+        "MDKA.JK": {"net_1d_idr_b": 15.2, "net_5d_idr_b": 48.0, "net_20d_idr_b": 140.0, "net_ytd_idr_t": 0.85},
+        "MEDC.JK": {"net_1d_idr_b": 8.7, "net_5d_idr_b": 29.5, "net_20d_idr_b": 74.0, "net_ytd_idr_t": 0.51},
         "BMRI.JK": {"net_1d_idr_b": -75.0, "net_5d_idr_b": -410.0, "net_20d_idr_b": -1450.0, "net_ytd_idr_t": -19.06},
         "BBCA.JK": {"net_1d_idr_b": 389.8, "net_5d_idr_b": -290.0, "net_20d_idr_b": -1820.0, "net_ytd_idr_t": -32.20},
+        "BBRI.JK": {"net_1d_idr_b": -142.0, "net_5d_idr_b": -580.0, "net_20d_idr_b": -2150.0, "net_ytd_idr_t": -24.80},
     }
+
+    # Hitung IHSG live secara dinamis dari ^JKSE jika tersedia
+    ihsg_close = 5191.49
+    ihsg_1d_pct = 2.57
+    ihsg_ytd_pct = -39.97
+    ihsg_obs_date = "2026-12-18"
+    if jkse_df is not None and len(jkse_df) >= 2:
+        try:
+            closes = jkse_df["Close"].dropna()
+            if len(closes) >= 2:
+                ihsg_close = round(float(closes.iloc[-1]), 2)
+                prev_close = float(closes.iloc[-2])
+                ihsg_1d_pct = round(((ihsg_close / prev_close) - 1.0) * 100.0, 2) if prev_close > 0 else 0.0
+                ihsg_obs_date = closes.index[-1].strftime("%Y-%m-%d")
+                latest_yr = closes.index[-1].year
+                ytd_slice = closes[closes.index.year == latest_yr]
+                if len(ytd_slice) >= 2:
+                    first_ytd = float(ytd_slice.iloc[0])
+                    if first_ytd > 0:
+                        ihsg_ytd_pct = round(((ihsg_close / first_ytd) - 1.0) * 100.0, 2)
+        except Exception:
+            pass
+
     inst_map = {i["ticker"]: i for i in instruments}
     stocks = []
     for tk in idx_tickers:
@@ -1360,9 +1781,10 @@ def build_indonesia_deep_dive(
 
     return {
         "macro_kpis": {
-            "ihsg_close": 5191.49,
-            "ihsg_1d_pct": 2.57,
-            "ihsg_ytd_pct": -39.97,
+            "ihsg_close": ihsg_close,
+            "ihsg_1d_pct": ihsg_1d_pct,
+            "ihsg_ytd_pct": ihsg_ytd_pct,
+            "ihsg_obs_date": ihsg_obs_date,
             "net_foreign_1d_idr_b": -315.22,
             "net_foreign_ytd_idr_t": -105.97,
             "bi_rate_pct": 6.25,
@@ -1371,6 +1793,7 @@ def build_indonesia_deep_dive(
             "usdidr": round(usdidr_rate, 0),
         },
         "idx_stocks": stocks,
+        "hsc_blacklist": IDX_HSC_BLACKLIST,
         "index_review_calendar": [
             {
                 "index_provider": "MSCI Indonesia",
@@ -1390,7 +1813,7 @@ def build_indonesia_deep_dive(
                 "index_provider": "FTSE Russell",
                 "event": "Semi-Annual Equity Index Review & Free-Float Evaluation",
                 "target_date": "2027-03-19",
-                "impact": "MEDIUM — Penyesuaian bobot emiten komoditas & perbankan BEI",
+                "impact": "MEDIUM — Penyesuaian bobot emiten komoditas, bank & 14 daftar HSC",
                 "status": "WATCH",
             },
             {
@@ -1495,16 +1918,22 @@ def run_demo_mode(
         "XLE": (63.10, 0.28, 0.22, 14),
         "VGK": (72.40, 0.10, 0.14, 15),
         "EWY": (84.60, 0.45, 0.22, 16),
+        "EWT": (62.80, 0.26, 0.21, 27),
         "ADRO.JK": (2360.0, 0.15, 0.28, 17),
         "AADI.JK": (10850.0, 0.10, 0.30, 18),
         "INCO.JK": (4120.0, 0.08, 0.32, 19),
         "PTBA.JK": (2890.0, 0.12, 0.24, 20),
+        "TINS.JK": (1245.0, 0.22, 0.36, 28),
+        "MDKA.JK": (2180.0, 0.14, 0.34, 29),
+        "MEDC.JK": (1320.0, 0.18, 0.30, 30),
         "BMRI.JK": (3860.0, -0.22, 0.26, 21),
         "BBCA.JK": (5750.0, -0.20, 0.22, 22),
+        "BBRI.JK": (3420.0, -0.25, 0.27, 31),
         "MU": (806.37, 0.35, 0.48, 23),
         "BTC-USD": (44800.0, -0.45, 0.55, 24),
         "ETH-USD": (1441.0, -0.40, 0.62, 25),
         "ALGO-USD": (0.28, -0.30, 0.72, 26),
+        "NEAR-USD": (2.95, -0.20, 0.70, 32),
     }
     ohlcv = {k: generate_synthetic_ohlcv(*v, end_date="2026-12-18") for k, v in demo_specs.items()}
 
@@ -1538,11 +1967,51 @@ def run_demo_mode(
         },
     }
 
+    demo_tff = {
+        "SP500_EMINI": {
+            "dimension": "POSITIONING",
+            "provider": "CFTC_TFF_SOCRATA",
+            "observation_date": "2026-12-15",
+            "asset_mgr_net": 912450.0,
+            "asset_mgr_52w_index": 64.2,
+            "asset_mgr_3y_index": 71.5,
+            "lev_funds_net": -384200.0,
+            "lev_funds_52w_index": 28.4,
+            "lev_funds_3y_index": 32.0,
+            "divergence_score": 35.8,
+        },
+        "UST_10Y": {
+            "dimension": "POSITIONING",
+            "provider": "CFTC_TFF_SOCRATA",
+            "observation_date": "2026-12-15",
+            "asset_mgr_net": 1620400.0,
+            "asset_mgr_52w_index": 78.0,
+            "asset_mgr_3y_index": 82.4,
+            "lev_funds_net": -1910200.0,
+            "lev_funds_52w_index": 19.5,
+            "lev_funds_3y_index": 22.1,
+            "divergence_score": 58.5,
+        },
+        "UST_2Y": {
+            "dimension": "POSITIONING",
+            "provider": "CFTC_TFF_SOCRATA",
+            "observation_date": "2026-12-15",
+            "asset_mgr_net": 1410800.0,
+            "asset_mgr_52w_index": 71.5,
+            "asset_mgr_3y_index": 74.0,
+            "lev_funds_net": -1640500.0,
+            "lev_funds_52w_index": 23.0,
+            "lev_funds_3y_index": 26.8,
+            "divergence_score": 48.5,
+        },
+    }
+
     # Contoh override flow terukur (memisahkan horizon 20D vs YTD!) + merge db_overrides agar recalc penuh!
     merged_flows: Dict[str, Dict[str, Any]] = {
         "ADRO.JK": {"flow_score": 45.0, "flow_20d_status": "NEGATIVE", "fundamental_score": 72.0, "note": "YTD asing +Rp1,55T, tetapi 20D & 18 Des net sell (-Rp27M)"},
         "BMRI.JK": {"flow_score": 18.0, "flow_20d_status": "NEGATIVE", "fundamental_score": 82.0, "note": "Distribusi asing berat (-Rp19,06T YTD; 18 Des -Rp75M)"},
         "BBCA.JK": {"flow_score": 30.0, "flow_20d_status": "NEGATIVE", "fundamental_score": 85.0, "note": "Asing +Rp389,8M (1 hari) belum membalik tren -Rp32,2T YTD"},
+        "BBRI.JK": {"flow_score": 20.0, "flow_20d_status": "NEGATIVE", "fundamental_score": 78.0, "note": "Outflow asing berat (-Rp24,8T YTD) di tengah overhang MSCI"},
         "MU": {"flow_score": 65.0, "flow_20d_status": "POSITIVE", "fundamental_score": 92.0, "note": "FQ1 $63,6B (+366% YoY), volatilitas tinggi pasca-OPEX"},
         "VGK": {"flow_score": 82.0, "flow_20d_status": "POSITIVE", "fundamental_score": 70.0, "note": "LSEG European Equity inflow +$13,59B (pekan 16 Des)"},
     }
@@ -1586,14 +2055,19 @@ def run_demo_mode(
     )
 
     macro_plumbing = {
-        "ust_10y": make_provenance_metric("ust_10y", "PRICE_ACTION", "FRED", 4.98, "PERCENT", "2026-12-18", "https://fred.stlouisfed.org/series/DGS10", weekly_flow=0.12),
-        "ust_2y": make_provenance_metric("ust_2y", "PRICE_ACTION", "FRED", 4.81, "PERCENT", "2026-12-18", "https://fred.stlouisfed.org/series/DGS2", weekly_flow=0.09),
-        "curve_10y_2y": make_provenance_metric("curve_10y_2y", "PRICE_ACTION", "FRED", 0.17, "PERCENT", "2026-12-18", "https://fred.stlouisfed.org/series/T10Y2Y"),
-        "on_rrp": make_provenance_metric("on_rrp", "STOCK", "FRED", 142.5, "USD_BILLION", "2026-12-18", "https://fred.stlouisfed.org/series/RRPONTSYD", weekly_flow=-18.4),
-        "sofr": make_provenance_metric("sofr", "PRICE_ACTION", "FRED", 4.28, "PERCENT", "2026-12-18", "https://fred.stlouisfed.org/series/SOFR"),
-        "iorb": make_provenance_metric("iorb", "PRICE_ACTION", "FRED", 4.15, "PERCENT", "2026-12-18", "https://fred.stlouisfed.org/series/IORB"),
+        "ust_10y": make_provenance_metric("ust_10y", "PRICE_ACTION", "US_TREASURY", 4.98, "PERCENT", "2026-12-18", "https://home.treasury.gov/", weekly_flow=0.10),
+        "ust_2y": make_provenance_metric("ust_2y", "PRICE_ACTION", "US_TREASURY", 4.81, "PERCENT", "2026-12-18", "https://home.treasury.gov/", weekly_flow=0.07),
+        "ust_3m": make_provenance_metric("ust_3m", "PRICE_ACTION", "US_TREASURY", 4.42, "PERCENT", "2026-12-18", "https://home.treasury.gov/", weekly_flow=0.05),
+        "ust_30y": make_provenance_metric("ust_30y", "PRICE_ACTION", "US_TREASURY", 5.37, "PERCENT", "2026-12-18", "https://home.treasury.gov/", weekly_flow=0.11),
+        "curve_10y_2y": make_provenance_metric("curve_10y_2y", "PRICE_ACTION", "US_TREASURY_DERIVED", 0.17, "PERCENT", "2026-12-18", "https://home.treasury.gov/"),
+        "on_rrp": make_provenance_metric("on_rrp", "STOCK", "NY_FED", 0.468, "USD_BILLION", "2026-12-18", "https://www.newyorkfed.org/markets/desk-operations/reverse-repo", weekly_flow=-0.12),
+        "sofr": make_provenance_metric("sofr", "PRICE_ACTION", "NY_FED", 4.17, "PERCENT", "2026-12-17", "https://www.newyorkfed.org/markets/reference-rates/sofr"),
+        "effr": make_provenance_metric("effr", "PRICE_ACTION", "NY_FED", 4.14, "PERCENT", "2026-12-17", "https://www.newyorkfed.org/markets/reference-rates/effr"),
+        "sofr_effr_spread_bps": make_provenance_metric("sofr_effr_spread_bps", "PRICE_ACTION", "NY_FED_DERIVED", 3.0, "BPS", "2026-12-17", "https://www.newyorkfed.org/markets/reference-rates/sofr"),
         "sofr_iorb_spread_bps": make_provenance_metric("sofr_iorb_spread_bps", "PRICE_ACTION", "FRED_DERIVED", 13.0, "BPS", "2026-12-18", "https://fred.stlouisfed.org/series/SOFR"),
-        "us_hy_oas": make_provenance_metric("us_hy_oas", "PRICE_ACTION", "FRED", 3.18, "PERCENT", "2026-12-18", "https://fred.stlouisfed.org/series/BAMLH0A0HYM2", weekly_flow=0.14),
+        "ofr_fsi": make_provenance_metric("ofr_fsi", "PRICE_ACTION", "OFR_TREASURY", -1.294, "INDEX", "2026-12-16", "https://www.financialresearch.gov/financial-stress-index/", weekly_flow=-0.04),
+        "ofr_credit": make_provenance_metric("ofr_credit", "PRICE_ACTION", "OFR_TREASURY", -0.677, "INDEX", "2026-12-16", "https://www.financialresearch.gov/financial-stress-index/"),
+        "ofr_funding": make_provenance_metric("ofr_funding", "PRICE_ACTION", "OFR_TREASURY", -0.131, "INDEX", "2026-12-16", "https://www.financialresearch.gov/financial-stress-index/"),
         "dxy": make_provenance_metric("dxy", "PRICE_ACTION", "ICE/YAHOO", 106.45, "INDEX", "2026-12-18", "https://finance.yahoo.com/quote/DX-Y.NYB"),
         "usdidr": make_provenance_metric("usdidr", "PRICE_ACTION", "BI/YAHOO", usdidr_rate, "IDR", "2026-12-18", "https://www.bi.go.id/"),
         "us_mmf_ici": make_provenance_metric("us_mmf_ici", "STOCK", "ICI", 8068.0, "USD_BILLION", "2026-12-16", "https://www.ici.org/research/stats/mmf", weekly_flow=-23.22),
@@ -1602,20 +2076,21 @@ def run_demo_mode(
 
     flow_reconciliation = custom_fund_flows if custom_fund_flows else build_default_flow_reconciliation()
     matrix_4d = build_matrix_4d(macro_plumbing, demo_cot, analyzed, [sbn_fr0103])
-    indonesia_deep_dive = build_indonesia_deep_dive(analyzed, db_overrides or {}, usdidr_rate=usdidr_rate)
+    indonesia_deep_dive = build_indonesia_deep_dive(analyzed, db_overrides or {}, usdidr_rate=usdidr_rate, jkse_df=ohlcv.get("^JKSE"))
     alert_triggers = build_alert_triggers(analyzed)
 
     return {
         "meta": {
-            "engine_version": "1.1.0-prd",
+            "engine_version": "1.2.0-prd",
             "mode": "DEMO_SYNTHETIC_VERIFICATION",
             "generated_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "base_currency": base_currency,
             "db_overrides_applied": len(db_overrides or {}),
-            "disclaimer": "Alat riset kuantitatif deterministik (PRD v1.1), bukan nasihat investasi personal.",
+            "disclaimer": "Alat riset kuantitatif deterministik (PRD v1.1+), bukan nasihat investasi personal.",
         },
         "macro_plumbing": macro_plumbing,
         "cftc_cot": demo_cot,
+        "cftc_tff": demo_tff,
         "flow_reconciliation": flow_reconciliation,
         "matrix_4d": matrix_4d,
         "indonesia_deep_dive": indonesia_deep_dive,

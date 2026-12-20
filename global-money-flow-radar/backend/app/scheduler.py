@@ -18,9 +18,13 @@ from app.radar_engine import (
     build_matrix_4d,
     calculate_sbn_bond_math,
     fetch_cftc_cot_disaggregated,
+    fetch_cftc_tff_financial,
     fetch_defillama_stablecoins,
     fetch_fred_macro,
+    fetch_nyfed_rates_and_rrp,
+    fetch_ofr_fsi,
     fetch_ohlcv_yfinance,
+    fetch_us_treasury_yield_curve,
     make_provenance_metric,
     run_demo_mode,
 )
@@ -43,23 +47,32 @@ def build_radar_snapshot(base_currency: str = "IDR") -> Dict[str, Any]:
             custom_fund_flows=custom_fund_flows if custom_fund_flows else None,
         )
 
-    # LIVE MODE (eksekusi paralel agar seluruh sumber selesai ~8-10 detik)
+    # LIVE MODE (eksekusi paralel seluruh endpoint publik resmi gratis: US Treasury, NY Fed, OFR FSI, CFTC, DefiLlama, Yahoo)
     from concurrent.futures import ThreadPoolExecutor
 
     all_tickers = sorted(
         {m["ticker"] for m in INSTRUMENT_UNIVERSE if not m.get("is_parameter_benchmark")}
         | {m["benchmark"] for m in INSTRUMENT_UNIVERSE if m.get("benchmark")}
-        | {"IDR=X", "DX-Y.NYB", "^TNX", "^IRX", "^FVX"}
+        | {"IDR=X", "DX-Y.NYB", "^TNX", "^IRX", "^FVX", "^JKSE"}
     )
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        f_macro = pool.submit(fetch_fred_macro, settings.fred_api_key or None)
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        f_treasury = pool.submit(fetch_us_treasury_yield_curve)
+        f_nyfed = pool.submit(fetch_nyfed_rates_and_rrp)
+        f_ofr = pool.submit(fetch_ofr_fsi)
         f_sc = pool.submit(fetch_defillama_stablecoins)
         f_cot = pool.submit(fetch_cftc_cot_disaggregated)
+        f_tff = pool.submit(fetch_cftc_tff_financial)
         f_ohlcv = pool.submit(fetch_ohlcv_yfinance, all_tickers, "1y")
-        macro = f_macro.result()
+        f_fred = pool.submit(fetch_fred_macro, settings.fred_api_key) if settings.fred_api_key else None
+
+        treasury = f_treasury.result()
+        nyfed = f_nyfed.result()
+        ofr = f_ofr.result()
         stablecoins = f_sc.result()
         cot = f_cot.result()
+        tff = f_tff.result()
         ohlcv = f_ohlcv.result()
+        fred = f_fred.result() if f_fred else {}
 
     usdidr_rate = float(ohlcv["IDR=X"]["Close"].iloc[-1]) if "IDR=X" in ohlcv else 18448.0
     dxy_val = float(ohlcv["DX-Y.NYB"]["Close"].iloc[-1]) if "DX-Y.NYB" in ohlcv else None
@@ -91,13 +104,16 @@ def build_radar_snapshot(base_currency: str = "IDR") -> Dict[str, Any]:
         foreign_mom_change_idr_t=27.06,
     )
 
-    macro_plumbing: Dict[str, Any] = {
-        k: v for k, v in macro.items() if isinstance(v, dict) and v.get("value") is not None
-    }
+    macro_plumbing: Dict[str, Any] = {}
+    # Prioritas 1: Official free public APIs (US Treasury, NY Fed, OFR FSI)
+    for src in (fred, treasury, nyfed, ofr):
+        for k, v in src.items():
+            if isinstance(v, dict) and v.get("value") is not None:
+                macro_plumbing[k] = v
     macro_plumbing["stablecoin_mcap"] = stablecoins
     today_str = date.today().strftime("%Y-%m-%d")
 
-    # Fallback LIVE Treasury Yield dari Yahoo (^TNX = 10Y, ^IRX = 3M T-Bill) jika FRED timeout
+    # Fallback LIVE Treasury Yield dari Yahoo (^TNX = 10Y, ^IRX = 3M T-Bill) jika US Treasury CSV tidak merespons
     if "ust_10y" not in macro_plumbing and "^TNX" in ohlcv:
         tnx_df = ohlcv["^TNX"]
         tnx_val = float(tnx_df["Close"].iloc[-1])
@@ -136,7 +152,7 @@ def build_radar_snapshot(base_currency: str = "IDR") -> Dict[str, Any]:
 
     flow_reconciliation = custom_fund_flows if custom_fund_flows else build_default_flow_reconciliation()
     matrix_4d = build_matrix_4d(macro_plumbing, cot, analyzed, [sbn_fr0103])
-    indonesia_deep_dive = build_indonesia_deep_dive(analyzed, db_overrides, usdidr_rate=usdidr_rate)
+    indonesia_deep_dive = build_indonesia_deep_dive(analyzed, db_overrides, usdidr_rate=usdidr_rate, jkse_df=ohlcv.get("^JKSE"))
     alert_triggers = build_alert_triggers(analyzed)
 
     return {
@@ -146,10 +162,11 @@ def build_radar_snapshot(base_currency: str = "IDR") -> Dict[str, Any]:
             "generated_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "base_currency": base_ccy,
             "db_overrides_applied": len(db_overrides),
-            "disclaimer": "Alat riset kuantitatif deterministik (PRD v1.1), bukan nasihat investasi personal.",
+            "disclaimer": "Alat riset kuantitatif deterministik (PRD v1.1+), bukan nasihat investasi personal.",
         },
         "macro_plumbing": macro_plumbing,
         "cftc_cot": cot,
+        "cftc_tff": tff,
         "flow_reconciliation": flow_reconciliation,
         "matrix_4d": matrix_4d,
         "indonesia_deep_dive": indonesia_deep_dive,

@@ -172,6 +172,7 @@ export interface IndonesiaDeepDive {
     ihsg_close: number;
     ihsg_1d_pct: number;
     ihsg_ytd_pct: number;
+    ihsg_obs_date?: string;
     net_foreign_1d_idr_b: number;
     net_foreign_ytd_idr_t: number;
     bi_rate_pct: number;
@@ -193,6 +194,11 @@ export interface IndonesiaDeepDive {
     note: string;
     has_manual_override: boolean;
   }[];
+  hsc_blacklist?: {
+    ticker: string;
+    sector: string;
+    risk: string;
+  }[];
   index_review_calendar: {
     index_provider: string;
     event: string;
@@ -200,6 +206,18 @@ export interface IndonesiaDeepDive {
     impact: string;
     status: string;
   }[];
+}
+
+export interface CftcTffEntry {
+  observation_date?: string;
+  asset_mgr_net?: number;
+  asset_mgr_52w_index?: number;
+  asset_mgr_3y_index?: number;
+  lev_funds_net?: number;
+  lev_funds_52w_index?: number;
+  lev_funds_3y_index?: number;
+  divergence_score?: number;
+  error?: string;
 }
 
 export interface AlertTrigger {
@@ -242,6 +260,7 @@ export interface RadarSnapshot {
       observation_date?: string;
     }
   >;
+  cftc_tff?: Record<string, CftcTffEntry>;
   flow_reconciliation?: FlowReconciliationItem[];
   matrix_4d?: Matrix4DRow[];
   indonesia_deep_dive?: IndonesiaDeepDive;
@@ -260,4 +279,55 @@ export interface HealthStatus {
   binance_ws_connected: boolean;
   live_crypto_symbols: string[];
   last_snapshot_utc: string | null;
+}
+
+export type AIProvider = "deepseek" | "openrouter";
+
+export interface NewsFeedItem {
+  title: string;
+  link: string;
+  published: string;
+  source: string;
+  topic: string;
+  snippet: string;
+}
+
+export interface ExtractedFlowOverride {
+  ticker: string;
+  flow_score: number;
+  flow_20d_status: "POSITIVE" | "NEUTRAL" | "NEGATIVE";
+  fundamental_score?: number | null;
+  note: string;
+  source_url?: string | null;
+  evidence_quote?: string;
+}
+
+export interface ExtractedFundFlow extends FlowReconciliationItem {
+  evidence_quote?: string;
+}
+
+export interface AIExtractResponse {
+  provider: string;
+  model: string;
+  used_native_web_search: boolean;
+  summary: string;
+  flow_overrides: ExtractedFlowOverride[];
+  fund_flows: ExtractedFundFlow[];
+  warnings: string[];
+  citations: { title: string; url: string; published: string }[];
+  usage?: Record<string, unknown> | null;
+}
+
+export interface AIBriefResponse {
+  provider: string;
+  model: string;
+  generated_at_utc: string;
+  snapshot_generated_at?: string;
+  regime_label: string;
+  headline: string;
+  macro_pulse: string[];
+  top_actionable_setups: { ticker: string; verdict: string; rationale: string }[];
+  risks_and_red_flags: string[];
+  daily_action_checklist: string[];
+  usage?: Record<string, unknown> | null;
 }

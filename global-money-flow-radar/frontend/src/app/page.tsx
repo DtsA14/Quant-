@@ -19,6 +19,8 @@ import {
   RefreshCw,
   Shield,
   Sliders,
+  Sparkles,
+  Upload,
   Wifi,
   WifiOff,
 } from "lucide-react";
@@ -44,9 +46,12 @@ import {
   signInWithGoogle,
   signOutUser,
 } from "@/lib/firebase";
+import { AIStudioTab } from "@/components/AIStudioTab";
 import { FlowReconciliationChart, RadarScoresChart } from "@/components/RadarCharts";
 import type {
   BaseCurrency,
+  ExtractedFlowOverride,
+  ExtractedFundFlow,
   FlowReconciliationItem,
   HealthStatus,
   InstrumentItem,
@@ -56,7 +61,7 @@ import type {
   SnapshotHistoryItem,
 } from "@/types/radar";
 
-type TabId = "radar" | "flows_lab" | "matrix_4d" | "indonesia" | "alerts";
+type TabId = "radar" | "flows_lab" | "matrix_4d" | "indonesia" | "alerts" | "ai_studio";
 
 const CHECKLIST_ITEMS = {
   daily: [
@@ -439,6 +444,183 @@ export default function HomePage() {
     }
   };
 
+  // CSV BEI Upload state (client-side parser -> preview -> batch save to Firestore + backend)
+  const [csvPreview, setCsvPreview] = useState<ExtractedFlowOverride[]>([]);
+  const [csvMsg, setCsvMsg] = useState<string | null>(null);
+  const [csvSaving, setCsvSaving] = useState(false);
+
+  const ensureAuthContext = async (): Promise<{ uid: string; idToken: string } | null> => {
+    const activeUser = user || (await handleGoogleSignIn());
+    if (!activeUser) return null;
+    const idToken = await activeUser.getIdToken();
+    return { uid: activeUser.uid, idToken };
+  };
+
+  const handleApproveExtractedOverride = async (item: ExtractedFlowOverride) => {
+    const ctx = await ensureAuthContext();
+    if (!ctx) throw new Error("Sign in dengan Google diperlukan.");
+    const payload = {
+      ticker: item.ticker.toUpperCase(),
+      flow_score: item.flow_score,
+      flow_20d_status: item.flow_20d_status,
+      fundamental_score: item.fundamental_score ?? undefined,
+      note: item.note,
+      source_url: item.source_url ?? undefined,
+    };
+    await saveFlowOverrideToFirestore(ctx.uid, payload);
+    await submitFlowOverride(payload, ctx.idToken);
+    setFirestoreSynced(true);
+    await loadData(true);
+  };
+
+  const handleApproveExtractedFundFlow = async (item: ExtractedFundFlow) => {
+    const ctx = await ensureAuthContext();
+    if (!ctx) throw new Error("Sign in dengan Google diperlukan.");
+    const cleanItem: FlowReconciliationItem = {
+      provider: item.provider,
+      asset_class: item.asset_class,
+      period: item.period,
+      dimension: item.dimension,
+      net_flow_usd_b: item.net_flow_usd_b,
+      stock_usd_t: item.stock_usd_t ?? null,
+      universe_note: item.universe_note,
+      interpretation: item.interpretation,
+      confidence: item.confidence,
+      source_url: item.source_url ?? undefined,
+    };
+    await saveFundFlowToFirestore(ctx.uid, cleanItem);
+    setUserFundFlows((prev) => [...prev, cleanItem]);
+    await submitFundFlowEntry(
+      { ...cleanItem, source_url: cleanItem.source_url ?? undefined },
+      ctx.idToken
+    ).catch(() => null);
+    setFirestoreSynced(true);
+    await loadData(true);
+  };
+
+  const handleBeiCsvUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    setCsvMsg(null);
+    setCsvPreview([]);
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const lines = text
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter(Boolean);
+      if (lines.length < 2) {
+        setCsvMsg("File CSV kosong atau tidak memiliki header.");
+        return;
+      }
+      const sep = lines[0].includes(";") ? ";" : ",";
+      const headers = lines[0].split(sep).map((h) => h.replace(/^"|"$/g, "").trim().toLowerCase());
+      const tkIdx = headers.findIndex((h) => ["ticker", "kode", "code", "symbol", "emiten", "stock"].includes(h));
+      const flowIdx = headers.findIndex((h) =>
+        ["flow_score", "score", "net_foreign", "foreign_net", "net_buy", "net_20d", "net_1d", "net"].some((k) =>
+          h.includes(k)
+        )
+      );
+      const statusIdx = headers.findIndex((h) => h.includes("status"));
+      const noteIdx = headers.findIndex((h) => h.includes("note") || h.includes("catatan"));
+
+      if (tkIdx === -1) {
+        setCsvMsg("Kolom ticker/kode tidak ditemukan. Gunakan header seperti: ticker,net_foreign,note");
+        return;
+      }
+
+      const validTickers = new Set((snapshot?.instruments || []).map((i) => i.ticker.toUpperCase()));
+      const parsed: ExtractedFlowOverride[] = [];
+
+      for (const row of lines.slice(1)) {
+        const cols = row.split(sep).map((c) => c.replace(/^"|"$/g, "").trim());
+        let tk = (cols[tkIdx] || "").toUpperCase();
+        if (!tk) continue;
+        if (!tk.includes(".") && !tk.includes("-") && validTickers.has(`${tk}.JK`)) {
+          tk = `${tk}.JK`;
+        }
+        if (validTickers.size > 0 && !validTickers.has(tk)) continue;
+
+        const rawNum = flowIdx >= 0 ? parseFloat((cols[flowIdx] || "").replace(/[^0-9.\-+]/g, "")) : NaN;
+        let flowScore = 50;
+        let status: "POSITIVE" | "NEUTRAL" | "NEGATIVE" = "NEUTRAL";
+
+        if (!Number.isNaN(rawNum)) {
+          if (headers[flowIdx]?.includes("score") && rawNum >= 0 && rawNum <= 100) {
+            flowScore = Math.round(rawNum);
+            status = flowScore >= 60 ? "POSITIVE" : flowScore <= 40 ? "NEGATIVE" : "NEUTRAL";
+          } else {
+            // Konversi angka nominal net foreign (+/-) menjadi skor 0-100 & status
+            if (rawNum > 0) {
+              status = "POSITIVE";
+              flowScore = Math.min(92, Math.round(68 + Math.min(24, Math.log10(Math.abs(rawNum) + 1) * 6)));
+            } else if (rawNum < 0) {
+              status = "NEGATIVE";
+              flowScore = Math.max(12, Math.round(35 - Math.min(23, Math.log10(Math.abs(rawNum) + 1) * 6)));
+            }
+          }
+        }
+        if (statusIdx >= 0) {
+          const s = (cols[statusIdx] || "").toUpperCase();
+          if (s === "POSITIVE" || s === "NEGATIVE" || s === "NEUTRAL") status = s;
+        }
+        const note =
+          (noteIdx >= 0 && cols[noteIdx]) ||
+          `CSV BEI Upload (${file.name}): ${!Number.isNaN(rawNum) ? `Net ${rawNum >= 0 ? "+" : ""}${rawNum}` : status}`;
+        parsed.push({
+          ticker: tk,
+          flow_score: flowScore,
+          flow_20d_status: status,
+          note,
+          source_url: "https://www.idx.co.id/",
+        });
+      }
+
+      if (parsed.length === 0) {
+        setCsvMsg("Tidak ada ticker yang cocok dengan universe radar (mis. ADRO, BBCA, BMRI, BBRI, INCO, TINS, MDKA, MEDC).");
+      } else {
+        setCsvPreview(parsed);
+        setCsvMsg(`Berhasil membaca ${parsed.length} emiten dari ${file.name}. Cek preview lalu klik Simpan Semua.`);
+      }
+    } catch (err) {
+      setCsvMsg(err instanceof Error ? err.message : "Gagal membaca file CSV");
+    } finally {
+      e.target.value = "";
+    }
+  };
+
+  const handleSaveCsvBatch = async () => {
+    if (csvPreview.length === 0) return;
+    setCsvSaving(true);
+    setCsvMsg(null);
+    try {
+      const ctx = await ensureAuthContext();
+      if (!ctx) {
+        setCsvMsg("Sign in dengan Google diperlukan untuk menyimpan batch CSV.");
+        return;
+      }
+      for (const item of csvPreview) {
+        const payload = {
+          ticker: item.ticker,
+          flow_score: item.flow_score,
+          flow_20d_status: item.flow_20d_status,
+          note: item.note,
+          source_url: item.source_url ?? undefined,
+        };
+        await saveFlowOverrideToFirestore(ctx.uid, payload);
+        await submitFlowOverride(payload, ctx.idToken);
+      }
+      setFirestoreSynced(true);
+      setCsvMsg(`${csvPreview.length} emiten BEI tersimpan permanen ke Firestore & Gatekeeper Verdict diperbarui!`);
+      setCsvPreview([]);
+      await loadData(true);
+    } catch (err) {
+      setCsvMsg(err instanceof Error ? err.message : "Gagal menyimpan batch CSV");
+    } finally {
+      setCsvSaving(false);
+    }
+  };
+
   const verdictBadge = (verdict: string) => {
     if (verdict.startsWith("BUY"))
       return "bg-emerald-500/20 text-emerald-300 border-emerald-500/40";
@@ -450,9 +632,9 @@ export default function HomePage() {
   const plumbingOrder = [
     { key: "ust_10y", label: "UST 10Y", suffix: "%", stress: (v: number) => v >= 5.0 },
     { key: "curve_10y_2y", label: "10Y–2Y", suffix: "%", stress: (v: number) => v < 0 },
-    { key: "sofr_iorb_spread_bps", label: "SOFR–IORB", suffix: " bps", stress: (v: number) => v >= 20 },
-    { key: "on_rrp", label: "ON RRP", suffix: "B", stress: (v: number) => v < 100 },
-    { key: "us_hy_oas", label: "US HY OAS", suffix: "%", stress: (v: number) => v >= 4.0 },
+    { key: "sofr_effr_spread_bps", label: "SOFR–EFFR", suffix: " bps", stress: (v: number) => v >= 15 },
+    { key: "on_rrp", label: "ON RRP", suffix: "B", stress: (v: number) => v < 10 },
+    { key: "ofr_fsi", label: "OFR FSI", suffix: "", stress: (v: number) => v >= 1.5 },
     { key: "dxy", label: "DXY", suffix: "", stress: (v: number) => v >= 107 },
     { key: "usdidr", label: "USD/IDR", suffix: "", stress: (v: number) => v >= 18500 },
     { key: "stablecoin_mcap", label: "Stablecoin", suffix: "B", stress: () => false },
@@ -604,13 +786,14 @@ export default function HomePage() {
             {[
               { id: "radar", label: "1. Deterministic Radar & R:R", icon: Activity },
               { id: "flows_lab", label: "2. Flow Reconciliation Lab", icon: BarChart3 },
-              { id: "matrix_4d", label: "3. 4D Matrix & CFTC COT", icon: Layers },
+              { id: "matrix_4d", label: "3. 4D Matrix & CFTC COT/TFF", icon: Layers },
               { id: "indonesia", label: "4. Indonesia Deep Dive & SBN FR", icon: Calculator },
               {
                 id: "alerts",
                 label: `5. Alerts (${snapshot?.alert_triggers?.length || 0}) & Checklist`,
                 icon: Bell,
               },
+              { id: "ai_studio", label: "6. AI Studio (Brief & Extractor)", icon: Sparkles },
             ].map((t) => {
               const Icon = t.icon;
               const active = activeTab === t.id;
@@ -646,9 +829,9 @@ export default function HomePage() {
           </div>
         )}
 
-        {/* LIVE CRYPTO TICKER BAR (BTC, ETH, ALGO + Funding/OI) */}
+        {/* LIVE CRYPTO TICKER BAR (BTC, ETH, ALGO, NEAR + Funding/OI) */}
         {Object.keys(liveTicks).length > 0 && (
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
             {Object.values(liveTicks).map((tk) => {
               const chg = tk.open_24h ? ((tk.price - tk.open_24h) / tk.open_24h) * 100 : 0;
               return (
@@ -1060,6 +1243,54 @@ export default function HomePage() {
               </div>
             </div>
 
+            {/* CFTC Financial Futures (TFF) — S&P 500 E-mini, UST 10Y & UST 2Y */}
+            {snapshot.cftc_tff && Object.keys(snapshot.cftc_tff).length > 0 && (
+              <div>
+                <h2 className="text-base font-bold text-white mb-3">
+                  CFTC Financial Futures (TFF) — Asset Managers vs. Leveraged Funds (52W &amp; 3Y)
+                </h2>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                  {Object.entries(snapshot.cftc_tff).map(([mkt, t]) => {
+                    if (!t || t.error || t.asset_mgr_52w_index == null || t.lev_funds_52w_index == null) return null;
+                    return (
+                      <div key={mkt} className="glass-card rounded-xl p-4 space-y-3">
+                        <div className="flex justify-between items-center">
+                          <span className="font-mono font-bold text-white">{mkt.replace(/_/g, " ")}</span>
+                          <span className="text-[10px] font-mono text-cyan-300">
+                            Div: {t.divergence_score} &bull; {t.observation_date}
+                          </span>
+                        </div>
+                        <div className="space-y-2 text-xs font-mono">
+                          <div>
+                            <div className="flex justify-between text-slate-400 mb-1">
+                              <span>Asset Managers (52W / 3Y)</span>
+                              <span>
+                                {t.asset_mgr_52w_index} / {t.asset_mgr_3y_index ?? "-"}
+                              </span>
+                            </div>
+                            <div className="h-2 bg-slate-900 rounded-full overflow-hidden">
+                              <div className="h-full bg-cyan-400" style={{ width: `${t.asset_mgr_52w_index}%` }} />
+                            </div>
+                          </div>
+                          <div>
+                            <div className="flex justify-between text-slate-400 mb-1">
+                              <span>Leveraged Funds (52W / 3Y)</span>
+                              <span>
+                                {t.lev_funds_52w_index} / {t.lev_funds_3y_index ?? "-"}
+                              </span>
+                            </div>
+                            <div className="h-2 bg-slate-900 rounded-full overflow-hidden">
+                              <div className="h-full bg-amber-400" style={{ width: `${t.lev_funds_52w_index}%` }} />
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
             {/* Full Macro Plumbing Provenance Grid */}
             <div>
               <h2 className="text-base font-bold text-white mb-3 flex items-center gap-2">
@@ -1114,12 +1345,15 @@ export default function HomePage() {
               <>
                 <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 font-mono">
                   <div className="glass-card rounded-xl p-3.5">
-                    <span className="text-[10px] text-slate-400 block">IHSG Close</span>
+                    <span className="text-[10px] text-slate-400 block">
+                      IHSG Close ({snapshot.indonesia_deep_dive.macro_kpis.ihsg_obs_date || "LIVE"})
+                    </span>
                     <span className="text-lg font-bold text-emerald-400">
                       {snapshot.indonesia_deep_dive.macro_kpis.ihsg_close.toLocaleString()}
                     </span>
                     <span className="block text-[10px] text-slate-400">
-                      1D +{snapshot.indonesia_deep_dive.macro_kpis.ihsg_1d_pct}% | YTD {snapshot.indonesia_deep_dive.macro_kpis.ihsg_ytd_pct}%
+                      1D {snapshot.indonesia_deep_dive.macro_kpis.ihsg_1d_pct >= 0 ? "+" : ""}
+                      {snapshot.indonesia_deep_dive.macro_kpis.ihsg_1d_pct}% | YTD {snapshot.indonesia_deep_dive.macro_kpis.ihsg_ytd_pct}%
                     </span>
                   </div>
                   <div className="glass-card rounded-xl p-3.5 border-rose-500/30">
@@ -1385,6 +1619,92 @@ export default function HomePage() {
               </button>
               {flowMsg && <p className="text-emerald-300 font-mono">{flowMsg}</p>}
             </form>
+
+            {/* Upload CSV BEI di Browser (Batch Foreign Flow Import) */}
+            <div className="glass-card rounded-xl p-5 space-y-3 text-xs max-w-4xl">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-sm font-bold text-white flex items-center gap-2">
+                    <Upload className="w-4 h-4 text-emerald-400" />
+                    Upload CSV Foreign Flow BEI (Batch Update via Browser)
+                  </h2>
+                  <p className="text-slate-400 mt-0.5">
+                    Unggah file CSV dengan header seperti <code>ticker,net_foreign,note</code> atau <code>kode,flow_score,status,note</code> (format koma/titik-koma).
+                  </p>
+                </div>
+                <label className="cursor-pointer px-3.5 py-2 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/40 font-mono font-bold inline-flex items-center gap-1.5">
+                  <Upload className="w-3.5 h-3.5" />
+                  Pilih File CSV
+                  <input type="file" accept=".csv,text/csv" onChange={handleBeiCsvUpload} className="hidden" />
+                </label>
+              </div>
+              {csvMsg && <p className="text-cyan-300 font-mono">{csvMsg}</p>}
+              {csvPreview.length > 0 && (
+                <div className="space-y-3 pt-2 border-t border-slate-800">
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left font-mono text-[11px] border-collapse">
+                      <thead>
+                        <tr className="border-b border-slate-800 text-slate-400 uppercase">
+                          <th className="py-1.5 px-2">Ticker</th>
+                          <th className="py-1.5 px-2">Score</th>
+                          <th className="py-1.5 px-2">Status 20D</th>
+                          <th className="py-1.5 px-2">Catatan</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-800/70">
+                        {csvPreview.map((r) => (
+                          <tr key={r.ticker}>
+                            <td className="py-1.5 px-2 font-bold text-white">{r.ticker}</td>
+                            <td className="py-1.5 px-2 text-cyan-300">{r.flow_score}</td>
+                            <td className="py-1.5 px-2 text-amber-300">{r.flow_20d_status}</td>
+                            <td className="py-1.5 px-2 text-slate-300">{r.note}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={csvSaving}
+                    onClick={handleSaveCsvBatch}
+                    className="px-4 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold disabled:opacity-50"
+                  >
+                    {csvSaving ? "Menyimpan..." : `Simpan Semua (${csvPreview.length} Emiten) ke Firestore & Recalculate`}
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* 14 HSC Blacklist Warning Card (FTSE Russell / S&P DJI High Shareholding Concentration) */}
+            {snapshot.indonesia_deep_dive?.hsc_blacklist && snapshot.indonesia_deep_dive.hsc_blacklist.length > 0 && (
+              <div className="glass-card rounded-xl p-5 border-l-4 border-l-rose-500 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-sm font-bold text-rose-300 flex items-center gap-2">
+                      <AlertTriangle className="w-4 h-4 text-rose-400" />
+                      14 Emiten BEI Daftar Blacklist HSC (High Shareholding Concentration)
+                    </h2>
+                    <p className="text-xs text-slate-400 mt-0.5">
+                      Guardrail Deep Research: Hindari alokasi pasif / kejar momentum pada 14 emiten ini karena risiko eksklusi atau pembekuan bobot FTSE Russell &amp; S&amp;P DJI.
+                    </p>
+                  </div>
+                  <span className="px-2 py-0.5 rounded text-[10px] font-mono bg-rose-500/20 text-rose-300 border border-rose-500/40">
+                    AVOID / HIGH CONCENTRATION
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 text-xs">
+                  {snapshot.indonesia_deep_dive.hsc_blacklist.map((b) => (
+                    <div key={b.ticker} className="p-2.5 rounded-lg bg-rose-950/20 border border-rose-500/30">
+                      <div className="flex items-center justify-between font-mono">
+                        <span className="font-bold text-rose-200">{b.ticker}</span>
+                        <span className="text-[10px] text-slate-400">{b.sector}</span>
+                      </div>
+                      <p className="text-[11px] text-slate-300 mt-1">{b.risk}</p>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
           </section>
         )}
 
@@ -1513,6 +1833,17 @@ export default function HomePage() {
               </div>
             )}
           </section>
+        )}
+
+        {/* ==================== TAB 6: AI STUDIO (EXECUTIVE BRIEF & NEWS EXTRACTOR) ==================== */}
+        {activeTab === "ai_studio" && (
+          <AIStudioTab
+            baseCurrency={baseCurrency}
+            isSignedIn={!!user}
+            onEnsureAuth={ensureAuthContext}
+            onApproveFlowOverride={handleApproveExtractedOverride}
+            onApproveFundFlow={handleApproveExtractedFundFlow}
+          />
         )}
       </main>
 

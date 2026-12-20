@@ -1,7 +1,11 @@
 import type {
+  AIBriefResponse,
+  AIExtractResponse,
+  AIProvider,
   BaseCurrency,
   FlowReconciliationItem,
   HealthStatus,
+  NewsFeedItem,
   RadarSnapshot,
   SbnBondResult,
   SnapshotHistoryItem,
@@ -94,6 +98,74 @@ export async function submitFundFlowEntry(
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: `HTTP ${res.status}` }));
     throw new Error(err.detail || `Gagal menyimpan entri fund flow (${res.status})`);
+  }
+  return res.json();
+}
+
+export async function fetchNewsFeed(
+  topic: "all" | "global" | "indonesia" | "commodities" | "crypto" = "all",
+  q?: string
+): Promise<{ topic: string; count: number; items: NewsFeedItem[] }> {
+  const params = new URLSearchParams({ topic });
+  if (q && q.trim()) params.set("q", q.trim());
+  const res = await fetch(`${API_BASE}/api/v1/news/feed?${params.toString()}`, { cache: "no-store" });
+  if (!res.ok) throw new Error(`Gagal memuat RSS news feed (${res.status})`);
+  return res.json();
+}
+
+export async function runAIExtract(
+  payload: {
+    provider: AIProvider;
+    model: string;
+    target_type: "both" | "flow_override" | "fund_flow";
+    text?: string;
+    query?: string;
+    urls?: string[];
+    enable_web_search: boolean;
+  },
+  aiApiKey: string,
+  idToken?: string
+): Promise<AIExtractResponse> {
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    "X-AI-Api-Key": aiApiKey.trim(),
+  };
+  if (idToken) headers.Authorization = `Bearer ${idToken}`;
+  const res = await fetch(`${API_BASE}/api/v1/ai/extract`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: `HTTP ${res.status}` }));
+    throw new Error(err.detail || `AI Extract gagal (${res.status})`);
+  }
+  return res.json();
+}
+
+export async function runAIBrief(
+  payload: {
+    provider: AIProvider;
+    model: string;
+    base_currency: BaseCurrency;
+    focus_note?: string;
+  },
+  aiApiKey: string,
+  idToken?: string
+): Promise<AIBriefResponse> {
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    "X-AI-Api-Key": aiApiKey.trim(),
+  };
+  if (idToken) headers.Authorization = `Bearer ${idToken}`;
+  const res = await fetch(`${API_BASE}/api/v1/ai/brief`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: `HTTP ${res.status}` }));
+    throw new Error(err.detail || `AI Executive Brief gagal (${res.status})`);
   }
   return res.json();
 }

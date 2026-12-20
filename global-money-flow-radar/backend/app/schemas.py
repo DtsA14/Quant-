@@ -41,6 +41,23 @@ class FundFlowEntryRequest(BaseModel):
     source_url: Optional[str] = Field(None, examples=["https://www.ici.org/research/stats/mmf"])
 
 
+class AIExtractRequest(BaseModel):
+    provider: Literal["deepseek", "openrouter"] = Field(default="deepseek")
+    model: str = Field(default="deepseek-flash", min_length=2, max_length=120)
+    target_type: Literal["both", "flow_override", "fund_flow"] = Field(default="both")
+    text: Optional[str] = Field(None, max_length=20000)
+    query: Optional[str] = Field(None, max_length=300)
+    urls: Optional[List[str]] = Field(None, max_length=3)
+    enable_web_search: bool = Field(default=True)
+
+
+class AIBriefRequest(BaseModel):
+    provider: Literal["deepseek", "openrouter"] = Field(default="deepseek")
+    model: str = Field(default="deepseek-flash", min_length=2, max_length=120)
+    base_currency: Literal["IDR", "USD"] = Field(default="IDR")
+    focus_note: Optional[str] = Field(None, max_length=500)
+
+
 class HealthResponse(BaseModel):
     status: str
     version: str

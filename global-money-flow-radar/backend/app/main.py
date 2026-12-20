@@ -5,9 +5,10 @@ from contextlib import asynccontextmanager
 from datetime import date
 from typing import Any, Dict, List, Literal, Optional
 
-from fastapi import Depends, FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.ai_assistant import fetch_public_news_feed, run_ai_executive_brief, run_ai_extract
 from app.auth import verify_mutation_auth
 from app.cache import cache
 from app.config import settings
@@ -23,7 +24,14 @@ from app.database import (
 )
 from app.radar_engine import build_default_flow_reconciliation, calculate_sbn_bond_math
 from app.scheduler import refresh_and_cache, scheduler, start_scheduler, stop_scheduler
-from app.schemas import BondMathRequest, FlowOverrideRequest, FundFlowEntryRequest, HealthResponse
+from app.schemas import (
+    AIBriefRequest,
+    AIExtractRequest,
+    BondMathRequest,
+    FlowOverrideRequest,
+    FundFlowEntryRequest,
+    HealthResponse,
+)
 from app.ws_live import live_crypto
 
 
@@ -199,6 +207,75 @@ def trigger_refresh(
 @app.get("/api/v1/history", tags=["System"])
 def get_history(limit: int = Query(default=15, ge=1, le=100)) -> List[Dict[str, Any]]:
     return list_snapshot_history(limit=limit)
+
+
+@app.get("/api/v1/news/feed", tags=["AI & News"])
+def get_news_feed(
+    topic: Literal["all", "global", "indonesia", "commodities", "crypto"] = Query(default="all"),
+    q: Optional[str] = Query(default=None, max_length=200),
+) -> Dict[str, Any]:
+    cache_key = f"radar:news:{topic}:{(q or '').strip().lower()[:60]}"
+    cached = cache.get_json(cache_key)
+    if cached:
+        return cached
+    items = fetch_public_news_feed(topic=topic, query=q)
+    payload = {"topic": topic, "query": q, "count": len(items), "items": items}
+    cache.set_json(cache_key, payload, ttl=600)
+    return payload
+
+
+@app.post("/api/v1/ai/extract", tags=["AI & News"])
+def ai_extract_news(
+    req: AIExtractRequest,
+    x_ai_api_key: Optional[str] = Header(default=None, alias="X-AI-Api-Key"),
+    _caller: Optional[Dict[str, Any]] = Depends(verify_mutation_auth),
+) -> Dict[str, Any]:
+    if not x_ai_api_key:
+        raise HTTPException(
+            status_code=400,
+            detail="Header X-AI-Api-Key wajib diisi (BYOK — kunci hanya dipakai per-request dan tidak disimpan di server).",
+        )
+    try:
+        return run_ai_extract(
+            provider=req.provider,
+            api_key=x_ai_api_key,
+            model=req.model,
+            target_type=req.target_type,
+            text=req.text,
+            query=req.query,
+            urls=req.urls,
+            enable_web_search=req.enable_web_search,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
+
+
+@app.post("/api/v1/ai/brief", tags=["AI & News"])
+def ai_executive_brief(
+    req: AIBriefRequest,
+    x_ai_api_key: Optional[str] = Header(default=None, alias="X-AI-Api-Key"),
+    _caller: Optional[Dict[str, Any]] = Depends(verify_mutation_auth),
+) -> Dict[str, Any]:
+    if not x_ai_api_key:
+        raise HTTPException(
+            status_code=400,
+            detail="Header X-AI-Api-Key wajib diisi (BYOK — kunci hanya dipakai per-request dan tidak disimpan di server).",
+        )
+    snap = get_snapshot(base_currency=req.base_currency, force_refresh=False)
+    try:
+        return run_ai_executive_brief(
+            provider=req.provider,
+            api_key=x_ai_api_key,
+            model=req.model,
+            snapshot=snap,
+            focus_note=req.focus_note,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
 
 
 @app.websocket("/ws/live")

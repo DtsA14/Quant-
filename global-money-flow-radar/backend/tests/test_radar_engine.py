@@ -1,7 +1,9 @@
 import unittest
 from datetime import date
 
+from app.ai_assistant import _is_safe_public_url
 from app.radar_engine import (
+    IDX_HSC_BLACKLIST,
     INSTRUMENT_UNIVERSE,
     analyze_instrument,
     calculate_sbn_bond_math,
@@ -11,13 +13,12 @@ from app.radar_engine import (
 
 
 class TestRadarEnginePRDv11(unittest.TestCase):
-    def test_universe_contains_rdpu_and_algo(self) -> None:
+    def test_universe_contains_rdpu_algo_and_deep_research_tickers(self) -> None:
         tickers = {m["ticker"] for m in INSTRUMENT_UNIVERSE}
-        self.assertEqual(len(INSTRUMENT_UNIVERSE), 18)
-        self.assertIn("RDPU_IDR", tickers)
-        self.assertIn("ALGO-USD", tickers)
-        self.assertIn("SGOV", tickers)
-        self.assertIn("ADRO.JK", tickers)
+        self.assertEqual(len(INSTRUMENT_UNIVERSE), 24)
+        for tk in ("RDPU_IDR", "ALGO-USD", "NEAR-USD", "SGOV", "EWT", "ADRO.JK", "TINS.JK", "MDKA.JK", "MEDC.JK", "BBRI.JK"):
+            self.assertIn(tk, tickers)
+        self.assertEqual(len(IDX_HSC_BLACKLIST), 14)
 
     def test_sbn_bond_math_accrued_interest_and_validation(self) -> None:
         res = calculate_sbn_bond_math(
@@ -86,11 +87,12 @@ class TestRadarEnginePRDv11(unittest.TestCase):
         self.assertGreater(adro_after["scores"]["opportunity_score"], adro_before["scores"]["opportunity_score"])
         self.assertNotEqual(adro_after["verdict"], "WAIT — NO VALID ENTRY")
 
-    def test_snapshot_contains_all_prd_v11_sections(self) -> None:
+    def test_snapshot_contains_all_prd_v11_and_official_macro_sections(self) -> None:
         snap = run_demo_mode(base_currency="IDR")
         for key in (
             "macro_plumbing",
             "cftc_cot",
+            "cftc_tff",
             "flow_reconciliation",
             "matrix_4d",
             "indonesia_deep_dive",
@@ -99,10 +101,19 @@ class TestRadarEnginePRDv11(unittest.TestCase):
             "instruments",
         ):
             self.assertIn(key, snap)
-        self.assertIn("sofr_iorb_spread_bps", snap["macro_plumbing"])
+        self.assertIn("sofr_effr_spread_bps", snap["macro_plumbing"])
+        self.assertIn("ofr_fsi", snap["macro_plumbing"])
         self.assertIn("on_rrp", snap["macro_plumbing"])
         self.assertIn("managed_money_3y_index", snap["cftc_cot"]["GOLD"])
-        self.assertEqual(len(snap["instruments"]), 18)
+        self.assertIn("SP500_EMINI", snap["cftc_tff"])
+        self.assertEqual(len(snap["indonesia_deep_dive"]["hsc_blacklist"]), 14)
+        self.assertEqual(len(snap["instruments"]), 24)
+
+    def test_ai_url_ssrf_guard(self) -> None:
+        self.assertFalse(_is_safe_public_url("http://127.0.0.1:8000/api/v1/health"))
+        self.assertFalse(_is_safe_public_url("http://169.254.169.254/computeMetadata/v1/"))
+        self.assertFalse(_is_safe_public_url("http://localhost/admin"))
+        self.assertFalse(_is_safe_public_url("file:///etc/passwd"))
 
 
 if __name__ == "__main__":
