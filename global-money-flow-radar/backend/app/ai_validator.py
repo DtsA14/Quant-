@@ -340,9 +340,20 @@ def validate_fund_flow_deterministic(
         }
 
     # 2. Sign vs Evidence Quote Consistency Guard (anti-terbalik tanda +/- pada Global Fund Flows)
+    # Gunakan word boundary (\b) agar "withdrew" tidak salah cocok dengan "drew" atau "pushed" dengan "shed".
     q_low = quote.lower()
-    has_out = any(w in q_low for w in ("outflow", "withdrew", "shed", "lost", "redemption", "net sell", "流出", "keluar"))
-    has_in = any(w in q_low for w in ("inflow", "drew", "attracted", "took in", "net buy", "net purchases", "流入", "masuk"))
+    has_out = bool(
+        re.search(
+            r"\b(outflows?|withdrew|withdrawals?|shed|lost|redemptions?|net\s+sell|net\s+sales|keluar|dilepas)\b|流出",
+            q_low,
+        )
+    )
+    has_in = bool(
+        re.search(
+            r"\b(inflows?|drew|attracted|took\s+in|net\s+buy|net\s+purchases?|masuk)\b|流入",
+            q_low,
+        )
+    )
     if has_out and not has_in and net_b > 0:
         reasons.append(f"Inkonsistensi tanda: kutipan menyatakan outflow tapi net_flow_usd_b positif (+${net_b}B).")
     elif has_in and not has_out and net_b < 0:

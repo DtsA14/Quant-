@@ -193,6 +193,39 @@ class TestRadarEnginePRDv11(unittest.TestCase):
         self.assertNotEqual(sign_mismatch_ff["status"], "PASS")
         self.assertTrue(any("tanda" in r.lower() for r in sign_mismatch_ff["reasons"]))
 
+        # Valid outflow quote with negative net_flow_usd_b must PASS
+        valid_outflow_ff = validate_fund_flow_deterministic(
+            {
+                "provider": "LSEG (Lipper)",
+                "dimension": "FLOW",
+                "net_flow_usd_b": -8.1,
+                "source_url": "https://www.reuters.com/markets/",
+                "evidence_quote": "Investors withdrew a net $8.1 billion from US equity funds",
+            },
+            [
+                {"title": "Reuters fund flows 1", "url": "https://www.reuters.com/markets/", "published": "fetched"},
+                {"title": "Bloomberg fund flows 2", "url": "https://www.bloomberg.com/markets/", "published": "fetched"},
+            ],
+        )
+        self.assertEqual(valid_outflow_ff["status"], "PASS")
+
+        # Inverted inflow quote with negative net_flow_usd_b must not PASS
+        inverted_inflow_ff = validate_fund_flow_deterministic(
+            {
+                "provider": "LSEG (Lipper)",
+                "dimension": "FLOW",
+                "net_flow_usd_b": -12.54,
+                "source_url": "https://www.reuters.com/markets/",
+                "evidence_quote": "Technology funds drew $12.54 billion in weekly net purchases",
+            },
+            [
+                {"title": "Reuters fund flows 1", "url": "https://www.reuters.com/markets/", "published": "fetched"},
+                {"title": "Bloomberg fund flows 2", "url": "https://www.bloomberg.com/markets/", "published": "fetched"},
+            ],
+        )
+        self.assertNotEqual(inverted_inflow_ff["status"], "PASS")
+        self.assertTrue(any("tanda" in r.lower() for r in inverted_inflow_ff["reasons"]))
+
         # Conservative gate: both layers must PASS to auto-apply
         self.assertEqual(_combine_decisions("PASS", "PASS"), "PASS")
         self.assertEqual(_combine_decisions("PASS", "QUARANTINE"), "QUARANTINE")
