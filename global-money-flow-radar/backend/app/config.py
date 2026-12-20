@@ -16,6 +16,8 @@ class Settings:
     fred_api_key: str = os.getenv("FRED_API_KEY", "")
     finnhub_api_key: str = os.getenv("FINNHUB_API_KEY", "")
     admin_api_key: str = os.getenv("ADMIN_API_KEY", "")
+    firebase_project_id: str = os.getenv("FIREBASE_PROJECT_ID", "")
+    owner_email: str = os.getenv("OWNER_EMAIL", "")
     database_url: str = os.getenv("DATABASE_URL", "sqlite:///./radar_local.db")
     redis_url: str = os.getenv("REDIS_URL", "redis://localhost:6379/0")
     cache_ttl_seconds: int = int(os.getenv("CACHE_TTL_SECONDS", "300"))

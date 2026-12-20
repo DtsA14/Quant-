@@ -10,6 +10,7 @@
   },
   "dependencies": {
     "chart.js": "^4.6.3",
+    "firebase": "^13.5.1",
     "lucide-react": "^0.460.0",
     "next": "^15.1.0",
     "react": "^19.0.0",

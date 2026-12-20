@@ -1,0 +1,133 @@
+rules_version = '2';
+
+// Assumed Data Model:
+// - Collection flow_overrides (ID: "{uid}_{ticker}") -> fields:
+//   ownerId: string (required, immutable, <= 128), ticker: string (required, <= 32, ^[A-Z0-9._-]+$),
+//   flow_score: number (required, 0..100), flow_20d_status: string (required, POSITIVE|NEUTRAL|NEGATIVE),
+//   fundamental_score: number (optional, 0..100), note: string (required, 3..500),
+//   source_url: string (optional, <= 512, http/https), updatedAt: string (required, <= 40)
+// - Collection fund_flows (ID: auto) -> fields:
+//   ownerId: string (required, immutable, <= 128), provider: string (required, 2..80),
+//   asset_class: string (required, 2..120), period: string (required, 3..60),
+//   dimension: string (required, FLOW|STOCK), net_flow_usd_b: number (required, -10000..10000),
+//   stock_usd_t: number (optional, 0..1000), universe_note: string (required, 3..300),
+//   interpretation: string (required, 3..300), confidence: string (required, HIGH|MEDIUM|LOW),
+//   updatedAt: string (required, <= 40)
+// - Collection checklists (ID: "{userId}") -> fields:
+//   ownerId: string (required, immutable, == userId, <= 128),
+//   checkedIds: list of strings (required, size <= 20, unique), updatedAt: string (required, <= 40)
+//
+// Access Matrix:
+// - flow_overrides -> get/list: owner (resource.data.ownerId == request.auth.uid);
+//   create: owner (request.resource.data.ownerId == request.auth.uid) + schema validation;
+//   update: owner (ownerId immutable) + schema validation; delete: owner
+// - fund_flows -> get/list: owner (resource.data.ownerId == request.auth.uid);
+//   create: owner (request.resource.data.ownerId == request.auth.uid) + schema validation;
+//   update: owner (ownerId immutable) + schema validation; delete: owner
+// - checklists -> get/delete: owner (userId == request.auth.uid);
+//   create: owner (ownerId == userId) + schema validation;
+//   update: owner (ownerId immutable) + schema validation
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isValidUrl(url) {
+      return url is string && url.size() <= 512 && (url.matches("^https://.*") || url.matches("^http://.*"));
+    }
+
+    function isValidFlowOverride(data) {
+      return hasRequiredFields(['ownerId', 'ticker', 'flow_score', 'flow_20d_status', 'note', 'updatedAt'])
+        && hasOnlyAllowedFields(['ownerId', 'ticker', 'flow_score', 'flow_20d_status', 'fundamental_score', 'note', 'source_url', 'updatedAt'])
+        && data.ownerId is string && data.ownerId.size() > 0 && data.ownerId.size() <= 128
+        && data.ticker is string && data.ticker.size() >= 1 && data.ticker.size() <= 32
+        && data.ticker.matches("^[A-Z0-9._-]+$")
+        && data.flow_score is number && data.flow_score >= 0 && data.flow_score <= 100
+        && data.flow_20d_status is string && data.flow_20d_status in ['POSITIVE', 'NEUTRAL', 'NEGATIVE']
+        && (!('fundamental_score' in data) || (data.fundamental_score is number && data.fundamental_score >= 0 && data.fundamental_score <= 100))
+        && data.note is string && data.note.size() >= 3 && data.note.size() <= 500
+        && (!('source_url' in data) || isValidUrl(data.source_url))
+        && data.updatedAt is string && data.updatedAt.size() >= 10 && data.updatedAt.size() <= 40;
+    }
+
+    function isValidFundFlow(data) {
+      return hasRequiredFields(['ownerId', 'provider', 'asset_class', 'period', 'dimension', 'net_flow_usd_b', 'universe_note', 'interpretation', 'confidence', 'updatedAt'])
+        && hasOnlyAllowedFields(['ownerId', 'provider', 'asset_class', 'period', 'dimension', 'net_flow_usd_b', 'stock_usd_t', 'universe_note', 'interpretation', 'confidence', 'updatedAt'])
+        && data.ownerId is string && data.ownerId.size() > 0 && data.ownerId.size() <= 128
+        && data.provider is string && data.provider.size() >= 2 && data.provider.size() <= 80
+        && data.asset_class is string && data.asset_class.size() >= 2 && data.asset_class.size() <= 120
+        && data.period is string && data.period.size() >= 3 && data.period.size() <= 60
+        && data.dimension is string && data.dimension in ['FLOW', 'STOCK']
+        && data.net_flow_usd_b is number && data.net_flow_usd_b >= -10000 && data.net_flow_usd_b <= 10000
+        && (!('stock_usd_t' in data) || (data.stock_usd_t is number && data.stock_usd_t >= 0 && data.stock_usd_t <= 1000))
+        && data.universe_note is string && data.universe_note.size() >= 3 && data.universe_note.size() <= 300
+        && data.interpretation is string && data.interpretation.size() >= 3 && data.interpretation.size() <= 300
+        && data.confidence is string && data.confidence in ['HIGH', 'MEDIUM', 'LOW']
+        && data.updatedAt is string && data.updatedAt.size() >= 10 && data.updatedAt.size() <= 40;
+    }
+
+    function isValidChecklist(data) {
+      return hasRequiredFields(['ownerId', 'checkedIds', 'updatedAt'])
+        && hasOnlyAllowedFields(['ownerId', 'checkedIds', 'updatedAt'])
+        && data.ownerId is string && data.ownerId.size() > 0 && data.ownerId.size() <= 128
+        && data.checkedIds is list && data.checkedIds.size() <= 12
+        && data.checkedIds.hasOnly(['m1', 'm2', 'm3', 'm4', 'm5', 'm6', 'm7', 'm8', 'm9', 'm10', 'm11', 'm12'])
+        && data.checkedIds.toSet().size() == data.checkedIds.size()
+        && data.updatedAt is string && data.updatedAt.size() >= 10 && data.updatedAt.size() <= 40;
+    }
+
+    match /flow_overrides/{overrideId} {
+      allow get, list: if isAuthenticated() && resource.data.ownerId == request.auth.uid;
+      allow create: if isAuthenticated()
+        && request.resource.data.ownerId == request.auth.uid
+        && overrideId == request.auth.uid + '_' + request.resource.data.ticker
+        && isValidFlowOverride(request.resource.data);
+      allow update: if isAuthenticated()
+        && resource.data.ownerId == request.auth.uid
+        && overrideId == request.auth.uid + '_' + resource.data.ticker
+        && areImmutableFieldsUnchanged(['ownerId', 'ticker'])
+        && isValidFlowOverride(request.resource.data);
+      allow delete: if isAuthenticated() && resource.data.ownerId == request.auth.uid;
+    }
+
+    match /fund_flows/{entryId} {
+      allow get, list: if isAuthenticated() && resource.data.ownerId == request.auth.uid;
+      allow create: if isAuthenticated()
+        && request.resource.data.ownerId == request.auth.uid
+        && isValidFundFlow(request.resource.data);
+      allow update: if isAuthenticated()
+        && resource.data.ownerId == request.auth.uid
+        && areImmutableFieldsUnchanged(['ownerId'])
+        && isValidFundFlow(request.resource.data);
+      allow delete: if isAuthenticated() && resource.data.ownerId == request.auth.uid;
+    }
+
+    match /checklists/{userId} {
+      allow get, delete: if isOwner(userId);
+      allow create: if isOwner(userId)
+        && request.resource.data.ownerId == userId
+        && isValidChecklist(request.resource.data);
+      allow update: if isOwner(userId)
+        && areImmutableFieldsUnchanged(['ownerId'])
+        && isValidChecklist(request.resource.data);
+    }
+  }
+}

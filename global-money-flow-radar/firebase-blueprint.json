@@ -1,0 +1,152 @@
+{
+  "entities": {
+    "FlowOverride": {
+      "title": "IDX & Asset Flow Override",
+      "description": "User-owned manual or worker-submitted 20D foreign/fund flow override for a tradable universe ticker.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owner",
+          "maxLength": 128
+        },
+        "ticker": {
+          "type": "string",
+          "description": "Universe ticker symbol (e.g. ADRO.JK, VGK)",
+          "maxLength": 32,
+          "pattern": "^[A-Z0-9._-]+$"
+        },
+        "flow_score": {
+          "type": "number",
+          "description": "Deterministic flow score 0-100"
+        },
+        "flow_20d_status": {
+          "type": "string",
+          "description": "20-day flow direction: POSITIVE, NEUTRAL, or NEGATIVE",
+          "maxLength": 16
+        },
+        "fundamental_score": {
+          "type": "number",
+          "description": "Optional fundamental score 0-100"
+        },
+        "note": {
+          "type": "string",
+          "description": "Evidence note for the flow override",
+          "maxLength": 500
+        },
+        "source_url": {
+          "type": "string",
+          "description": "Optional source URL",
+          "maxLength": 512
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "ISO-8601 UTC timestamp of last update",
+          "maxLength": 40
+        }
+      },
+      "required": ["ownerId", "ticker", "flow_score", "flow_20d_status", "note", "updatedAt"]
+    },
+    "FundFlowEntry": {
+      "title": "Weekly Institutional Fund Flow Entry",
+      "description": "User-owned weekly BofA EPFR / LSEG Lipper / ICI fund flow reconciliation entry.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owner",
+          "maxLength": 128
+        },
+        "provider": {
+          "type": "string",
+          "description": "Provider name (e.g. BofA (EPFR), LSEG / Reuters (Lipper), ICI)",
+          "maxLength": 80
+        },
+        "asset_class": {
+          "type": "string",
+          "description": "Asset class or region label",
+          "maxLength": 120
+        },
+        "period": {
+          "type": "string",
+          "description": "Measurement period label",
+          "maxLength": 60
+        },
+        "dimension": {
+          "type": "string",
+          "description": "FLOW or STOCK",
+          "maxLength": 16
+        },
+        "net_flow_usd_b": {
+          "type": "number",
+          "description": "Weekly net flow in USD billions"
+        },
+        "stock_usd_t": {
+          "type": "number",
+          "description": "Optional stock/AUM in USD trillions"
+        },
+        "universe_note": {
+          "type": "string",
+          "description": "Fund universe methodology note",
+          "maxLength": 300
+        },
+        "interpretation": {
+          "type": "string",
+          "description": "Analytical interpretation",
+          "maxLength": 300
+        },
+        "confidence": {
+          "type": "string",
+          "description": "HIGH, MEDIUM, or LOW",
+          "maxLength": 16
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "ISO-8601 UTC timestamp",
+          "maxLength": 40
+        }
+      },
+      "required": ["ownerId", "provider", "asset_class", "period", "dimension", "net_flow_usd_b", "universe_note", "interpretation", "confidence", "updatedAt"]
+    },
+    "MonitoringChecklist": {
+      "title": "User Monitoring Checklist",
+      "description": "User-owned daily/weekly/monthly research discipline checklist state.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owner",
+          "maxLength": 128
+        },
+        "checkedIds": {
+          "type": "array",
+          "description": "List of checked item IDs (m1..m12)",
+          "items": {
+            "type": "string",
+            "maxLength": 16
+          }
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "ISO-8601 UTC timestamp",
+          "maxLength": 40
+        }
+      },
+      "required": ["ownerId", "checkedIds", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/flow_overrides/{overrideId}": {
+      "schema": "FlowOverride",
+      "description": "Owner-scoped IDX and asset flow overrides persisted in Firestore Enterprise"
+    },
+    "/fund_flows/{entryId}": {
+      "schema": "FundFlowEntry",
+      "description": "Owner-scoped weekly BofA/LSEG/ICI fund flow reconciliation records"
+    },
+    "/checklists/{userId}": {
+      "schema": "MonitoringChecklist",
+      "description": "Owner-scoped daily/weekly/monthly monitoring checklist state"
+    }
+  }
+}

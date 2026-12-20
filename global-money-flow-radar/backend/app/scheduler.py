@@ -43,17 +43,23 @@ def build_radar_snapshot(base_currency: str = "IDR") -> Dict[str, Any]:
             custom_fund_flows=custom_fund_flows if custom_fund_flows else None,
         )
 
-    # LIVE MODE
-    macro = fetch_fred_macro(settings.fred_api_key or None)
-    stablecoins = fetch_defillama_stablecoins()
-    cot = fetch_cftc_cot_disaggregated()
+    # LIVE MODE (eksekusi paralel agar seluruh sumber selesai ~8-10 detik)
+    from concurrent.futures import ThreadPoolExecutor
 
     all_tickers = sorted(
         {m["ticker"] for m in INSTRUMENT_UNIVERSE if not m.get("is_parameter_benchmark")}
         | {m["benchmark"] for m in INSTRUMENT_UNIVERSE if m.get("benchmark")}
-        | {"IDR=X", "DX-Y.NYB"}
+        | {"IDR=X", "DX-Y.NYB", "^TNX", "^IRX", "^FVX"}
     )
-    ohlcv = fetch_ohlcv_yfinance(all_tickers, period="1y")
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        f_macro = pool.submit(fetch_fred_macro, settings.fred_api_key or None)
+        f_sc = pool.submit(fetch_defillama_stablecoins)
+        f_cot = pool.submit(fetch_cftc_cot_disaggregated)
+        f_ohlcv = pool.submit(fetch_ohlcv_yfinance, all_tickers, "1y")
+        macro = f_macro.result()
+        stablecoins = f_sc.result()
+        cot = f_cot.result()
+        ohlcv = f_ohlcv.result()
 
     usdidr_rate = float(ohlcv["IDR=X"]["Close"].iloc[-1]) if "IDR=X" in ohlcv else 18448.0
     dxy_val = float(ohlcv["DX-Y.NYB"]["Close"].iloc[-1]) if "DX-Y.NYB" in ohlcv else None
@@ -85,17 +91,48 @@ def build_radar_snapshot(base_currency: str = "IDR") -> Dict[str, Any]:
         foreign_mom_change_idr_t=27.06,
     )
 
-    macro_plumbing: Dict[str, Any] = {**macro, "stablecoin_mcap": stablecoins}
+    macro_plumbing: Dict[str, Any] = {
+        k: v for k, v in macro.items() if isinstance(v, dict) and v.get("value") is not None
+    }
+    macro_plumbing["stablecoin_mcap"] = stablecoins
     today_str = date.today().strftime("%Y-%m-%d")
-    if "sofr" in macro and "iorb" in macro and isinstance(macro["sofr"], dict) and isinstance(macro["iorb"], dict):
-        if macro["sofr"].get("value") is not None and macro["iorb"].get("value") is not None:
-            spread_bps = round((macro["sofr"]["value"] - macro["iorb"]["value"]) * 100.0, 1)
-            macro_plumbing["sofr_iorb_spread_bps"] = make_provenance_metric(
-                "sofr_iorb_spread_bps", "PRICE_ACTION", "FRED_DERIVED", spread_bps, "BPS", today_str, "https://fred.stlouisfed.org/series/SOFR"
-            )
+
+    # Fallback LIVE Treasury Yield dari Yahoo (^TNX = 10Y, ^IRX = 3M T-Bill) jika FRED timeout
+    if "ust_10y" not in macro_plumbing and "^TNX" in ohlcv:
+        tnx_df = ohlcv["^TNX"]
+        tnx_val = float(tnx_df["Close"].iloc[-1])
+        tnx_prev = float(tnx_df["Close"].iloc[-6]) if len(tnx_df) > 5 else None
+        macro_plumbing["ust_10y"] = make_provenance_metric(
+            "ust_10y", "PRICE_ACTION", "YAHOO_TREASURY", tnx_val, "PERCENT",
+            tnx_df.index[-1].strftime("%Y-%m-%d"), "https://finance.yahoo.com/quote/%5ETNX",
+            weekly_flow=(tnx_val - tnx_prev) if tnx_prev is not None else None,
+        )
+    if "ust_3m" not in macro_plumbing and "^IRX" in ohlcv:
+        irx_df = ohlcv["^IRX"]
+        irx_val = float(irx_df["Close"].iloc[-1])
+        macro_plumbing["ust_3m"] = make_provenance_metric(
+            "ust_3m", "PRICE_ACTION", "YAHOO_TREASURY", irx_val, "PERCENT",
+            irx_df.index[-1].strftime("%Y-%m-%d"), "https://finance.yahoo.com/quote/%5EIRX",
+        )
+    if "curve_10y_2y" not in macro_plumbing and "ust_10y" in macro_plumbing and "ust_3m" in macro_plumbing:
+        c_val = round(macro_plumbing["ust_10y"]["value"] - macro_plumbing["ust_3m"]["value"], 2)
+        macro_plumbing["curve_10y_2y"] = make_provenance_metric(
+            "curve_10y_3m", "PRICE_ACTION", "YAHOO_DERIVED", c_val, "PERCENT",
+            macro_plumbing["ust_10y"]["observation_date"], "https://finance.yahoo.com/quote/%5ETNX",
+        )
+
+    if "sofr" in macro_plumbing and "iorb" in macro_plumbing:
+        spread_bps = round((macro_plumbing["sofr"]["value"] - macro_plumbing["iorb"]["value"]) * 100.0, 1)
+        macro_plumbing["sofr_iorb_spread_bps"] = make_provenance_metric(
+            "sofr_iorb_spread_bps", "PRICE_ACTION", "FRED_DERIVED", spread_bps, "BPS", today_str, "https://fred.stlouisfed.org/series/SOFR"
+        )
     if dxy_val is not None:
-        macro_plumbing["dxy"] = make_provenance_metric("dxy", "PRICE_ACTION", "YAHOO", dxy_val, "INDEX", today_str, "https://finance.yahoo.com/quote/DX-Y.NYB")
-    macro_plumbing["usdidr"] = make_provenance_metric("usdidr", "PRICE_ACTION", "YAHOO", usdidr_rate, "IDR", today_str, "https://finance.yahoo.com/quote/IDR=X")
+        macro_plumbing["dxy"] = make_provenance_metric("dxy", "PRICE_ACTION", "YAHOO", dxy_val, "INDEX", ohlcv["DX-Y.NYB"].index[-1].strftime("%Y-%m-%d"), "https://finance.yahoo.com/quote/DX-Y.NYB")
+    macro_plumbing["usdidr"] = make_provenance_metric(
+        "usdidr", "PRICE_ACTION", "YAHOO", usdidr_rate, "IDR",
+        ohlcv["IDR=X"].index[-1].strftime("%Y-%m-%d") if "IDR=X" in ohlcv else today_str,
+        "https://finance.yahoo.com/quote/IDR=X",
+    )
 
     flow_reconciliation = custom_fund_flows if custom_fund_flows else build_default_flow_reconciliation()
     matrix_4d = build_matrix_4d(macro_plumbing, cot, analyzed, [sbn_fr0103])

@@ -10,15 +10,19 @@ import {
   Calculator,
   Calendar,
   CheckSquare,
+  Cloud,
   Database,
   Info,
   Layers,
+  LogIn,
+  LogOut,
   RefreshCw,
   Shield,
   Sliders,
   Wifi,
   WifiOff,
 } from "lucide-react";
+import { onAuthStateChanged, type User } from "firebase/auth";
 import {
   API_BASE,
   calculateBondMath,
@@ -29,9 +33,21 @@ import {
   submitFundFlowEntry,
   WS_URL,
 } from "@/lib/api";
+import {
+  auth,
+  loadChecklistFromFirestore,
+  loadFlowOverridesFromFirestore,
+  loadFundFlowsFromFirestore,
+  saveChecklistToFirestore,
+  saveFlowOverrideToFirestore,
+  saveFundFlowToFirestore,
+  signInWithGoogle,
+  signOutUser,
+} from "@/lib/firebase";
 import { FlowReconciliationChart, RadarScoresChart } from "@/components/RadarCharts";
 import type {
   BaseCurrency,
+  FlowReconciliationItem,
   HealthStatus,
   InstrumentItem,
   LiveTick,
@@ -125,9 +141,14 @@ export default function HomePage() {
   });
   const [fundMsg, setFundMsg] = useState<string | null>(null);
 
-  // Monitoring checklist state
+  // Monitoring checklist & Firebase Auth / Firestore state
   const [checkedMap, setCheckedMap] = useState<Record<string, boolean>>({});
   const [notifStatus, setNotifStatus] = useState<string>("OFF");
+  const [user, setUser] = useState<User | null>(null);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [isEmbedded, setIsEmbedded] = useState<boolean>(false);
+  const [firestoreSynced, setFirestoreSynced] = useState<boolean>(false);
+  const [userFundFlows, setUserFundFlows] = useState<FlowReconciliationItem[]>([]);
 
   useEffect(() => {
     try {
@@ -136,10 +157,89 @@ export default function HomePage() {
     } catch {
       // ignore localStorage errors
     }
-    if (typeof window !== "undefined" && "Notification" in window) {
-      setNotifStatus(Notification.permission.toUpperCase());
+    if (typeof window !== "undefined") {
+      if ("Notification" in window) {
+        setNotifStatus(Notification.permission.toUpperCase());
+      }
+      try {
+        setIsEmbedded(window.self !== window.top);
+      } catch {
+        setIsEmbedded(true);
+      }
     }
   }, []);
+
+  // Gate all Firestore reads strictly inside onAuthStateChanged
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, async (u) => {
+      setUser(u);
+      setAuthError(null);
+      if (!u) {
+        setFirestoreSynced(false);
+        setUserFundFlows([]);
+        return;
+      }
+      try {
+        const [savedChecklist, savedFlows, savedOverrides] = await Promise.all([
+          loadChecklistFromFirestore(u.uid).catch(() => null),
+          loadFundFlowsFromFirestore(u.uid).catch(() => []),
+          loadFlowOverridesFromFirestore(u.uid).catch(() => []),
+        ]);
+        if (savedChecklist) {
+          const map: Record<string, boolean> = {};
+          for (const id of savedChecklist) map[id] = true;
+          setCheckedMap(map);
+        }
+        if (savedFlows.length > 0) {
+          setUserFundFlows(savedFlows);
+        }
+        // Re-hydrate backend overrides from Firestore after Cloud Run scale-to-zero
+        if (savedOverrides.length > 0) {
+          const idToken = await u.getIdToken();
+          await Promise.all(
+            savedOverrides.map((ov) =>
+              submitFlowOverride(
+                {
+                  ticker: ov.ticker,
+                  flow_score: ov.flow_score,
+                  flow_20d_status: ov.flow_20d_status,
+                  fundamental_score: ov.fundamental_score,
+                  note: ov.note,
+                  source_url: ov.source_url,
+                },
+                idToken
+              ).catch(() => null)
+            )
+          );
+        }
+        setFirestoreSynced(true);
+      } catch (err) {
+        console.error("Firestore sync error:", err);
+      }
+    });
+    return () => unsub();
+  }, []);
+
+  const handleGoogleSignIn = async (): Promise<User | null> => {
+    setAuthError(null);
+    try {
+      const signedUser = await signInWithGoogle();
+      return signedUser;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (
+        msg.includes("popup-blocked") ||
+        msg.includes("popup-closed-by-user") ||
+        msg.includes("cancelled-popup-request") ||
+        msg.includes("unauthorized-domain")
+      ) {
+        setAuthError("Popup sign-in diblokir atau domain sedang propagasi. Buka langsung di tab browser baru.");
+      } else {
+        setAuthError(msg);
+      }
+      return null;
+    }
+  };
 
   const toggleChecklist = (id: string) => {
     setCheckedMap((prev) => {
@@ -148,6 +248,10 @@ export default function HomePage() {
         localStorage.setItem(CHECKLIST_STORAGE_KEY, JSON.stringify(next));
       } catch {
         // ignore
+      }
+      if (user) {
+        const checkedIds = Object.keys(next).filter((k) => next[k]);
+        saveChecklistToFirestore(user.uid, checkedIds).catch(() => null);
       }
       return next;
     });
@@ -159,6 +263,9 @@ export default function HomePage() {
       localStorage.removeItem(CHECKLIST_STORAGE_KEY);
     } catch {
       // ignore
+    }
+    if (user) {
+      saveChecklistToFirestore(user.uid, []).catch(() => null);
     }
   };
 
@@ -295,8 +402,16 @@ export default function HomePage() {
     e.preventDefault();
     setFlowMsg(null);
     try {
-      await submitFlowOverride(flowForm);
-      setFlowMsg(`Override ${flowForm.ticker} tersimpan! Skor & Gatekeeper Verdict diperbarui.`);
+      const activeUser = user || (await handleGoogleSignIn());
+      if (!activeUser) {
+        setFlowMsg("Sign in dengan Google diperlukan untuk menyimpan override.");
+        return;
+      }
+      const idToken = await activeUser.getIdToken();
+      await saveFlowOverrideToFirestore(activeUser.uid, flowForm);
+      await submitFlowOverride(flowForm, idToken);
+      setFirestoreSynced(true);
+      setFlowMsg(`Override ${flowForm.ticker} tersimpan permanen ke Firestore & Gatekeeper Verdict diperbarui!`);
       await loadData(true);
     } catch (err) {
       setFlowMsg(err instanceof Error ? err.message : "Gagal menyimpan override");
@@ -307,8 +422,17 @@ export default function HomePage() {
     e.preventDefault();
     setFundMsg(null);
     try {
-      await submitFundFlowEntry(fundForm);
-      setFundMsg(`Entri ${fundForm.provider} (${fundForm.asset_class}) tersimpan!`);
+      const activeUser = user || (await handleGoogleSignIn());
+      if (!activeUser) {
+        setFundMsg("Sign in dengan Google diperlukan untuk menyimpan fund flow.");
+        return;
+      }
+      const idToken = await activeUser.getIdToken();
+      await saveFundFlowToFirestore(activeUser.uid, fundForm);
+      setUserFundFlows((prev) => [...prev, fundForm]);
+      await submitFundFlowEntry(fundForm, idToken).catch(() => null);
+      setFirestoreSynced(true);
+      setFundMsg(`Entri ${fundForm.provider} (${fundForm.asset_class}) tersimpan permanen ke Firestore!`);
       await loadData(true);
     } catch (err) {
       setFundMsg(err instanceof Error ? err.message : "Gagal menyimpan fund flow");
@@ -399,8 +523,49 @@ export default function HomePage() {
               <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
               Refresh
             </button>
+
+            {user ? (
+              <div className="flex items-center gap-1.5">
+                <span className="hidden md:inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-mono bg-emerald-500/10 text-emerald-300 border border-emerald-500/30">
+                  <Cloud className="w-3.5 h-3.5" />
+                  {firestoreSynced ? "Firestore Synced" : user.email?.split("@")[0]}
+                </span>
+                <button
+                  onClick={() => signOutUser()}
+                  title={`Sign out (${user.email})`}
+                  className="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-700 flex items-center gap-1"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  Out
+                </button>
+              </div>
+            ) : (
+              <button
+                onClick={handleGoogleSignIn}
+                className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/40 flex items-center gap-1.5"
+              >
+                <LogIn className="w-3.5 h-3.5" />
+                Sign In
+              </button>
+            )}
           </div>
         </div>
+
+        {(authError || (isEmbedded && !user)) && (
+          <div className="border-t border-amber-500/30 bg-amber-950/30">
+            <div className="max-w-7xl mx-auto px-4 py-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-amber-200">
+              <span>{authError || "Untuk Google Sign-In & sinkronisasi Firestore, buka langsung di browser utama."}</span>
+              <a
+                href={typeof window !== "undefined" ? window.location.href : "https://money-flow-radar.cloud.run"}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="font-mono font-bold underline text-amber-300 hover:text-white"
+              >
+                Open in Browser to Sign In
+              </a>
+            </div>
+          </div>
+        )}
 
         {/* PLUMBING STRESS KPI STRIP */}
         {snapshot?.macro_plumbing && (
@@ -707,23 +872,34 @@ export default function HomePage() {
                 </span>
               </div>
 
-              {snapshot.flow_reconciliation && snapshot.flow_reconciliation.length > 0 && (
-                <>
-                  <FlowReconciliationChart items={snapshot.flow_reconciliation} />
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-left text-xs border-collapse">
-                      <thead>
-                        <tr className="border-b border-slate-800 text-slate-400 font-mono text-[10px] uppercase">
-                          <th className="py-2.5 px-2.5">Provider</th>
-                          <th className="py-2.5 px-2.5">Kelas Aset</th>
-                          <th className="py-2.5 px-2.5">Dimensi</th>
-                          <th className="py-2.5 px-2.5">Weekly Flow / Stock</th>
-                          <th className="py-2.5 px-2.5">Universe &amp; Interpretasi</th>
-                          <th className="py-2.5 px-2.5">Conf</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-800/70">
-                        {snapshot.flow_reconciliation.map((r, idx) => (
+              {(() => {
+                const combinedFlows = [
+                  ...(snapshot.flow_reconciliation || []),
+                  ...userFundFlows.filter(
+                    (uf) =>
+                      !(snapshot.flow_reconciliation || []).some(
+                        (sf) => sf.provider === uf.provider && sf.asset_class === uf.asset_class && sf.period === uf.period
+                      )
+                  ),
+                ];
+                if (combinedFlows.length === 0) return null;
+                return (
+                  <>
+                    <FlowReconciliationChart items={combinedFlows} />
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left text-xs border-collapse">
+                        <thead>
+                          <tr className="border-b border-slate-800 text-slate-400 font-mono text-[10px] uppercase">
+                            <th className="py-2.5 px-2.5">Provider</th>
+                            <th className="py-2.5 px-2.5">Kelas Aset</th>
+                            <th className="py-2.5 px-2.5">Dimensi</th>
+                            <th className="py-2.5 px-2.5">Weekly Flow / Stock</th>
+                            <th className="py-2.5 px-2.5">Universe &amp; Interpretasi</th>
+                            <th className="py-2.5 px-2.5">Conf</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-800/70">
+                          {combinedFlows.map((r, idx) => (
                           <tr key={`${r.provider}-${r.asset_class}-${idx}`} className="hover:bg-slate-900/60">
                             <td className="py-2.5 px-2.5 font-mono font-bold text-cyan-300">{r.provider}</td>
                             <td className="py-2.5 px-2.5 font-semibold text-white">
@@ -760,7 +936,8 @@ export default function HomePage() {
                     </table>
                   </div>
                 </>
-              )}
+                );
+              })()}
             </div>
 
             {/* Structured Weekly Fund Flow Ingestion Form (PRD §9) */}

@@ -299,20 +299,17 @@ def trading_days_stale(obs_date_str: str, ref_date: Optional[date] = None) -> Tu
 # 3. LIVE DATA FETCHERS (FRED, DEFILLAMA, CFTC SOCRATA, YFINANCE)
 # ==============================================================================
 
-def fetch_fred_macro(api_key: Optional[str]) -> Dict[str, Any]:
-    """Menarik seri makro & pipa likuiditas AS dari FRED API resmi."""
-    results: Dict[str, Any] = {}
-    if not api_key or requests is None:
-        return {
-            "_status": "SKIPPED_NO_API_KEY",
-            "_note": "Set environment variable FRED_API_KEY untuk menarik data FRED live.",
-        }
-
-    base_url = "https://api.stlouisfed.org/fred/series/observations"
-    for key, (series_id, unit, dim) in FRED_SERIES.items():
-        try:
+def _fetch_single_fred(
+    key: str,
+    series_id: str,
+    unit: str,
+    dim: str,
+    api_key: Optional[str],
+) -> Tuple[str, Dict[str, Any]]:
+    try:
+        if api_key:
             resp = requests.get(
-                base_url,
+                "https://api.stlouisfed.org/fred/series/observations",
                 params={
                     "series_id": series_id,
                     "api_key": api_key,
@@ -320,29 +317,74 @@ def fetch_fred_macro(api_key: Optional[str]) -> Dict[str, Any]:
                     "sort_order": "desc",
                     "limit": 10,
                 },
-                timeout=15,
+                timeout=12,
             )
             resp.raise_for_status()
-            obs = [o for o in resp.json().get("observations", []) if o.get("value") not in (".", None, "")]
+            obs = [
+                (o["date"], float(o["value"]))
+                for o in resp.json().get("observations", [])
+                if o.get("value") not in (".", None, "")
+            ]
             if not obs:
-                continue
-            latest = obs[0]
-            val = float(latest["value"])
-            prev_val = float(obs[5]["value"]) if len(obs) > 5 else None
-            weekly_chg = (val - prev_val) if prev_val is not None else None
-            results[key] = make_provenance_metric(
-                metric_id=key,
-                dimension=dim,
-                provider="FRED",
-                value=val,
-                unit=unit,
-                observation_date=latest["date"],
-                source_url=f"https://fred.stlouisfed.org/series/{series_id}",
-                weekly_flow=weekly_chg,
-                max_stale_days=7,
+                return key, {"error": "empty observations", "is_stale": True}
+            latest_date, val = obs[0]
+            prev_val = obs[5][1] if len(obs) > 5 else None
+        else:
+            # Endpoint CSV publik resmi FRED (gratis tanpa API key; timeout cepat agar tidak menghambat live refresh)
+            start_dt = (date.today() - timedelta(days=45)).strftime("%Y-%m-%d")
+            resp = requests.get(
+                "https://fred.stlouisfed.org/graph/fredgraph.csv",
+                params={"id": series_id, "cosd": start_dt},
+                headers={"User-Agent": "Mozilla/5.0 (compatible; GlobalMoneyFlowRadar/1.1)"},
+                timeout=5,
             )
-        except Exception as exc:
-            results[key] = {"error": str(exc), "is_stale": True}
+            resp.raise_for_status()
+            lines = [ln.strip() for ln in resp.text.splitlines()[1:] if ln.strip()]
+            parsed: List[Tuple[str, float]] = []
+            for ln in lines:
+                parts = ln.split(",")
+                if len(parts) >= 2 and parts[1] not in ("", "."):
+                    try:
+                        parsed.append((parts[0][:10], float(parts[1])))
+                    except ValueError:
+                        continue
+            if not parsed:
+                return key, {"error": "empty fredgraph csv", "is_stale": True}
+            latest_date, val = parsed[-1]
+            prev_val = parsed[-6][1] if len(parsed) > 5 else None
+
+        weekly_chg = (val - prev_val) if prev_val is not None else None
+        return key, make_provenance_metric(
+            metric_id=key,
+            dimension=dim,
+            provider="FRED" if api_key else "FRED_PUBLIC_CSV",
+            value=val,
+            unit=unit,
+            observation_date=latest_date,
+            source_url=f"https://fred.stlouisfed.org/series/{series_id}",
+            weekly_flow=weekly_chg,
+            max_stale_days=10,
+        )
+    except Exception as exc:
+        return key, {"error": str(exc), "is_stale": True}
+
+
+def fetch_fred_macro(api_key: Optional[str]) -> Dict[str, Any]:
+    """Menarik 10 seri makro & pipa likuiditas AS dari FRED (API resmi jika ada key, otomatis fallback ke FRED Public CSV)."""
+    if requests is None:
+        return {"_status": "SKIPPED_NO_REQUESTS"}
+
+    from concurrent.futures import ThreadPoolExecutor
+
+    results: Dict[str, Any] = {}
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        futures = [
+            pool.submit(_fetch_single_fred, key, series_id, unit, dim, api_key)
+            for key, (series_id, unit, dim) in FRED_SERIES.items()
+        ]
+        for fut in futures:
+            k, v = fut.result()
+            results[k] = v
     return results
 
 
@@ -497,26 +539,31 @@ def fetch_ohlcv_http_single(ticker: str, period: str = "1y") -> Optional[pd.Data
 
 
 def fetch_ohlcv_yfinance(tickers: List[str], period: str = "1y") -> Dict[str, pd.DataFrame]:
-    """Menarik data OHLCV harian 1 tahun (HTTP ringan utama agar aman di Cloud Run, fallback yfinance)."""
-    data_map: Dict[str, pd.DataFrame] = {}
-    for tk in tickers:
+    """Menarik data OHLCV harian 1 tahun secara paralel (HTTP ringan utama agar aman di Cloud Run, fallback yfinance)."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    def _one(tk: str) -> Tuple[str, Optional[pd.DataFrame]]:
         df = fetch_ohlcv_http_single(tk, period=period)
         if df is not None:
-            data_map[tk] = df
-            continue
+            return tk, df
         if yf is None:
-            continue
+            return tk, None
         try:
             df_yf = yf.download(tk, period=period, interval="1d", progress=False, auto_adjust=True)
             if df_yf is None or df_yf.empty:
-                continue
+                return tk, None
             if isinstance(df_yf.columns, pd.MultiIndex):
                 df_yf.columns = df_yf.columns.get_level_values(0)
             df_yf = df_yf[["Open", "High", "Low", "Close", "Volume"]].dropna()
-            if len(df_yf) >= 30:
-                data_map[tk] = df_yf
+            return tk, (df_yf if len(df_yf) >= 30 else None)
         except Exception:
-            continue
+            return tk, None
+
+    data_map: Dict[str, pd.DataFrame] = {}
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        for tk, df in pool.map(_one, tickers):
+            if df is not None:
+                data_map[tk] = df
     return data_map
 
 

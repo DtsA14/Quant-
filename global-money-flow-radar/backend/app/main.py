@@ -1,12 +1,14 @@
 from __future__ import annotations
 
+import asyncio
 from contextlib import asynccontextmanager
 from datetime import date
 from typing import Any, Dict, List, Literal, Optional
 
-from fastapi import FastAPI, Header, HTTPException, Query, WebSocket, WebSocketDisconnect
+from fastapi import Depends, FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.auth import verify_mutation_auth
 from app.cache import cache
 from app.config import settings
 from app.database import (
@@ -25,22 +27,16 @@ from app.schemas import BondMathRequest, FlowOverrideRequest, FundFlowEntryReque
 from app.ws_live import live_crypto
 
 
-def _verify_admin_key(x_api_key: Optional[str]) -> None:
-    """Jika ADMIN_API_KEY diset di environment, wajibkan header X-API-Key pada endpoint mutasi."""
-    if settings.admin_api_key and x_api_key != settings.admin_api_key:
-        raise HTTPException(status_code=401, detail="Unauthorized: X-API-Key tidak valid.")
-
-
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     init_db()
-    try:
-        refresh_and_cache(settings.default_base_currency)
-    except Exception:
-        pass
+    # Warm-up snapshot di background agar startup TCP probe Cloud Run langsung lolos (<1 detik)
+    warmup_task = asyncio.create_task(asyncio.to_thread(refresh_and_cache, settings.default_base_currency))
     start_scheduler()
     await live_crypto.start()
     yield
+    if not warmup_task.done():
+        warmup_task.cancel()
     await live_crypto.stop()
     stop_scheduler()
 
@@ -152,9 +148,8 @@ def list_flow_overrides() -> Dict[str, Dict[str, Any]]:
 @app.post("/api/v1/flows/override", tags=["Flows"])
 def save_flow_override(
     req: FlowOverrideRequest,
-    x_api_key: Optional[str] = Header(default=None),
+    _caller: Optional[Dict[str, Any]] = Depends(verify_mutation_auth),
 ) -> Dict[str, Any]:
-    _verify_admin_key(x_api_key)
     saved = upsert_flow_override(
         ticker=req.ticker.upper(),
         flow_score=req.flow_score,
@@ -180,9 +175,8 @@ def get_fund_flows() -> List[Dict[str, Any]]:
 @app.post("/api/v1/fund-flows", tags=["Flows"])
 def create_fund_flow(
     req: FundFlowEntryRequest,
-    x_api_key: Optional[str] = Header(default=None),
+    _caller: Optional[Dict[str, Any]] = Depends(verify_mutation_auth),
 ) -> Dict[str, Any]:
-    _verify_admin_key(x_api_key)
     saved = add_fund_flow_entry(req.model_dump())
     cache.invalidate_prefix("radar:snapshot:")
     return {"status": "saved", "entry": saved}
@@ -191,9 +185,8 @@ def create_fund_flow(
 @app.post("/api/v1/refresh", tags=["System"])
 def trigger_refresh(
     base_currency: Literal["IDR", "USD"] = Query(default="IDR"),
-    x_api_key: Optional[str] = Header(default=None),
+    _caller: Optional[Dict[str, Any]] = Depends(verify_mutation_auth),
 ) -> Dict[str, Any]:
-    _verify_admin_key(x_api_key)
     snap = refresh_and_cache(base_currency=base_currency)
     return {
         "status": "refreshed",

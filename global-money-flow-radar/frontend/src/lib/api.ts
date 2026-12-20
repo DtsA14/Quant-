@@ -55,31 +55,45 @@ export async function calculateBondMath(payload: {
   return res.json();
 }
 
-export async function submitFlowOverride(payload: {
-  ticker: string;
-  flow_score: number;
-  flow_20d_status: "POSITIVE" | "NEUTRAL" | "NEGATIVE";
-  fundamental_score?: number;
-  note: string;
-  source_url?: string;
-}): Promise<{ status: string }> {
+export async function submitFlowOverride(
+  payload: {
+    ticker: string;
+    flow_score: number;
+    flow_20d_status: "POSITIVE" | "NEUTRAL" | "NEGATIVE";
+    fundamental_score?: number;
+    note: string;
+    source_url?: string;
+  },
+  idToken?: string
+): Promise<{ status: string }> {
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (idToken) headers.Authorization = `Bearer ${idToken}`;
   const res = await fetch(`${API_BASE}/api/v1/flows/override`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers,
     body: JSON.stringify(payload),
   });
-  if (!res.ok) throw new Error(`Gagal menyimpan flow override (${res.status})`);
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: `HTTP ${res.status}` }));
+    throw new Error(err.detail || `Gagal menyimpan flow override (${res.status})`);
+  }
   return res.json();
 }
 
 export async function submitFundFlowEntry(
-  payload: Omit<FlowReconciliationItem, "source_url"> & { source_url?: string }
+  payload: Omit<FlowReconciliationItem, "source_url"> & { source_url?: string },
+  idToken?: string
 ): Promise<{ status: string }> {
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (idToken) headers.Authorization = `Bearer ${idToken}`;
   const res = await fetch(`${API_BASE}/api/v1/fund-flows`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers,
     body: JSON.stringify(payload),
   });
-  if (!res.ok) throw new Error(`Gagal menyimpan entri fund flow (${res.status})`);
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: `HTTP ${res.status}` }));
+    throw new Error(err.detail || `Gagal menyimpan entri fund flow (${res.status})`);
+  }
   return res.json();
 }
