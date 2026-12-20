@@ -92,7 +92,7 @@ export function AIStudioTab({
   const [briefError, setBriefError] = useState<string | null>(null);
 
   // News & Research Extractor state
-  const [query, setQuery] = useState("IHSG foreign flow net buy net sell ADRO BBCA BMRI MSCI");
+  const [query, setQuery] = useState('("BBCA" OR "BMRI" OR "BBRI" OR "ADRO" OR "INCO") ("net buy" OR "net sell" OR "asing")');
   const [urlInput, setUrlInput] = useState("");
   const [pasteText, setPasteText] = useState("");
   const [enableWebSearch, setEnableWebSearch] = useState(true);
@@ -394,6 +394,22 @@ export function AIStudioTab({
           <p className="p-2.5 rounded-lg bg-slate-900 border border-cyan-500/40 text-cyan-200 text-xs font-mono">
             {autoMsg}
           </p>
+        )}
+
+        {autoStatus?.last_run?.task_summaries && autoStatus.last_run.task_summaries.length > 0 && (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 text-xs">
+            {autoStatus.last_run.task_summaries.map((ts, i) => (
+              <div key={i} className="p-3 rounded-lg bg-slate-900/70 border border-slate-800 space-y-1">
+                <div className="flex items-center justify-between font-mono text-[10px]">
+                  <span className="font-bold text-cyan-300">{ts.task}</span>
+                  <span className="text-slate-400">
+                    Sitasi: {ts.citations_count ?? 0} &bull; Ekstrak: {(ts.extracted_overrides ?? 0) + (ts.extracted_fund_flows ?? 0)}
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-300 leading-relaxed">{ts.summary}</p>
+              </div>
+            ))}
+          </div>
         )}
 
         {/* Quarantine Queue & Validator Audit Log Tabs */}
@@ -702,7 +718,7 @@ export function AIStudioTab({
               <button
                 type="button"
                 onClick={() => {
-                  setQuery("IHSG asing net buy net sell BBCA BMRI BBRI ADRO INCO TINS MDKA MEDC hari ini");
+                  setQuery('("BBCA" OR "BMRI" OR "BBRI" OR "ADRO" OR "INCO") ("net buy" OR "net sell" OR "asing")');
                   setTargetType("flow_override");
                   setEnableWebSearch(true);
                 }}
@@ -713,7 +729,7 @@ export function AIStudioTab({
               <button
                 type="button"
                 onClick={() => {
-                  setQuery("BofA EPFR Lipper weekly global equity bond gold crypto fund flows ICI money market");
+                  setQuery('("Lipper" OR "EPFR" OR "BofA" OR "ICI") ("fund flows" OR "equity funds" OR "money market")');
                   setTargetType("fund_flow");
                   setEnableWebSearch(true);
                 }}

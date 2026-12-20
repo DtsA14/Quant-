@@ -396,7 +396,7 @@ def run_validated_auto_pipeline(
             (
                 "BEI Foreign Flow & Indonesia Macro",
                 "flow_override",
-                "IHSG asing net buy net sell BBCA BMRI BBRI ADRO INCO TINS MDKA MEDC hari ini",
+                '("BBCA" OR "BMRI" OR "BBRI" OR "ADRO" OR "INCO") ("net buy" OR "net sell" OR "asing")',
             )
         )
     if mode in ("weekly", "full"):
@@ -404,7 +404,7 @@ def run_validated_auto_pipeline(
             (
                 "Global Fund Flows (EPFR / Lipper / ICI)",
                 "fund_flow",
-                "BofA EPFR Lipper weekly global equity bond gold crypto fund flows ICI money market",
+                '("Lipper" OR "EPFR" OR "BofA" OR "ICI") ("fund flows" OR "equity funds" OR "money market")',
             )
         )
 

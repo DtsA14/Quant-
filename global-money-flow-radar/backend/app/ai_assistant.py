@@ -209,6 +209,46 @@ def _extract_json_block(content: str) -> Dict[str, Any]:
     return {"raw_text": raw}
 
 
+def _deepseek_tools_search(api_key: str, query: str, count: int = 6) -> List[Dict[str, Any]]:
+    """Memanggil DeepSeek Search API resmi (/v1/tools/search) dengan need_content=True."""
+    if requests is None or not api_key or not query.strip():
+        return []
+    try:
+        resp = requests.post(
+            "https://api.deepseek.com/v1/tools/search",
+            headers={"Authorization": f"Bearer {api_key.strip()}", "Content-Type": "application/json"},
+            json={"query": query.strip()[:400], "count": count, "need_content": True},
+            timeout=25,
+        )
+        if not resp.ok:
+            return []
+        return resp.json().get("results") or []
+    except Exception:
+        return []
+
+
+def _deepseek_tools_fetch(api_key: str, url: str) -> Optional[Dict[str, str]]:
+    """Memanggil DeepSeek Fetch API resmi (/v1/tools/fetch) untuk mengambil halaman publik dalam Markdown bersih."""
+    if requests is None or not api_key or not _is_safe_public_url(url):
+        return None
+    try:
+        resp = requests.post(
+            "https://api.deepseek.com/v1/tools/fetch",
+            headers={"Authorization": f"Bearer {api_key.strip()}", "Content-Type": "application/json"},
+            json={"url": url.strip()},
+            timeout=25,
+        )
+        if not resp.ok:
+            return None
+        data = resp.json()
+        content = (data.get("content") or "").strip()
+        if not content:
+            return None
+        return {"url": url, "title": str(data.get("title") or url), "text": content[:7000]}
+    except Exception:
+        return None
+
+
 def _call_llm_provider(
     provider: Literal["deepseek", "openrouter"],
     api_key: str,
@@ -235,20 +275,25 @@ def _call_llm_provider(
             "Authorization": f"Bearer {key}",
             "Content-Type": "application/json",
         }
-        # Jika web search aktif pada DeepSeek, coba Responses API dengan native server-side web_search/web_fetch dulu;
-        # jika model/akun belum mendukung endpoint Responses, otomatis fallback ke /v1/chat/completions.
+        # Resmi DeepSeek Docs: deepseek-flash menggunakan tool `deepseek_web_search` & `deepseek_read_url`
+        # pada endpoint https://api.deepseek.com/responses (server-side, tanpa biaya per-call!).
         if enable_web_search:
             try:
+                tools = (
+                    [{"type": "web_search"}]
+                    if "v4-pro" in chosen_model
+                    else [{"type": "deepseek_web_search"}, {"type": "deepseek_read_url"}]
+                )
                 r_resp = requests.post(
-                    "https://api.deepseek.com/v1/responses",
+                    "https://api.deepseek.com/responses",
                     headers=headers,
                     json={
                         "model": chosen_model,
                         "instructions": system_prompt,
                         "input": user_prompt,
-                        "tools": [{"type": "web_search"}, {"type": "web_fetch"}],
+                        "tools": tools,
                     },
-                    timeout=55,
+                    timeout=60,
                 )
                 if r_resp.ok:
                     data = r_resp.json()
@@ -289,7 +334,6 @@ def _call_llm_provider(
             timeout=50,
         )
         if not resp.ok:
-            # Fallback sekali jika model lama/alias ditolak atau json_object tidak didukung
             err_body = resp.text[:400]
             raise RuntimeError(f"DeepSeek API error ({resp.status_code}): {err_body}")
         data = resp.json()
@@ -330,7 +374,6 @@ def _call_llm_provider(
         timeout=55,
     )
     if not resp.ok and expect_json and resp.status_code == 400:
-        # Beberapa model :free di OpenRouter tidak menerima response_format=json_object
         payload.pop("response_format", None)
         resp = requests.post(
             "https://openrouter.ai/api/v1/chat/completions",
@@ -376,21 +419,47 @@ def run_ai_extract(
         u = raw_url.strip()
         if not u:
             continue
-        fetched = fetch_public_url_text(u, max_chars=5000)
+        fetched = _deepseek_tools_fetch(api_key, u) if provider == "deepseek" else None
+        if not fetched:
+            fetched = fetch_public_url_text(u, max_chars=5000)
         if fetched.get("text"):
             gathered_blocks.append(f"[FETCHED URL: {u}]\n{fetched['text']}")
-            citations.append({"title": u, "url": u, "published": "fetched"})
+            citations.append({"title": fetched.get("title") or u, "url": u, "published": "fetched"})
         elif fetched.get("error"):
             gathered_blocks.append(f"[URL FETCH WARNING: {u}] {fetched['error']}")
 
     if query and query.strip():
+        # 1. DeepSeek Search API resmi (/v1/tools/search dengan need_content=True) — langsung dapat teks penuh & authority score!
+        if provider == "deepseek" and enable_web_search:
+            ds_hits = _deepseek_tools_search(api_key, query.strip(), count=6)
+            if ds_hits:
+                blocks = []
+                for h in ds_hits[:6]:
+                    title = str(h.get("title") or "")
+                    url = str(h.get("url") or "")
+                    pub = str(h.get("date") or "recent")[:32]
+                    site = str(h.get("site_name") or "")
+                    auth = h.get("authority", -1)
+                    body = str(h.get("content") or h.get("summary") or h.get("snippet") or "")[:2400]
+                    if title and url:
+                        blocks.append(
+                            f"- ({pub}) [{site or 'Web'} | authority:{auth}] {title}\n  URL: {url}\n  EXCERPT: {body}"
+                        )
+                        citations.append({"title": f"{title} - {site}" if site else title, "url": url, "published": pub})
+                if blocks:
+                    gathered_blocks.append(f"[DEEPSEEK LIVE SEARCH RESULTS FOR: {query.strip()}]\n" + "\n\n".join(blocks))
+
+        # 2. Backup/corroboration dari Google News RSS publik gratis
         rss_hits = fetch_public_news_feed(query=query.strip(), limit_per_feed=5)
         if rss_hits:
             lines = []
+            seen_urls = {c["url"] for c in citations}
             for h in rss_hits[:8]:
                 lines.append(f"- ({h['published']}) [{h['source']}] {h['title']} | {h['snippet']} | URL: {h['link']}")
-                citations.append({"title": h["title"], "url": h["link"], "published": h["published"]})
-            gathered_blocks.append(f"[LIVE PUBLIC NEWS SEARCH FOR: {query.strip()}]\n" + "\n".join(lines))
+                if h["link"] not in seen_urls:
+                    citations.append({"title": h["title"], "url": h["link"], "published": h["published"]})
+                    seen_urls.add(h["link"])
+            gathered_blocks.append(f"[LIVE PUBLIC NEWS RSS FOR: {query.strip()}]\n" + "\n".join(lines))
 
     if not gathered_blocks and not enable_web_search:
         raise ValueError("Masukkan teks berita/riset, URL publik, atau topik pencarian terlebih dahulu.")
