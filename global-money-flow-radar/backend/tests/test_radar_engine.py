@@ -1,0 +1,109 @@
+import unittest
+from datetime import date
+
+from app.radar_engine import (
+    INSTRUMENT_UNIVERSE,
+    analyze_instrument,
+    calculate_sbn_bond_math,
+    generate_synthetic_ohlcv,
+    run_demo_mode,
+)
+
+
+class TestRadarEnginePRDv11(unittest.TestCase):
+    def test_universe_contains_rdpu_and_algo(self) -> None:
+        tickers = {m["ticker"] for m in INSTRUMENT_UNIVERSE}
+        self.assertEqual(len(INSTRUMENT_UNIVERSE), 18)
+        self.assertIn("RDPU_IDR", tickers)
+        self.assertIn("ALGO-USD", tickers)
+        self.assertIn("SGOV", tickers)
+        self.assertIn("ADRO.JK", tickers)
+
+    def test_sbn_bond_math_accrued_interest_and_validation(self) -> None:
+        res = calculate_sbn_bond_math(
+            series_code="FR0103",
+            clean_price_pct=91.20,
+            coupon_rate_pct=6.75,
+            maturity_date_str="2035-07-15",
+            settlement_date_str="2026-12-18",
+            tax_rate=0.10,
+            target_yield_bps=-75.0,
+            stop_yield_bps=50.0,
+            accrued_interest_pct=2.87,
+        )
+        specs = res["bond_specs"]
+        self.assertAlmostEqual(specs["dirty_price_pct"], 94.07, places=2)
+        self.assertGreater(specs["ytm_gross_pct"], 7.5)
+        self.assertGreater(specs["modified_duration_yrs"], 5.5)
+        self.assertGreater(res["scenario_math"]["risk_reward_ratio"], 2.0)
+
+        with self.assertRaises(ValueError):
+            calculate_sbn_bond_math(
+                series_code="FR0103",
+                clean_price_pct=91.20,
+                coupon_rate_pct=6.75,
+                maturity_date_str="2035-07-15",
+                settlement_date_str="2026-12-18",
+                stop_yield_bps=0.0,
+            )
+
+    def test_stale_guard_forces_wait_verdict(self) -> None:
+        df = generate_synthetic_ohlcv(100.0, 0.10, 0.20, seed=7, end_date="2026-12-10")
+        meta = next(m for m in INSTRUMENT_UNIVERSE if m["ticker"] == "GLD")
+        res = analyze_instrument(meta, df, None, {}, None, base_currency="IDR", ref_date=date(2026, 12, 20))
+        self.assertTrue(res["price_action"]["is_stale"])
+        self.assertEqual(res["scores"]["evidence_confidence"], "LOW")
+        self.assertEqual(res["verdict"], "WAIT — STALE DATA")
+
+    def test_fx_carry_simulation_for_usd_asset_in_idr_base(self) -> None:
+        snap = run_demo_mode(base_currency="IDR")
+        sgov = next(i for i in snap["instruments"] if i["ticker"] == "SGOV")
+        rdpu = next(i for i in snap["instruments"] if i["ticker"] == "RDPU_IDR")
+        self.assertIsNotNone(sgov["fx_carry_simulation"])
+        self.assertEqual(sgov["fx_carry_simulation"]["pair"], "USD/IDR")
+        self.assertEqual(len(sgov["fx_carry_simulation"]["scenarios"]), 3)
+        self.assertIsNone(rdpu["fx_carry_simulation"])
+
+    def test_demo_mode_recalculates_verdict_on_override(self) -> None:
+        base_snap = run_demo_mode(base_currency="IDR")
+        adro_before = next(i for i in base_snap["instruments"] if i["ticker"] == "ADRO.JK")
+        self.assertEqual(adro_before["flow_and_positioning"]["flow_20d_status"], "NEGATIVE")
+        self.assertTrue(adro_before["verdict"].startswith("WAIT"))
+
+        ov_snap = run_demo_mode(
+            base_currency="IDR",
+            db_overrides={
+                "ADRO.JK": {
+                    "flow_score": 90.0,
+                    "flow_20d_status": "POSITIVE",
+                    "fundamental_score": 85.0,
+                    "note": "Asing net buy 5 sesi berturut-turut",
+                }
+            },
+        )
+        adro_after = next(i for i in ov_snap["instruments"] if i["ticker"] == "ADRO.JK")
+        self.assertEqual(adro_after["flow_and_positioning"]["flow_20d_status"], "POSITIVE")
+        self.assertGreater(adro_after["scores"]["opportunity_score"], adro_before["scores"]["opportunity_score"])
+        self.assertNotEqual(adro_after["verdict"], "WAIT — NO VALID ENTRY")
+
+    def test_snapshot_contains_all_prd_v11_sections(self) -> None:
+        snap = run_demo_mode(base_currency="IDR")
+        for key in (
+            "macro_plumbing",
+            "cftc_cot",
+            "flow_reconciliation",
+            "matrix_4d",
+            "indonesia_deep_dive",
+            "alert_triggers",
+            "fixed_income_sbn",
+            "instruments",
+        ):
+            self.assertIn(key, snap)
+        self.assertIn("sofr_iorb_spread_bps", snap["macro_plumbing"])
+        self.assertIn("on_rrp", snap["macro_plumbing"])
+        self.assertIn("managed_money_3y_index", snap["cftc_cot"]["GOLD"])
+        self.assertEqual(len(snap["instruments"]), 18)
+
+
+if __name__ == "__main__":
+    unittest.main()

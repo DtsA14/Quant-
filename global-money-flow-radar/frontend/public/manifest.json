@@ -1,0 +1,18 @@
+{
+  "name": "Global Money Flow & Capital Rotation Radar",
+  "short_name": "MacroRadar",
+  "description": "Terminal intelijen arus modal lintas aset & rotasi kapital deterministik.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#050911",
+  "theme_color": "#050911",
+  "orientation": "portrait-primary",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

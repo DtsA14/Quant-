@@ -1,0 +1,876 @@
+{
+  "meta": {
+    "engine_version": "1.0.0-phase1",
+    "mode": "DEMO_SYNTHETIC_VERIFICATION",
+    "generated_at_utc": "2026-12-20T06:25:45Z",
+    "base_currency": "IDR",
+    "disclaimer": "Alat riset kuantitatif deterministik, bukan nasihat investasi personal."
+  },
+  "macro_plumbing": {
+    "ust_10y": {
+      "metric_id": "ust_10y",
+      "dimension": "PRICE_ACTION",
+      "provider": "FRED",
+      "value": 4.98,
+      "unit": "PERCENT",
+      "weekly_flow": null,
+      "observation_date": "2026-12-18",
+      "published_at": "2026-12-20T06:25:45Z",
+      "source_url": "https://fred.stlouisfed.org/series/DGS10",
+      "is_stale": false
+    },
+    "ust_2y": {
+      "metric_id": "ust_2y",
+      "dimension": "PRICE_ACTION",
+      "provider": "FRED",
+      "value": 4.81,
+      "unit": "PERCENT",
+      "weekly_flow": null,
+      "observation_date": "2026-12-18",
+      "published_at": "2026-12-20T06:25:45Z",
+      "source_url": "https://fred.stlouisfed.org/series/DGS2",
+      "is_stale": false
+    },
+    "us_mmf_ici": {
+      "metric_id": "us_mmf_ici",
+      "dimension": "STOCK",
+      "provider": "ICI",
+      "value": 8068.0,
+      "unit": "USD_BILLION",
+      "weekly_flow": -23.22,
+      "observation_date": "2026-12-16",
+      "published_at": "2026-12-20T06:25:45Z",
+      "source_url": "https://www.ici.org/research/stats/mmf",
+      "is_stale": false
+    },
+    "stablecoin_mcap": {
+      "metric_id": "global_stablecoin_mcap",
+      "dimension": "STOCK",
+      "provider": "DefiLlama",
+      "value": 278.48,
+      "unit": "USD_BILLION",
+      "weekly_flow": -2.1,
+      "observation_date": "2026-12-18",
+      "published_at": "2026-12-20T06:25:45Z",
+      "source_url": "https://defillama.com/stablecoins",
+      "is_stale": false
+    }
+  },
+  "cftc_cot": {
+    "GOLD": {
+      "managed_money_52w_index": 17.0,
+      "producers_52w_index": 85.0,
+      "divergence_score": 68.0
+    },
+    "COPPER": {
+      "managed_money_52w_index": 35.0,
+      "producers_52w_index": 75.0,
+      "divergence_score": 40.0
+    },
+    "WTI": {
+      "managed_money_52w_index": 0.0,
+      "producers_52w_index": 78.0,
+      "divergence_score": 78.0
+    }
+  },
+  "fixed_income_sbn": [
+    {
+      "ticker": "FR0103",
+      "name": "SBN Indonesia FR0103 (Kupon 6.75%, Jatuh Tempo 2035-07-15)",
+      "bucket": "EARLY_CAPITAL_ROTATION",
+      "sub_category": "FIXED_INCOME_CARRY_NON_CASH",
+      "currency": "IDR",
+      "observation_date": "2026-12-18",
+      "source_url": "https://www.djppr.kemenkeu.go.id/",
+      "bond_specs": {
+        "clean_price_pct": 91.2,
+        "coupon_rate_pct": 6.75,
+        "maturity_date": "2035-07-15",
+        "years_to_maturity": 8.57,
+        "tax_rate_pct": 10.0,
+        "ytm_gross_pct": 8.208,
+        "net_current_yield_pct": 6.661,
+        "macaulay_duration_yrs": 6.5,
+        "modified_duration_yrs": 6.24,
+        "convexity": 48.97
+      },
+      "ownership_stock": {
+        "foreign_holding_idr_t": 943.16,
+        "foreign_mom_change_idr_t": 27.06,
+        "note": "STOCK/HOLDING bulanan DJPPR, bukan weekly net flow."
+      },
+      "scenario_math": {
+        "horizon_months": 12,
+        "target_yield_shift_bps": -75.0,
+        "target_yield_pct": 7.458,
+        "target_total_return_net_pct": 11.0,
+        "stop_yield_shift_bps": 50.0,
+        "stop_yield_pct": 8.708,
+        "stop_mtm_drawdown_pct": -3.06,
+        "risk_reward_ratio": 3.59
+      },
+      "scores": {
+        "opportunity_score": 78,
+        "momentum_score": 60,
+        "risk_score": 61.8,
+        "evidence_confidence": "MEDIUM"
+      },
+      "verdict": "BUY CANDIDATE (STAGED, IDR BASIS)",
+      "warning": "BUKAN CASH EQUIVALENT: Memiliki risiko durasi dan fluktuasi harga mark-to-market."
+    }
+  ],
+  "instruments": [
+    {
+      "ticker": "SGOV",
+      "name": "iShares 0-3 Month Treasury Bond ETF",
+      "bucket": "CAPITAL_PRESERVATION",
+      "currency": "USD",
+      "fx_exposure_note": "Kena risiko kurs USD/IDR",
+      "price_action": {
+        "last_close": 100.45,
+        "observation_date": "2026-12-18",
+        "trading_days_old": 1,
+        "is_stale": false,
+        "ema20": 100.3,
+        "sma50": 100.08,
+        "sma200": 99.04,
+        "atr14": 0.03,
+        "realized_vol_60d_pct": 0.19,
+        "relative_strength": {
+          "rs_20d": 2.07,
+          "rs_60d": 9.22,
+          "rs_120d": 11.14,
+          "rs_composite_score": 71.4
+        }
+      },
+      "flow_and_positioning": {
+        "flow_20d_status": "POSITIVE",
+        "flow_score": 80.0,
+        "detail": "Instrumen preservasi T-Bills (carry tinggi, durasi sangat pendek)"
+      },
+      "execution_levels": {
+        "current_price": 100.45,
+        "pullback_entry": null,
+        "breakout_entry": null,
+        "target_1": null,
+        "target_2": null,
+        "stop_loss": null,
+        "rr_current": null,
+        "rr_pullback": null,
+        "rr_breakout": null
+      },
+      "scores": {
+        "opportunity_score": 84.2,
+        "momentum_score": 85.7,
+        "risk_score": 20.3,
+        "evidence_confidence": "HIGH"
+      },
+      "verdict": "BUY CANDIDATE (PRESERVATION)"
+    },
+    {
+      "ticker": "IB01.L",
+      "name": "iShares $ Treasury Bond 0-1yr UCITS ETF",
+      "bucket": "CAPITAL_PRESERVATION",
+      "currency": "USD",
+      "fx_exposure_note": "Kena risiko kurs USD/IDR",
+      "price_action": {
+        "last_close": 112.2,
+        "observation_date": "2026-12-18",
+        "trading_days_old": 1,
+        "is_stale": false,
+        "ema20": 111.9,
+        "sma50": 111.6,
+        "sma200": 110.25,
+        "atr14": 0.05,
+        "realized_vol_60d_pct": 0.38,
+        "relative_strength": {
+          "rs_20d": 2.3,
+          "rs_60d": 9.4,
+          "rs_120d": 11.52,
+          "rs_composite_score": 72.1
+        }
+      },
+      "flow_and_positioning": {
+        "flow_20d_status": "POSITIVE",
+        "flow_score": 80.0,
+        "detail": "Instrumen preservasi T-Bills (carry tinggi, durasi sangat pendek)"
+      },
+      "execution_levels": {
+        "current_price": 112.2,
+        "pullback_entry": null,
+        "breakout_entry": null,
+        "target_1": null,
+        "target_2": null,
+        "stop_loss": null,
+        "rr_current": null,
+        "rr_pullback": null,
+        "rr_breakout": null
+      },
+      "scores": {
+        "opportunity_score": 84.2,
+        "momentum_score": 86.0,
+        "risk_score": 24.4,
+        "evidence_confidence": "HIGH"
+      },
+      "verdict": "BUY CANDIDATE (PRESERVATION)"
+    },
+    {
+      "ticker": "GLD",
+      "name": "SPDR Gold Shares ETF",
+      "bucket": "EARLY_CAPITAL_ROTATION",
+      "currency": "USD",
+      "fx_exposure_note": "Kena risiko kurs USD/IDR",
+      "price_action": {
+        "last_close": 336.5,
+        "observation_date": "2026-12-18",
+        "trading_days_old": 1,
+        "is_stale": false,
+        "ema20": 330.54,
+        "sma50": 330.92,
+        "sma200": 343.51,
+        "atr14": 4.73,
+        "realized_vol_60d_pct": 14.78,
+        "relative_strength": {
+          "rs_20d": -6.28,
+          "rs_60d": 1.89,
+          "rs_120d": -15.31,
+          "rs_composite_score": 33.4
+        }
+      },
+      "flow_and_positioning": {
+        "flow_20d_status": "POSITIVE",
+        "flow_score": 80.6,
+        "detail": "CFTC COT GOLD (MM: 17.0, Prod: 85.0)"
+      },
+      "execution_levels": {
+        "current_price": 336.5,
+        "pullback_entry": 316.46,
+        "breakout_entry": 340.72,
+        "target_1": 340.01,
+        "target_2": 344.74,
+        "stop_loss": 310.08,
+        "rr_current": 0.31,
+        "rr_pullback": 4.43,
+        "rr_breakout": 1.97
+      },
+      "scores": {
+        "opportunity_score": 79.5,
+        "momentum_score": 54.2,
+        "risk_score": 31.0,
+        "evidence_confidence": "HIGH"
+      },
+      "verdict": "BUY CANDIDATE (PULLBACK/CONDITIONAL)"
+    },
+    {
+      "ticker": "COPX",
+      "name": "Global X Copper Miners ETF",
+      "bucket": "EARLY_CAPITAL_ROTATION",
+      "currency": "USD",
+      "fx_exposure_note": "Kena risiko kurs USD/IDR",
+      "price_action": {
+        "last_close": 48.2,
+        "observation_date": "2026-12-18",
+        "trading_days_old": 1,
+        "is_stale": false,
+        "ema20": 49.37,
+        "sma50": 49.64,
+        "sma200": 48.32,
+        "atr14": 1.43,
+        "realized_vol_60d_pct": 27.4,
+        "relative_strength": {
+          "rs_20d": -11.95,
+          "rs_60d": -4.49,
+          "rs_120d": -4.69,
+          "rs_composite_score": 34.8
+        }
+      },
+      "flow_and_positioning": {
+        "flow_20d_status": "POSITIVE",
+        "flow_score": 68.0,
+        "detail": "CFTC COT COPPER (MM: 35.0, Prod: 75.0)"
+      },
+      "execution_levels": {
+        "current_price": 48.2,
+        "pullback_entry": 46.78,
+        "breakout_entry": 52.44,
+        "target_1": 52.22,
+        "target_2": 52.51,
+        "stop_loss": 44.85,
+        "rr_current": 1.29,
+        "rr_pullback": 2.97,
+        "rr_breakout": 1.96
+      },
+      "scores": {
+        "opportunity_score": 71.5,
+        "momentum_score": 17.4,
+        "risk_score": 52.6,
+        "evidence_confidence": "HIGH"
+      },
+      "verdict": "WATCH"
+    },
+    {
+      "ticker": "XLE",
+      "name": "Energy Select Sector SPDR Fund",
+      "bucket": "EARLY_CAPITAL_ROTATION",
+      "currency": "USD",
+      "fx_exposure_note": "Kena risiko kurs USD/IDR",
+      "price_action": {
+        "last_close": 63.1,
+        "observation_date": "2026-12-18",
+        "trading_days_old": 1,
+        "is_stale": false,
+        "ema20": 58.29,
+        "sma50": 54.11,
+        "sma200": 47.28,
+        "atr14": 1.27,
+        "realized_vol_60d_pct": 20.38,
+        "relative_strength": {
+          "rs_20d": 15.5,
+          "rs_60d": 42.5,
+          "rs_120d": 48.65,
+          "rs_composite_score": 100.0
+        }
+      },
+      "flow_and_positioning": {
+        "flow_20d_status": "POSITIVE",
+        "flow_score": 85.1,
+        "detail": "CFTC COT WTI (MM: 0.0, Prod: 78.0)"
+      },
+      "execution_levels": {
+        "current_price": 63.1,
+        "pullback_entry": 54.62,
+        "breakout_entry": 63.7,
+        "target_1": 63.51,
+        "target_2": 64.78,
+        "stop_loss": 52.9,
+        "rr_current": 0.16,
+        "rr_pullback": 5.91,
+        "rr_breakout": 1.97
+      },
+      "scores": {
+        "opportunity_score": 81.0,
+        "momentum_score": 100.0,
+        "risk_score": 40.4,
+        "evidence_confidence": "HIGH"
+      },
+      "verdict": "BUY CANDIDATE (PULLBACK/CONDITIONAL)"
+    },
+    {
+      "ticker": "VGK",
+      "name": "Vanguard FTSE Europe ETF",
+      "bucket": "EARLY_CAPITAL_ROTATION",
+      "currency": "USD",
+      "fx_exposure_note": "Kena risiko kurs USD/IDR",
+      "price_action": {
+        "last_close": 72.4,
+        "observation_date": "2026-12-18",
+        "trading_days_old": 1,
+        "is_stale": false,
+        "ema20": 72.37,
+        "sma50": 70.76,
+        "sma200": 69.5,
+        "atr14": 0.86,
+        "realized_vol_60d_pct": 14.97,
+        "relative_strength": {
+          "rs_20d": 3.52,
+          "rs_60d": 12.01,
+          "rs_120d": 7.86,
+          "rs_composite_score": 71.6
+        }
+      },
+      "flow_and_positioning": {
+        "flow_20d_status": "POSITIVE",
+        "flow_score": 82.0,
+        "detail": "LSEG European Equity inflow +$13,59B (pekan 16 Des)"
+      },
+      "execution_levels": {
+        "current_price": 72.4,
+        "pullback_entry": 71.34,
+        "breakout_entry": 74.99,
+        "target_1": 74.86,
+        "target_2": 75.72,
+        "stop_loss": 70.17,
+        "rr_current": 1.49,
+        "rr_pullback": 3.74,
+        "rr_breakout": 1.97
+      },
+      "scores": {
+        "opportunity_score": 83.0,
+        "momentum_score": 85.8,
+        "risk_score": 35.7,
+        "evidence_confidence": "HIGH"
+      },
+      "verdict": "BUY CANDIDATE (PULLBACK/CONDITIONAL)"
+    },
+    {
+      "ticker": "EWY",
+      "name": "iShares MSCI South Korea ETF",
+      "bucket": "EARLY_CAPITAL_ROTATION",
+      "currency": "USD",
+      "fx_exposure_note": "Kena risiko kurs USD/IDR",
+      "price_action": {
+        "last_close": 84.6,
+        "observation_date": "2026-12-18",
+        "trading_days_old": 1,
+        "is_stale": false,
+        "ema20": 86.02,
+        "sma50": 84.33,
+        "sma200": 71.58,
+        "atr14": 1.37,
+        "realized_vol_60d_pct": 21.06,
+        "relative_strength": {
+          "rs_20d": -0.14,
+          "rs_60d": 27.72,
+          "rs_120d": 39.63,
+          "rs_composite_score": 100.0
+        }
+      },
+      "flow_and_positioning": {
+        "flow_20d_status": "NEUTRAL",
+        "flow_score": 50.0,
+        "detail": "Default netral (belum ada input flow spesifik)"
+      },
+      "execution_levels": {
+        "current_price": 84.6,
+        "pullback_entry": 84.24,
+        "breakout_entry": 89.35,
+        "target_1": 89.14,
+        "target_2": 89.14,
+        "stop_loss": 82.4,
+        "rr_current": 2.06,
+        "rr_pullback": 2.66,
+        "rr_breakout": 1.96
+      },
+      "scores": {
+        "opportunity_score": 65.2,
+        "momentum_score": 87.5,
+        "risk_score": 42.5,
+        "evidence_confidence": "MEDIUM"
+      },
+      "verdict": "WATCH"
+    },
+    {
+      "ticker": "ADRO.JK",
+      "name": "Alamtri Resources Indonesia Tbk",
+      "bucket": "EARLY_CAPITAL_ROTATION",
+      "currency": "IDR",
+      "fx_exposure_note": "Sesuai mata uang dasar",
+      "price_action": {
+        "last_close": 2360.0,
+        "observation_date": "2026-12-18",
+        "trading_days_old": 1,
+        "is_stale": false,
+        "ema20": 2436.46,
+        "sma50": 2472.21,
+        "sma200": 2614.97,
+        "atr14": 62.07,
+        "realized_vol_60d_pct": 22.08,
+        "relative_strength": {
+          "rs_20d": 10.25,
+          "rs_60d": -6.12,
+          "rs_120d": 17.07,
+          "rs_composite_score": 66.1
+        }
+      },
+      "flow_and_positioning": {
+        "flow_20d_status": "NEGATIVE",
+        "flow_score": 45.0,
+        "detail": "YTD asing +Rp1,55T, tetapi 20D & 18 Des net sell (-Rp27M)"
+      },
+      "execution_levels": {
+        "current_price": 2360.0,
+        "pullback_entry": 2351.69,
+        "breakout_entry": 2540.83,
+        "target_1": 2531.52,
+        "target_2": 2599.98,
+        "stop_loss": 2267.89,
+        "rr_current": 2.61,
+        "rr_pullback": 2.96,
+        "rr_breakout": 1.96
+      },
+      "scores": {
+        "opportunity_score": 67.1,
+        "momentum_score": 33.0,
+        "risk_score": 38.9,
+        "evidence_confidence": "HIGH"
+      },
+      "verdict": "WAIT \u2014 NO VALID ENTRY"
+    },
+    {
+      "ticker": "AADI.JK",
+      "name": "Adaro Andalan Indonesia Tbk",
+      "bucket": "EARLY_CAPITAL_ROTATION",
+      "currency": "IDR",
+      "fx_exposure_note": "Sesuai mata uang dasar",
+      "price_action": {
+        "last_close": 10850.0,
+        "observation_date": "2026-12-18",
+        "trading_days_old": 1,
+        "is_stale": false,
+        "ema20": 11182.54,
+        "sma50": 10735.04,
+        "sma200": 11386.33,
+        "atr14": 315.92,
+        "realized_vol_60d_pct": 31.57,
+        "relative_strength": {
+          "rs_20d": 10.12,
+          "rs_60d": 24.63,
+          "rs_120d": 17.35,
+          "rs_composite_score": 97.0
+        }
+      },
+      "flow_and_positioning": {
+        "flow_20d_status": "NEUTRAL",
+        "flow_score": 50.0,
+        "detail": "Default netral (belum ada input flow spesifik)"
+      },
+      "execution_levels": {
+        "current_price": 10850.0,
+        "pullback_entry": 10677.6,
+        "breakout_entry": 12322.15,
+        "target_1": 12274.76,
+        "target_2": 12590.68,
+        "stop_loss": 10251.1,
+        "rr_current": 2.91,
+        "rr_pullback": 4.49,
+        "rr_breakout": 1.96
+      },
+      "scores": {
+        "opportunity_score": 68.8,
+        "momentum_score": 73.5,
+        "risk_score": 47.3,
+        "evidence_confidence": "MEDIUM"
+      },
+      "verdict": "WATCH"
+    },
+    {
+      "ticker": "INCO.JK",
+      "name": "Vale Indonesia Tbk",
+      "bucket": "EARLY_CAPITAL_ROTATION",
+      "currency": "IDR",
+      "fx_exposure_note": "Sesuai mata uang dasar",
+      "price_action": {
+        "last_close": 4120.0,
+        "observation_date": "2026-12-18",
+        "trading_days_old": 1,
+        "is_stale": false,
+        "ema20": 4006.32,
+        "sma50": 4023.83,
+        "sma200": 4022.3,
+        "atr14": 108.62,
+        "realized_vol_60d_pct": 27.77,
+        "relative_strength": {
+          "rs_20d": 14.8,
+          "rs_60d": 13.88,
+          "rs_120d": 33.72,
+          "rs_composite_score": 100.0
+        }
+      },
+      "flow_and_positioning": {
+        "flow_20d_status": "NEUTRAL",
+        "flow_score": 50.0,
+        "detail": "Default netral (belum ada input flow spesifik)"
+      },
+      "execution_levels": {
+        "current_price": 4120.0,
+        "pullback_entry": 3715.84,
+        "breakout_entry": 4269.02,
+        "target_1": 4252.73,
+        "target_2": 4361.35,
+        "stop_loss": 3569.21,
+        "rr_current": 0.44,
+        "rr_pullback": 4.4,
+        "rr_breakout": 1.96
+      },
+      "scores": {
+        "opportunity_score": 68.8,
+        "momentum_score": 90.0,
+        "risk_score": 43.9,
+        "evidence_confidence": "MEDIUM"
+      },
+      "verdict": "WATCH"
+    },
+    {
+      "ticker": "PTBA.JK",
+      "name": "Bukit Asam Tbk",
+      "bucket": "EARLY_CAPITAL_ROTATION",
+      "currency": "IDR",
+      "fx_exposure_note": "Sesuai mata uang dasar",
+      "price_action": {
+        "last_close": 2890.0,
+        "observation_date": "2026-12-18",
+        "trading_days_old": 1,
+        "is_stale": false,
+        "ema20": 2894.19,
+        "sma50": 2928.08,
+        "sma200": 3355.68,
+        "atr14": 54.56,
+        "realized_vol_60d_pct": 22.43,
+        "relative_strength": {
+          "rs_20d": 10.68,
+          "rs_60d": 6.44,
+          "rs_120d": 5.47,
+          "rs_composite_score": 67.2
+        }
+      },
+      "flow_and_positioning": {
+        "flow_20d_status": "NEUTRAL",
+        "flow_score": 50.0,
+        "detail": "Default netral (belum ada input flow spesifik)"
+      },
+      "execution_levels": {
+        "current_price": 2890.0,
+        "pullback_entry": 2853.3,
+        "breakout_entry": 2994.56,
+        "target_1": 2986.38,
+        "target_2": 3071.53,
+        "stop_loss": 2779.65,
+        "rr_current": 1.65,
+        "rr_pullback": 2.96,
+        "rr_breakout": 1.96
+      },
+      "scores": {
+        "opportunity_score": 65.2,
+        "momentum_score": 33.6,
+        "risk_score": 39.3,
+        "evidence_confidence": "MEDIUM"
+      },
+      "verdict": "WATCH"
+    },
+    {
+      "ticker": "BMRI.JK",
+      "name": "Bank Mandiri (Persero) Tbk",
+      "bucket": "EARLY_CAPITAL_ROTATION",
+      "currency": "IDR",
+      "fx_exposure_note": "Sesuai mata uang dasar",
+      "price_action": {
+        "last_close": 3860.0,
+        "observation_date": "2026-12-18",
+        "trading_days_old": 1,
+        "is_stale": false,
+        "ema20": 3982.66,
+        "sma50": 4216.63,
+        "sma200": 5897.71,
+        "atr14": 86.36,
+        "realized_vol_60d_pct": 23.46,
+        "relative_strength": {
+          "rs_20d": 0.94,
+          "rs_60d": -17.03,
+          "rs_120d": -10.75,
+          "rs_composite_score": 22.7
+        }
+      },
+      "flow_and_positioning": {
+        "flow_20d_status": "NEGATIVE",
+        "flow_score": 18.0,
+        "detail": "Distribusi asing berat (-Rp19,06T YTD; 18 Des -Rp75M)"
+      },
+      "execution_levels": {
+        "current_price": 3860.0,
+        "pullback_entry": 3798.45,
+        "breakout_entry": 4205.56,
+        "target_1": 4192.61,
+        "target_2": 4278.97,
+        "stop_loss": 3681.86,
+        "rr_current": 2.35,
+        "rr_pullback": 4.12,
+        "rr_breakout": 1.96
+      },
+      "scores": {
+        "opportunity_score": 64.1,
+        "momentum_score": 11.3,
+        "risk_score": 46.1,
+        "evidence_confidence": "HIGH"
+      },
+      "verdict": "WAIT \u2014 NO VALID ENTRY"
+    },
+    {
+      "ticker": "BBCA.JK",
+      "name": "Bank Central Asia Tbk",
+      "bucket": "EARLY_CAPITAL_ROTATION",
+      "currency": "IDR",
+      "fx_exposure_note": "Sesuai mata uang dasar",
+      "price_action": {
+        "last_close": 5750.0,
+        "observation_date": "2026-12-18",
+        "trading_days_old": 1,
+        "is_stale": false,
+        "ema20": 5923.56,
+        "sma50": 6012.34,
+        "sma200": 6517.95,
+        "atr14": 101.18,
+        "realized_vol_60d_pct": 17.74,
+        "relative_strength": {
+          "rs_20d": 2.63,
+          "rs_60d": 7.48,
+          "rs_120d": 14.25,
+          "rs_composite_score": 73.0
+        }
+      },
+      "flow_and_positioning": {
+        "flow_20d_status": "NEGATIVE",
+        "flow_score": 30.0,
+        "detail": "Asing +Rp389,8M (1 hari) belum membalik tren -Rp32,2T YTD"
+      },
+      "execution_levels": {
+        "current_price": 5750.0,
+        "pullback_entry": 5705.85,
+        "breakout_entry": 6268.95,
+        "target_1": 6253.77,
+        "target_2": 6354.95,
+        "stop_loss": 5569.26,
+        "rr_current": 3.35,
+        "rr_pullback": 4.75,
+        "rr_breakout": 1.96
+      },
+      "scores": {
+        "opportunity_score": 69.2,
+        "momentum_score": 36.5,
+        "risk_score": 41.1,
+        "evidence_confidence": "HIGH"
+      },
+      "verdict": "WAIT \u2014 NO VALID ENTRY"
+    },
+    {
+      "ticker": "MU",
+      "name": "Micron Technology Inc.",
+      "bucket": "SPECULATIVE_ASYMMETRIC",
+      "currency": "USD",
+      "fx_exposure_note": "Kena risiko kurs USD/IDR",
+      "price_action": {
+        "last_close": 806.37,
+        "observation_date": "2026-12-18",
+        "trading_days_old": 1,
+        "is_stale": false,
+        "ema20": 749.94,
+        "sma50": 657.73,
+        "sma200": 606.37,
+        "atr14": 32.36,
+        "realized_vol_60d_pct": 46.24,
+        "relative_strength": {
+          "rs_20d": 29.63,
+          "rs_60d": 38.12,
+          "rs_120d": 40.45,
+          "rs_composite_score": 100.0
+        }
+      },
+      "flow_and_positioning": {
+        "flow_20d_status": "POSITIVE",
+        "flow_score": 65.0,
+        "detail": "FQ1 $63,6B (+366% YoY), volatilitas tinggi pasca-OPEX"
+      },
+      "execution_levels": {
+        "current_price": 806.37,
+        "pullback_entry": 589.57,
+        "breakout_entry": 847.11,
+        "target_1": 842.25,
+        "target_2": 874.61,
+        "stop_loss": 545.88,
+        "rr_current": 0.26,
+        "rr_pullback": 6.52,
+        "rr_breakout": 1.96
+      },
+      "scores": {
+        "opportunity_score": 83.6,
+        "momentum_score": 100.0,
+        "risk_score": 65.0,
+        "evidence_confidence": "HIGH"
+      },
+      "verdict": "BUY CANDIDATE (PULLBACK/CONDITIONAL)"
+    },
+    {
+      "ticker": "BTC-USD",
+      "name": "Bitcoin Spot",
+      "bucket": "SPECULATIVE_ASYMMETRIC",
+      "currency": "USD",
+      "fx_exposure_note": "Kena risiko kurs USD/IDR",
+      "price_action": {
+        "last_close": 44800.0,
+        "observation_date": "2026-12-18",
+        "trading_days_old": 1,
+        "is_stale": false,
+        "ema20": 41342.67,
+        "sma50": 44851.94,
+        "sma200": 93342.42,
+        "atr14": 1766.65,
+        "realized_vol_60d_pct": 54.99,
+        "relative_strength": {
+          "rs_20d": 26.39,
+          "rs_60d": -39.9,
+          "rs_120d": -49.45,
+          "rs_composite_score": 0.0
+        }
+      },
+      "flow_and_positioning": {
+        "flow_20d_status": "NEUTRAL",
+        "flow_score": 50.0,
+        "detail": "Default netral (belum ada input flow spesifik)"
+      },
+      "execution_levels": {
+        "current_price": 44800.0,
+        "pullback_entry": 36524.08,
+        "breakout_entry": 45912.5,
+        "target_1": 45647.5,
+        "target_2": 47414.15,
+        "stop_loss": 34139.11,
+        "rr_current": 0.25,
+        "rr_pullback": 4.57,
+        "rr_breakout": 1.96
+      },
+      "scores": {
+        "opportunity_score": 68.8,
+        "momentum_score": 12.5,
+        "risk_score": 69.5,
+        "evidence_confidence": "MEDIUM"
+      },
+      "verdict": "WATCH"
+    },
+    {
+      "ticker": "ETH-USD",
+      "name": "Ethereum Spot",
+      "bucket": "SPECULATIVE_ASYMMETRIC",
+      "currency": "USD",
+      "fx_exposure_note": "Kena risiko kurs USD/IDR",
+      "price_action": {
+        "last_close": 1441.0,
+        "observation_date": "2026-12-18",
+        "trading_days_old": 1,
+        "is_stale": false,
+        "ema20": 1420.19,
+        "sma50": 1411.63,
+        "sma200": 1810.73,
+        "atr14": 82.93,
+        "realized_vol_60d_pct": 71.44,
+        "relative_strength": {
+          "rs_20d": -26.84,
+          "rs_60d": 62.12,
+          "rs_120d": 51.04,
+          "rs_composite_score": 100.0
+        }
+      },
+      "flow_and_positioning": {
+        "flow_20d_status": "NEUTRAL",
+        "flow_score": 50.0,
+        "detail": "Default netral (belum ada input flow spesifik)"
+      },
+      "execution_levels": {
+        "current_price": 1441.0,
+        "pullback_entry": 1212.89,
+        "breakout_entry": 1649.61,
+        "target_1": 1637.17,
+        "target_2": 1720.1,
+        "stop_loss": 1100.94,
+        "rr_current": 0.82,
+        "rr_pullback": 4.53,
+        "rr_breakout": 1.96
+      },
+      "scores": {
+        "opportunity_score": 68.8,
+        "momentum_score": 87.5,
+        "risk_score": 69.5,
+        "evidence_confidence": "MEDIUM"
+      },
+      "verdict": "WATCH"
+    }
+  ]
+}

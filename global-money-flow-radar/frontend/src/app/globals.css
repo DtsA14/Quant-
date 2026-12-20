@@ -1,0 +1,14 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+body {
+  background-color: #050911;
+  color: #e2e8f0;
+}
+
+.glass-card {
+  background: rgba(16, 25, 43, 0.92);
+  border: 1px solid #1e2c45;
+  backdrop-filter: blur(8px);
+}

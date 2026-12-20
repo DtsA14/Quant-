@@ -1,0 +1,792 @@
+<!DOCTYPE html>
+<html lang="id" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Global Money Flow & Capital Rotation Dashboard v3 — Decision Grade</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          fontFamily: { sans: ['Inter', 'sans-serif'], mono: ['JetBrains Mono', 'monospace'] },
+          colors: { terminal: { bg: '#050911', panel: '#0b1220', card: '#10192b', border: '#1e2c45' } }
+        }
+      }
+    }
+  </script>
+  <style>
+    body { background-color: #050911; color: #e2e8f0; font-family: 'Inter', sans-serif; }
+    .mono { font-family: 'JetBrains Mono', monospace; }
+    .tab-btn.active {
+      background: linear-gradient(135deg, rgba(16, 185, 129, 0.18), rgba(6, 182, 212, 0.16));
+      border-color: #10b981;
+      color: #34d399;
+    }
+    .glass-card {
+      background: rgba(16, 25, 43, 0.92);
+      border: 1px solid #1e2c45;
+      backdrop-filter: blur(8px);
+    }
+    .src-link {
+      color: #38bdf8;
+      text-decoration: underline;
+      text-decoration-color: rgba(56, 189, 248, 0.4);
+      text-underline-offset: 2px;
+    }
+    .src-link:hover { color: #7dd3fc; }
+    .tag-actual { background: rgba(16,185,129,0.16); color: #34d399; border: 1px solid rgba(16,185,129,0.35); }
+    .tag-est { background: rgba(245,158,11,0.16); color: #fcd34d; border: 1px solid rgba(245,158,11,0.35); }
+    .tag-interp { background: rgba(139,92,246,0.16); color: #c4b5fd; border: 1px solid rgba(139,92,246,0.35); }
+    .scrollbar-thin::-webkit-scrollbar { height: 6px; width: 6px; }
+    .scrollbar-thin::-webkit-scrollbar-track { background: #0b1220; }
+    .scrollbar-thin::-webkit-scrollbar-thumb { background: #2a3d5e; border-radius: 9999px; }
+    @media print {
+      body { background: #050911 !important; color: #e2e8f0 !important; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+      .no-print { display: none !important; }
+      .tab-section { display: block !important; page-break-after: always; }
+    }
+  </style>
+</head>
+<body class="min-h-screen antialiased selection:bg-emerald-500/30 selection:text-emerald-200">
+
+  <!-- HEADER -->
+  <header class="sticky top-0 z-40 border-b border-terminal-border bg-terminal-bg/95 backdrop-blur-md">
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-3">
+      <div class="flex items-center gap-3">
+        <div class="w-9 h-9 rounded-lg bg-gradient-to-br from-emerald-500 to-cyan-500 flex items-center justify-center font-mono font-bold text-slate-950 text-sm shadow-lg shadow-emerald-500/20">
+          V3
+        </div>
+        <div>
+          <h1 class="text-sm sm:text-base font-bold tracking-tight text-white flex flex-wrap items-center gap-2">
+            GLOBAL MONEY FLOW &amp; CAPITAL ROTATION DASHBOARD v3
+            <span class="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-500/40">
+              DECISION GRADE &bull; STAGE 4 VALIDATED
+            </span>
+          </h1>
+          <p class="text-[11px] sm:text-xs text-slate-400 mono">
+            Cutoff Pasar: 18 Des 2026 &bull; Arus Dana: 16 Des 2026 &bull; Tanggal Validasi: 20 Des 2026 &bull; Bukan Nasihat Investasi Personal
+          </p>
+        </div>
+      </div>
+
+      <div class="flex items-center gap-2 no-print">
+        <span class="hidden sm:inline-flex items-center gap-1.5 text-[10px] mono">
+          <span class="px-1.5 py-0.5 rounded tag-actual">AKTUAL</span>
+          <span class="px-1.5 py-0.5 rounded tag-est">ESTIMASI/ASUMSI</span>
+          <span class="px-1.5 py-0.5 rounded tag-interp">INTERPRETASI</span>
+        </span>
+        <button onclick="window.print()" class="px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition">
+          Cetak / PDF
+        </button>
+      </div>
+    </div>
+
+    <!-- NAV -->
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 pb-2.5 overflow-x-auto scrollbar-thin no-print">
+      <nav class="flex items-center gap-2 min-w-max">
+        <button data-tab="tab-audit" class="tab-btn active px-3 py-2 rounded-lg text-xs font-semibold border border-terminal-border text-slate-300 hover:text-white transition">
+          1. Audit &amp; Log v2→v3
+        </button>
+        <button data-tab="tab-flows" class="tab-btn px-3 py-2 rounded-lg text-xs font-semibold border border-terminal-border text-slate-300 hover:text-white transition">
+          2. Rekonsiliasi Flow &amp; Matriks 4D
+        </button>
+        <button data-tab="tab-radar" class="tab-btn px-3 py-2 rounded-lg text-xs font-semibold border border-emerald-500/40 text-emerald-300 hover:text-white transition">
+          3. Radar Peluang &amp; Scoring v3
+        </button>
+        <button data-tab="tab-id" class="tab-btn px-3 py-2 rounded-lg text-xs font-semibold border border-terminal-border text-slate-300 hover:text-white transition">
+          4. Indonesia Deep Dive
+        </button>
+        <button data-tab="tab-alloc" class="tab-btn px-3 py-2 rounded-lg text-xs font-semibold border border-terminal-border text-slate-300 hover:text-white transition">
+          5. Alokasi 3 Fungsi &amp; Skenario
+        </button>
+        <button data-tab="tab-monitor" class="tab-btn px-3 py-2 rounded-lg text-xs font-semibold border border-cyan-500/40 text-cyan-300 hover:text-white transition">
+          6. Monitoring &amp; Sumber
+        </button>
+      </nav>
+    </div>
+  </header>
+
+  <main class="max-w-7xl mx-auto px-4 sm:px-6 py-6 space-y-6">
+
+    <!-- EXECUTIVE VERDICT BANNER -->
+    <div class="glass-card rounded-xl p-4 border-l-4 border-l-emerald-400">
+      <div class="flex flex-wrap items-center justify-between gap-2 mb-1">
+        <h2 class="text-xs sm:text-sm font-bold uppercase tracking-wider text-emerald-300">Executive Verdict Stage 4 (Validasi Independen)</h2>
+        <span class="px-2 py-0.5 rounded text-[10px] mono tag-interp">INTERPRETASI BERBASIS BUKTI</span>
+      </div>
+      <p class="text-xs sm:text-sm text-slate-300 leading-relaxed">
+        Tesis <strong>rotasi kapital lintas wilayah dan lintas sektor</strong> tetap valid, tetapi narasi "modal lari seragam ke kas" <strong>ditolak oleh data pekan 16 Desember</strong>: MMF global justru keluar (ICI -$23,22B; LSEG -$98,82B; BofA -$97,4B), sementara modal berpindah ke <strong>ETF ekuitas pasif (+$126,2B BofA)</strong> dan <strong>ekuitas Eropa (+$13,59B LSEG) serta Asia (+$3,56B LSEG)</strong> saat ekuitas AS (-$8,1B LSEG), reksa dana aktif (-$53,7B BofA), dan obligasi IG (-$3,7B) terus ditinggalkan. Dari 13 kandidat individual yang diuji ketat, <strong>hanya 3 instrumen yang layak berstatus Buy Candidate / Staged Buy</strong> (<code>SGOV/BIL</code>, <code>SBN 10Y</code> khusus basis IDR/terlindung nilai, dan <code>ADRO</code> bersyarat), 4 masuk <strong>Watch</strong>, dan <strong>6 kandidat dikeluarkan dari radar eksekusi (WAIT — NO VALID ENTRY)</strong> karena data harga usang, arus keluar aktif, atau R:R buruk.
+      </p>
+    </div>
+
+    <!-- ==================== TAB 1: INDEPENDENT AUDIT & AUDIT LOG ==================== -->
+    <section id="tab-audit" class="tab-section space-y-6">
+      <div class="glass-card rounded-xl p-5">
+        <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
+          <div>
+            <h3 class="text-sm font-bold text-white">Tabel Audit Independen Data v2 (Verifikasi Primer &amp; Sekunder)</h3>
+            <p class="text-xs text-slate-400">Seluruh klaim diuji dengan tanggal data, tanggal publikasi, satuan pengukuran, dan status verifikasi ketat.</p>
+          </div>
+          <div class="flex flex-wrap gap-2 no-print" id="auditBtns">
+            <button data-st="ALL" class="aud-btn px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">Semua</button>
+            <button data-st="VERIFIED" class="aud-btn px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-900 text-emerald-400 border border-slate-700">VERIFIED</button>
+            <button data-st="CORRECTED" class="aud-btn px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-900 text-amber-300 border border-slate-700">CORRECTED</button>
+            <button data-st="REJECTED" class="aud-btn px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-900 text-rose-400 border border-slate-700">REJECTED</button>
+            <button data-st="OUTDATED" class="aud-btn px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-900 text-purple-300 border border-slate-700">OUTDATED / UNVERIFIED</button>
+          </div>
+        </div>
+        <div class="overflow-x-auto scrollbar-thin">
+          <table class="w-full text-left text-xs border-collapse">
+            <thead>
+              <tr class="border-b border-slate-800 text-slate-400 mono text-[10px] uppercase">
+                <th class="py-2.5 px-2.5">Klaim / Indikator</th>
+                <th class="py-2.5 px-2.5">Data v2</th>
+                <th class="py-2.5 px-2.5">Hasil Verifikasi &amp; Satuan</th>
+                <th class="py-2.5 px-2.5">Tgl Data / Pub</th>
+                <th class="py-2.5 px-2.5">Status</th>
+                <th class="py-2.5 px-2.5">Sumber &amp; Catatan</th>
+              </tr>
+            </thead>
+            <tbody id="auditBody" class="divide-y divide-slate-800/70"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- Audit Log v2 -> v3 -->
+      <div class="glass-card rounded-xl p-5">
+        <h3 class="text-sm font-bold text-cyan-300 mb-3">Audit Log: Perubahan Struktural dari Dashboard v2 ke v3</h3>
+        <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 text-xs text-slate-300">
+          <div class="p-3 rounded-lg bg-slate-900/80 border border-rose-500/30">
+            <p class="font-bold text-rose-400 mb-1">1. Kandidat Dihapus dari Radar Aktif (6 Aset)</p>
+            <p><code>Perak</code> (R:R breakout 1,08–1,33), <code>XLE</code> (close 18 Des tak tersedia), <code>AADI</code> (harga terakhir 2 Nov usang), <code>INCO</code> (harga 18 Des tak tersedia), serta <code>BMRI</code> &amp; <code>BBCA</code> (distribusi asing masih aktif &amp; overhang MSCI). Tidak ada lagi proxy gabungan!</p>
+          </div>
+          <div class="p-3 rounded-lg bg-slate-900/80 border border-amber-500/30">
+            <p class="font-bold text-amber-300 mb-1">2. Koreksi Klasifikasi &amp; Satuan</p>
+            <p><strong>SBN 10Y dikeluarkan dari pos Likuiditas/Cash</strong> dan dipindah ke Early Capital Rotation (Fixed Income Carry) karena risiko durasi ~6,4 tahun. Typo <code>$147,9M</code> dikoreksi tegas menjadi <strong>US$147,9 miliar</strong>. Kepemilikan asing SBN Rp943,16T dilabeli <em>Stock/Holding</em> (+Rp27,06T MoM).</p>
+          </div>
+          <div class="p-3 rounded-lg bg-slate-900/80 border border-emerald-500/30">
+            <p class="font-bold text-emerald-400 mb-1">3. Rekonsiliasi Flow &amp; Scoring Deterministik</p>
+            <p>Data <strong>BofA (EPFR)</strong>, <strong>LSEG/Reuters (Lipper)</strong>, dan <strong>ICI</strong> direkonsiliasi terpisah tanpa dicampur. Skor tunggal v2 dipecah menjadi 4 metrik: <strong>Opportunity Score</strong>, <strong>Momentum Score</strong>, <strong>Risk Score</strong>, dan <strong>Evidence Confidence</strong>.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 2: REKONSILIASI FLOW & MATRIKS 4D ==================== -->
+    <section id="tab-flows" class="tab-section hidden space-y-6">
+      <div class="glass-card rounded-xl p-5">
+        <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+          <div>
+            <h3 class="text-sm font-bold text-white">Rekonsiliasi Global Capital Flows: BofA (EPFR) vs. LSEG/Reuters (Lipper) vs. ICI</h3>
+            <p class="text-xs text-slate-400">Periode pengukuran seragam: pekan berakhir <strong>16 Desember 2026</strong>. Perbedaan angka disebabkan cakupan *universe* dana &amp; klasifikasi ETF.</p>
+          </div>
+          <span class="px-2 py-0.5 rounded text-[10px] mono tag-actual">DATA AKTUAL TERPISAH PER PENYEDIA</span>
+        </div>
+
+        <div class="h-64 mb-5">
+          <canvas id="chartReconcile"></canvas>
+        </div>
+
+        <div class="overflow-x-auto scrollbar-thin">
+          <table class="w-full text-left text-xs border-collapse">
+            <thead>
+              <tr class="border-b border-slate-800 text-slate-400 mono text-[10px] uppercase">
+                <th class="py-2.5 px-2.5">Provider</th>
+                <th class="py-2.5 px-2.5">Asset Class / Region</th>
+                <th class="py-2.5 px-2.5">Period</th>
+                <th class="py-2.5 px-2.5">Net Flow / Change</th>
+                <th class="py-2.5 px-2.5">Universe &amp; Metodologi</th>
+                <th class="py-2.5 px-2.5">Interpretasi</th>
+                <th class="py-2.5 px-2.5">Confidence</th>
+              </tr>
+            </thead>
+            <tbody id="reconcileBody" class="divide-y divide-slate-800/70"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- 4D Matrix: Stock vs Flow vs Positioning vs Price Action -->
+      <div class="glass-card rounded-xl p-5">
+        <h3 class="text-sm font-bold text-white mb-1">Matriks Pemisahan 4 Dimensi: Stock vs. Flow vs. Positioning vs. Price Action</h3>
+        <p class="text-xs text-slate-400 mb-4">Mencegah kesalahan fatal menyamakan saldo besar (Stock) atau pantulan harga (Price Action) dengan arus dana baru (Flow).</p>
+        <div class="overflow-x-auto scrollbar-thin">
+          <table class="w-full text-left text-xs border-collapse">
+            <thead>
+              <tr class="border-b border-slate-800 text-slate-400 mono text-[10px] uppercase">
+                <th class="py-2.5 px-2.5">Pasar / Instrumen</th>
+                <th class="py-2.5 px-2.5">A. Stock / Ownership</th>
+                <th class="py-2.5 px-2.5">B. Net Flow Terbaru</th>
+                <th class="py-2.5 px-2.5">C. Positioning (CFTC/Inst)</th>
+                <th class="py-2.5 px-2.5">D. Price Action (18 Des)</th>
+              </tr>
+            </thead>
+            <tbody id="matrix4dBody" class="divide-y divide-slate-800/70"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 3: RADAR PELUANG & SCORING v3 ==================== -->
+    <section id="tab-radar" class="tab-section hidden space-y-6">
+      <!-- Deterministic Scoring Methodology -->
+      <div class="glass-card rounded-xl p-5 border-l-4 border-l-cyan-400">
+        <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
+          <h3 class="text-sm font-bold text-cyan-300">Metodologi Scoring v3 (Terpisah 4 Dimensi &amp; Dapat Direplikasi)</h3>
+          <span class="px-2 py-0.5 rounded text-[10px] mono tag-est">RUBRIK DETERMINISTIK 0–100</span>
+        </div>
+        <div class="grid grid-cols-1 md:grid-cols-4 gap-3 text-xs text-slate-300">
+          <div class="p-2.5 rounded-lg bg-slate-900/80 border border-slate-800">
+            <p class="font-bold text-emerald-400">1. Opportunity Score (0–100)</p>
+            <p class="mt-1">30% Flow + 25% Katalis + 25% R:R (Pullback/Actual) + 20% Fundamental. Wajib &ge;70 &amp; punya harga 18 Des terverifikasi untuk masuk Radar Aktif.</p>
+          </div>
+          <div class="p-2.5 rounded-lg bg-slate-900/80 border border-slate-800">
+            <p class="font-bold text-cyan-300">2. Momentum Score (0–100)</p>
+            <p class="mt-1">50% Relative Strength vs Benchmark + 50% Struktur Tren Harga. Dipisah agar aset murah ber-momentum lemah tidak tersamar.</p>
+          </div>
+          <div class="p-2.5 rounded-lg bg-slate-900/80 border border-slate-800">
+            <p class="font-bold text-rose-400">3. Risk Score (0–100)</p>
+            <p class="mt-1">Makin tinggi = makin berisiko. 35% Volatilitas/Drawdown + 35% Kebijakan/Kurs + 30% Likuiditas/Crowding.</p>
+          </div>
+          <div class="p-2.5 rounded-lg bg-slate-900/80 border border-slate-800">
+            <p class="font-bold text-amber-300">4. Evidence Confidence</p>
+            <p class="mt-1">Tinggi / Menengah / Rendah. Mengukur kesegaran data &amp; konsistensi sumber primer, <strong>bukan</strong> potensi profit.</p>
+          </div>
+        </div>
+      </div>
+
+      <!-- Filterable 13-Candidate Validation Table -->
+      <div class="glass-card rounded-xl p-5 space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h3 class="text-sm font-bold text-white">Validasi Individual 13 Kandidat (Tanpa Proxy Gabungan &amp; Tanpa Memaksakan Top 10)</h3>
+            <p class="text-xs text-slate-400">R:R dihitung otomatis oleh JavaScript untuk <strong>Current Price</strong>, <strong>Pullback Entry</strong>, dan <strong>Breakout Entry</strong> secara terpisah.</p>
+          </div>
+          <div class="flex flex-wrap gap-2 no-print" id="radarFilters">
+            <button data-v="ALL" class="rd-btn px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">Semua (13)</button>
+            <button data-v="ACTIVE" class="rd-btn px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-900 text-emerald-400 border border-slate-700">Lolos Radar (7)</button>
+            <button data-v="BUY" class="rd-btn px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-900 text-cyan-300 border border-slate-700">Buy Candidate (3)</button>
+            <button data-v="WAIT" class="rd-btn px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-900 text-rose-400 border border-slate-700">Wait / Reject (6)</button>
+          </div>
+        </div>
+
+        <div class="h-64">
+          <canvas id="chartScoresV3"></canvas>
+        </div>
+
+        <div class="overflow-x-auto scrollbar-thin">
+          <table class="w-full text-left text-xs border-collapse">
+            <thead>
+              <tr class="border-b border-slate-800 text-slate-400 mono text-[10px] uppercase">
+                <th class="py-2.5 px-2">Instrumen &amp; Harga Aktual</th>
+                <th class="py-2.5 px-2">Fungsi</th>
+                <th class="py-2.5 px-2">Opp / Mom / Risk</th>
+                <th class="py-2.5 px-2">Conf.</th>
+                <th class="py-2.5 px-2">Entry (PB / BO) &amp; Target / Stop</th>
+                <th class="py-2.5 px-2">R:R (PB / BO)</th>
+                <th class="py-2.5 px-2">Verdict &amp; Alasan Audit</th>
+              </tr>
+            </thead>
+            <tbody id="radarBody" class="divide-y divide-slate-800/70"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 4: INDONESIA DEEP DIVE ==================== -->
+    <section id="tab-id" class="tab-section hidden space-y-6">
+      <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+        <div class="glass-card rounded-xl p-3.5">
+          <p class="text-[10px] mono text-slate-400">IHSG (18 Des Close)</p>
+          <p class="text-lg font-bold mono text-emerald-400 mt-1">5.191,49</p>
+          <p class="text-[11px] mono text-slate-400">+2,57% | YTD ~-39,97%</p>
+        </div>
+        <div class="glass-card rounded-xl p-3.5 border-rose-500/40">
+          <p class="text-[10px] mono text-rose-300">Net Foreign Saham</p>
+          <p class="text-lg font-bold mono text-rose-400 mt-1">-Rp315,2 M</p>
+          <p class="text-[11px] mono text-slate-400">18 Des | YTD ~-Rp105,97T</p>
+        </div>
+        <div class="glass-card rounded-xl p-3.5 border-emerald-500/40">
+          <p class="text-[10px] mono text-emerald-300">Asing SBN (STOCK)</p>
+          <p class="text-lg font-bold mono text-emerald-400 mt-1">Rp943,16 T</p>
+          <p class="text-[11px] mono text-emerald-300">+Rp27,06T MoM (Nov)</p>
+        </div>
+        <div class="glass-card rounded-xl p-3.5">
+          <p class="text-[10px] mono text-slate-400">Cadangan Devisa BI</p>
+          <p class="text-lg font-bold mono text-white mt-1">US$147,9 Miliar</p>
+          <p class="text-[11px] mono text-emerald-400">Nov 2026 (5,2 bln impor)</p>
+        </div>
+        <div class="glass-card rounded-xl p-3.5">
+          <p class="text-[10px] mono text-slate-400">BI-Rate / SBN 10Y</p>
+          <p class="text-lg font-bold mono text-amber-300 mt-1">6,25% / 8,19%</p>
+          <p class="text-[11px] mono text-slate-400">Net Pajak SBN 7,32%</p>
+        </div>
+        <div class="glass-card rounded-xl p-3.5 border-amber-500/40">
+          <p class="text-[10px] mono text-amber-300">USD/IDR (17 Des)</p>
+          <p class="text-lg font-bold mono text-amber-300 mt-1">Rp18.448</p>
+          <p class="text-[11px] mono text-rose-300">Close 18 Des: Lagged</p>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-1 lg:grid-cols-2 gap-5">
+        <div class="glass-card rounded-xl p-5">
+          <h3 class="text-sm font-bold text-white mb-3">Shortlist Emiten Indonesia — Validasi Terpisah (Bukan Proxy)</h3>
+          <div class="space-y-2.5 text-xs text-slate-300">
+            <div class="p-3 rounded-lg bg-emerald-950/20 border border-emerald-500/30">
+              <div class="flex justify-between font-bold text-white"><span>1. ADRO (Rp2.340 — 18 Des)</span><span class="mono text-emerald-400">CONDITIONAL BUY</span></div>
+              <p class="mt-1">Laba 9M26 +71% YoY ($517M), net buy asing YTD +Rp1,55T (18 Des minor -Rp27M), dividen Rp223,52. <strong>Catatan risiko:</strong> CFO 1H26 sempat negatif -$42,9M &amp; utang naik +58% ke $1,18B.</p>
+            </div>
+            <div class="p-3 rounded-lg bg-slate-900/80 border border-amber-500/30">
+              <div class="flex justify-between font-bold text-white"><span>2. AADI &amp; INCO</span><span class="mono text-amber-300">WAIT — DATA HARGA USANG</span></div>
+              <p class="mt-1"><code>INCO</code> mencetak net buy asing YTD terbesar (+Rp1,98T) dan <code>AADI</code> (+Rp18,1M pada 17 Des, laba Q3 $209M). Namun karena harga close 18 Des tidak tersedia di sumber primer yang dihimpun, keduanya ditahan dari eksekusi sampai harga aktual diverifikasi.</p>
+            </div>
+            <div class="p-3 rounded-lg bg-slate-900/80 border border-rose-500/30">
+              <div class="flex justify-between font-bold text-white"><span>3. BMRI (Rp3.810 17 Des) &amp; BBCA (Rp5.675 17 Des)</span><span class="mono text-rose-400">WAIT — NO VALID ENTRY</span></div>
+              <p class="mt-1">Fundamental 9M26 kuat (BMRI +22,3%, BBCA +2,9%), tetapi overhang <strong>MSCI Standalone</strong> (final 30 Jun 2027) &amp; Cost of Fund (BI 6,25%) menekan. 18 Des: BMRI masih -Rp75M; BBCA memang +Rp389,8M tapi baru 1 hari melawan -Rp32,2T YTD.</p>
+            </div>
+          </div>
+        </div>
+
+        <div class="glass-card rounded-xl p-5">
+          <h3 class="text-sm font-bold text-amber-300 mb-3">Risiko Khusus Investor Indonesia Mengakses Aset USD</h3>
+          <ul class="space-y-2.5 text-xs text-slate-300 leading-relaxed">
+            <li class="p-2.5 rounded-lg bg-slate-900/80 border border-slate-800"><strong class="text-white">1. Risiko Pembalikan Kurs (*FX Whipsaw*):</strong> Membeli US T-Bills (`SGOV`, yield 4,25%) dengan menukar Rupiah di rekor terlemah <strong>Rp18.448/USD</strong> mengandung risiko *fx loss* tajam. Jika rupiah menguat 5% ke Rp17.525 pada 2027, seluruh bunga 1 tahun T-Bills habis tergerus kurs.</li>
+            <li class="p-2.5 rounded-lg bg-slate-900/80 border border-slate-800"><strong class="text-white">2. *Negative Carry* vs. SBN IDR:</strong> SBN 10Y memberi imbal hasil bersih **7,32% (IDR)** vs T-Bills ~4,25% (USD sebelum pajak). Aset USD hanya efisien jika modal memang sudah dalam USD atau untuk lindung nilai terhadap risiko IDR menembus &gt;Rp19.000.</li>
+            <li class="p-2.5 rounded-lg bg-slate-900/80 border border-slate-800"><strong class="text-white">3. Risiko Durasi &amp; Mark-to-Market SBN 10Y:</strong> SBN 10Y <strong>bukan kas</strong>. Dengan durasi modifikasi ~6,4 tahun, setiap kenaikan yield +100 bps menurunkan harga pasar obligasi ~6,4%.</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 5: ALOKASI 3 FUNGSI & SKENARIO ==================== -->
+    <section id="tab-alloc" class="tab-section hidden space-y-6">
+      <!-- 3 Functional Buckets -->
+      <div class="glass-card rounded-xl p-5">
+        <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+          <div>
+            <h3 class="text-sm font-bold text-white">Kerangka Alokasi Modal Berdasarkan 3 Fungsi (Koreksi Total v2)</h3>
+            <p class="text-xs text-slate-400">Simulasi edukatif — bukan rekomendasi personal. Persentase bergantung profil risiko, mata uang dasar (IDR vs USD), &amp; kebutuhan likuiditas.</p>
+          </div>
+          <span class="px-2 py-0.5 rounded text-[10px] mono tag-est">SIMULASI KERANGKA</span>
+        </div>
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
+          <div class="p-4 rounded-xl bg-emerald-950/20 border border-emerald-500/40">
+            <p class="font-mono font-bold text-emerald-400 text-sm">A. CAPITAL PRESERVATION</p>
+            <p class="text-[11px] text-slate-400 mt-0.5">Tujuan: Likuiditas murni &amp; nol risiko durasi.</p>
+            <ul class="mt-2.5 space-y-1.5 text-slate-300">
+              <li>&bull; <strong>US T-Bills / SGOV / BIL</strong> (USD, ~4,1%–4,3%)</li>
+              <li>&bull; <strong>Government MMF AS</strong> (USD)</li>
+              <li>&bull; <strong>RDPU / SRBI Pendek / Kas IDR</strong> (IDR)</li>
+              <li class="text-rose-300 pt-1"><em>*SBN 10Y DIKELUARKAN dari kategori ini karena risiko durasi &amp; mark-to-market.</em></li>
+            </ul>
+          </div>
+          <div class="p-4 rounded-xl bg-cyan-950/20 border border-cyan-500/40">
+            <p class="font-mono font-bold text-cyan-300 text-sm">B. EARLY CAPITAL ROTATION</p>
+            <p class="text-[11px] text-slate-400 mt-0.5">Tujuan: Menangkap akumulasi &amp; rotasi awal berbukti.</p>
+            <ul class="mt-2.5 space-y-1.5 text-slate-300">
+              <li>&bull; <strong>SBN Indonesia 10Y</strong> (Fixed Income Carry 7,32% net — bertahap)</li>
+              <li>&bull; <strong>ADRO</strong> (Komoditas USD RI — bersyarat)</li>
+              <li>&bull; <strong>Emas Fisik / GLD</strong> (bertahap; tunggu ETF positif)</li>
+              <li>&bull; <strong>Tembaga LME</strong> (defisit hulu; pantau 10 Jan)</li>
+            </ul>
+          </div>
+          <div class="p-4 rounded-xl bg-amber-950/20 border border-amber-500/40">
+            <p class="font-mono font-bold text-amber-300 text-sm">C. SPECULATIVE / ASYMMETRIC</p>
+            <p class="text-[11px] text-slate-400 mt-0.5">Tujuan: Upside besar, volatilitas &amp; risiko tinggi.</p>
+            <ul class="mt-2.5 space-y-1.5 text-slate-300">
+              <li>&bull; <strong>Micron (MU)</strong> (tunggu base $765–$780)</li>
+              <li>&bull; <strong>Brent Crude</strong> (tunggu pullback $84–$85)</li>
+              <li>&bull; <strong>Gas Alam Henry Hub</strong> (risiko cuaca tinggi)</li>
+              <li class="text-slate-400 pt-1"><em>*Kripto &amp; Perak ditahan hingga likuiditas/R:R membaik.</em></li>
+            </ul>
+          </div>
+        </div>
+      </div>
+
+      <!-- Scenario Analysis (NO ARBITRARY PROBABILITIES) -->
+      <div class="glass-card rounded-xl p-5">
+        <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
+          <div>
+            <h3 class="text-sm font-bold text-white">Analisis Skenario (Tanpa Probabilitas Numerik Arbitrer)</h3>
+            <p class="text-xs text-slate-400">Sesuai standar Stage 4, probabilitas persentase dihapus karena tidak ada model statistik ekonometrik yang mendasarinya.</p>
+          </div>
+          <div class="flex flex-wrap gap-2 no-print" id="scBtns">
+            <button data-s="BULL" class="sc-btn px-3 py-1.5 rounded-lg text-xs font-bold bg-slate-900 text-emerald-400 border border-emerald-500/40">Bull Case</button>
+            <button data-s="BASE" class="sc-btn px-3 py-1.5 rounded-lg text-xs font-bold bg-amber-500/20 text-amber-200 border border-amber-400">Base Case</button>
+            <button data-s="BEAR" class="sc-btn px-3 py-1.5 rounded-lg text-xs font-bold bg-slate-900 text-rose-400 border border-rose-500/40">Bear Case</button>
+          </div>
+        </div>
+        <div id="scBox" class="rounded-xl bg-slate-900/75 border border-slate-800 p-4 text-xs"></div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 6: MONITORING & SUMBER ==================== -->
+    <section id="tab-monitor" class="tab-section hidden space-y-6">
+      <div class="glass-card rounded-xl p-5">
+        <div class="flex flex-wrap items-center justify-between gap-3 mb-3">
+          <div>
+            <h3 class="text-sm font-bold text-white">Monitoring Dashboard: Harian, Mingguan &amp; Bulanan (Tersimpan Otomatis)</h3>
+            <p class="text-xs text-slate-400">Fokus mendeteksi perubahan arus modal sebelum konsensus terbentuk.</p>
+          </div>
+          <div class="flex items-center gap-3 no-print">
+            <span id="mProg" class="text-xs mono text-emerald-400 font-bold">0 / 12</span>
+            <button onclick="resetM()" class="px-2.5 py-1 rounded text-[11px] bg-slate-800 text-slate-300 border border-slate-700">Reset</button>
+          </div>
+        </div>
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
+          <div><h4 class="font-mono font-bold text-cyan-300 uppercase mb-2">Harian</h4><div id="mDaily" class="space-y-2"></div></div>
+          <div><h4 class="font-mono font-bold text-amber-300 uppercase mb-2">Mingguan</h4><div id="mWeekly" class="space-y-2"></div></div>
+          <div><h4 class="font-mono font-bold text-emerald-400 uppercase mb-2">Bulanan</h4><div id="mMonthly" class="space-y-2"></div></div>
+        </div>
+      </div>
+
+      <!-- 5 Closing Questions -->
+      <div class="glass-card rounded-xl p-5 border border-emerald-500/40">
+        <h3 class="text-sm font-bold text-emerald-400 mb-3">Jawaban Tegas 5 Pertanyaan Penutup</h3>
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs text-slate-300 leading-relaxed">
+          <div class="p-3 rounded-lg bg-slate-900/80 border border-slate-800"><strong class="text-white">1. Where is the money going?</strong> Modal keluar dari reksa dana saham aktif (-$53,7B), obligasi IG (-$3,7B; 5W -$22,8B), dan penarikan taktis MMF (-$23,2B ICI / -$98,8B LSEG), lalu masuk ke <strong>ETF ekuitas pasif (+$126,2B BofA)</strong> serta rotasi regional ke <strong>Eropa (+$13,59B LSEG) &amp; Asia (+$3,56B LSEG)</strong>.</div>
+          <div class="p-3 rounded-lg bg-slate-900/80 border border-slate-800"><strong class="text-white">2. Where is it likely to go next?</strong> Jika puncak US 10Y (~5%) dan DXY (~106,5) terkonfirmasi pasca-FOMC Januari, rotasi berikutnya mengarah ke <strong>logam mulia (emas), tembaga defisit hulu, SBN/EM debt berbunga riil tinggi, dan semikonduktor berarus kas besar</strong>.</div>
+          <div class="p-3 rounded-lg bg-slate-900/80 border border-slate-800"><strong class="text-white">3. What is still early?</strong> <strong>Emas fisik</strong> (bank sentral 321t Q3 saat ETF Barat masih -$0,6B), <strong>Tembaga</strong> (defisit 600 kt tertutup stok AS), dan <strong>Komoditas USD RI (ADRO)</strong>.</div>
+          <div class="p-3 rounded-lg bg-slate-900/80 border border-slate-800"><strong class="text-white">4. What is worth watching now?</strong> <code>SGOV/BIL</code> (preservasi), <code>SBN 10Y</code> (carry IDR), <code>ADRO</code> (kondisional), serta <code>Emas</code>, <code>Tembaga</code>, dan <code>MU</code> menunggu konfirmasi teknikal/arus.</div>
+          <div class="p-3 rounded-lg bg-rose-950/20 border border-rose-500/30 md:col-span-2"><strong class="text-rose-400">5. What invalidates our thesis?</strong> (a) Inflasi inti AS kembali naik &ge;0,3% MoM mendorong US 10Y &gt;5,25% &amp; DXY &gt;108; (b) US HY OAS menembus &gt;400 bps atau friksi repo SRF &gt;$50B pasca-31 Des; (c) Rupiah menembus &gt;Rp19.000/USD atau SBN 10Y &gt;8,60%; (d) Keputusan negatif MSCI Indonesia.</div>
+        </div>
+      </div>
+    </section>
+
+  </main>
+
+  <footer class="max-w-7xl mx-auto px-4 sm:px-6 py-5 border-t border-terminal-border text-[11px] text-slate-500 flex flex-wrap justify-between gap-2">
+    <span>Global Money Flow Radar v3 (Decision Grade) &bull; Alat Riset Independen, Bukan Nasihat Investasi Personal</span>
+    <span class="mono">Cutoff: 18 Des 2026 &bull; Validasi Stage 4: 20 Des 2026</span>
+  </footer>
+
+<script>
+// ==================== 1. AUDIT TABLE ====================
+const auditRows = [
+  { k: "Fed Funds Rate", v2: "4,00%–4,25%", ver: "4,00%–4,25% (suara bulat 12–0)", dt: "9 Des / 9 Des", st: "VERIFIED", src: "Federal Reserve", url: "https://www.federalreserve.gov/newsevents/pressreleases/monetary20261209a.htm", note: "Median dot plot akhir 2027 di 4,6%." },
+  { k: "BI-Rate (Bank Indonesia)", v2: "6,25%", ver: "6,25% (+25 bps; +150 bps YTD)", dt: "16 Des / 16 Des", st: "VERIFIED", src: "Bank Indonesia", url: "https://www.bi.go.id/id/publikasi/ruang-media/news-release/Pages/sp_2812626.aspx", note: "Terkonfirmasi siaran pers RDG BI." },
+  { k: "Cadangan Devisa BI", v2: "$147,9M (typo satuan)", ver: "US$147,9 miliar (5,2 bln impor)", dt: "30 Nov / Des", st: "CORRECTED", src: "Bank Indonesia / Kontan", url: "https://pusatdata.kontan.co.id/infografik/296/Cadangan-Devisa-Tertinggi-dalam-8-Bulan-pada-November-2026", note: "Koreksi wajib: 'M' ambigu (Million). Harus US$147,9 miliar." },
+  { k: "Kepemilikan Asing SBN", v2: "Rp943,16 T (flow)", ver: "Rp943,16 T (STOCK, +Rp27,06T MoM)", dt: "30 Nov / Des", st: "CORRECTED", src: "Kontan / DJPPR", url: "https://pusatdata.kontan.co.id/infografik/294/Kepemilikan-Asing-pada-SBN-Tertinggi-15-Bulan-Terakhir", note: "Bukan weekly net flow; merupakan posisi kepemilikan akhir bulan." },
+  { k: "ICI US MMF Assets & Flow", v2: "$8,068T (-$23,22B)", ver: "$8,068T (Flow -$23,22B; Inst -$26,69B)", dt: "16 Des / 17 Des", st: "VERIFIED", src: "ICI", url: "https://www.ici.org/research/stats/mmf", note: "Stock besar benar, namun flow mingguan keluar." },
+  { k: "BofA Flow Show (EPFR)", v2: "Eq +$72,5B; Cash -$97,4B", ver: "ETF +$126,2B; Aktif -$53,7B; Gold -$0,6B", dt: "16 Des / 18 Des", st: "VERIFIED", src: "BofA / Bloomberg", url: "https://digg.com/world-business/dznb79yk", note: "Harus direkonsiliasi terpisah dari LSEG/Lipper." },
+  { k: "LSEG / Reuters Flows", v2: "Tidak ada di v2", ver: "Eq +$12,54B; Eur +$13,59B; US -$8,1B; MMF -$98,82B", dt: "16 Des / 18 Des", st: "CORRECTED", src: "LSEG/Reuters (Sekunder)", url: "", note: "Ditambahkan di v3 untuk rekonsiliasi regional. URL primer Reuters tidak tersimpan." },
+  { k: "S&P 500 & Nasdaq Close", v2: "7.301,33 / 24.888", ver: "S&P 7.301,33 (+1,46%); Nas 24.888 (+1,92%)", dt: "18 Des / 18 Des", st: "VERIFIED", src: "Nasdaq", url: "https://www.nasdaq.com/articles/stock-market-today-dec-18-stocks-surge-again-sp-500-reclaims-7300-can-rally-continue", note: "Penutupan final Jumat 18 Des 2026." },
+  { k: "US Treasury 10Y / 2Y", v2: "4,98% / 4,81%", ver: "10Y 4,98%; 2Y 4,81% (+17 bps)", dt: "18 Des / 18 Des", st: "VERIFIED", src: "ETF Database", url: "https://etfdb.com/fixed-income-content-hub/treasury-yields-snapshot-december-18-2026/", note: "Konsisten dengan kurva bear flattener." },
+  { k: "Klasifikasi SBN 10Y = Kas", v2: "Masuk pos Likuiditas 55-60%", ver: "DITOLAK — Risiko durasi ~6,4 thn", dt: "Audit 20 Des", st: "REJECTED", src: "Risk Audit", url: "", note: "SBN 10Y bukan cash equivalent; dipindah ke Fixed Income Carry." },
+  { k: "Proxy Gabungan (ADRO/INCO, BMRI/IHSG)", v2: "Digabung 1 baris R:R", ver: "DITOLAK — Dipecah 13 instrumen", dt: "Audit 20 Des", st: "REJECTED", src: "Risk Audit", url: "", note: "Level indeks tidak boleh jadi entry/stop saham individual." },
+  { k: "Harga AADI, INCO, XLE (18 Des)", v2: "Dipakai proxy/harga lama", ver: "AADI (2 Nov), XLE (15 Des), INCO (N/A)", dt: "Lagged", st: "OUTDATED", src: "IDXChannel / SA", url: "https://www.idxchannel.com/market-news/saham-adaro-andalan-aadi-turun-6-persen-usai-rilis-kinerja-q3-2026", note: "Tidak layak hitung R:R 18 Des -> WAIT (NO VALID ENTRY)." },
+  { k: "CFTC COT Positioning", v2: "Jadwal 2x/minggu", ver: "Jadwal 16 Des verified; angka 52W per 8/14 Des", dt: "8 & 14 Des", st: "OUTDATED", src: "CFTC / Medge", url: "https://cot-bias-terminal.com/articles/cot-report-twice-weekly", note: "Angka posisi terbaru 16/18 Des belum tersedia di konteks." },
+  { k: "IHSG & Asing 18 Des", v2: "5.191,49 (-Rp315M)", ver: "5.191,49 (+2,57%); Net Sell -Rp315,22M", dt: "18 Des / 18 Des", st: "VERIFIED", src: "Kontan / BEI", url: "https://investasi.kontan.co.id/news/asing-net-sell-rp-315-m-saat-ihsg-hijau-cek-saham-yang-banyak-dijual-jumat-1812", note: "BBCA +Rp389,8M (1 hari); BMRI -Rp75M; ADRO -Rp27M." }
+];
+
+// ==================== 2. FLOW RECONCILIATION ====================
+const reconcileRows = [
+  { prov: "BofA (EPFR)", cls: "Global Equities (Net)", per: "Pekan 16 Des", flow: "+$72,5 B", uni: "ETF + Mutual Funds global EPFR (ETF +$126,2B vs Aktif -$53,7B)", int: "Didominasi kreasi ETF pasif; manajer aktif justru melepas", conf: "Tinggi" },
+  { prov: "LSEG / Reuters", cls: "Global Equity Funds", per: "Pekan 16 Des", flow: "+$12,54 B", uni: "Lipper global equity fund universe (beda cutoff/klasifikasi ETF)", int: "Konfirmasi arah positif neto, tapi jauh lebih moderat dari EPFR", conf: "Menengah" },
+  { prov: "LSEG / Reuters", cls: "Regional: Eropa / Asia / AS", per: "Pekan 16 Des", flow: "Eur +$13,59B | Asia +$3,56B | US -$8,10B", uni: "Lipper regional equity funds", int: "Bukti kuat rotasi regional keluar dari AS menuju Eropa & Asia", conf: "Menengah" },
+  { prov: "ICI (Primer)", cls: "US Money Market Funds", per: "Pekan 16 Des", flow: "-$23,22 B (Stock: $8,068 T)", uni: "Seluruh US registered MMFs (Inst -$26,69B; Retail +$3,47B)", int: "Penarikan kas pajak/akhir tahun; bukan akumulasi baru minggu ini", conf: "Tinggi" },
+  { prov: "LSEG / BofA", cls: "Global Money Market / Cash", per: "Pekan 16 Des", flow: "LSEG -$98,82B | BofA -$97,40B", uni: "Global MMF / Cash funds", int: "Konvergensi kuat antarpenyedia: arus keluar kas global masif", conf: "Tinggi" },
+  { prov: "BofA (EPFR)", cls: "IG Bonds / Gold / Crypto", per: "Pekan 16 Des", flow: "IG -$3,7B | Gold -$0,6B | Crypto -$0,7B", uni: "EPFR bond, commodity & crypto funds", int: "Distribusi IG 5 pekan (-$22,8B); ETF emas belum konfirmasi masuk", conf: "Tinggi" }
+];
+
+// ==================== 3. 4D MATRIX ====================
+const matrix4d = [
+  { m: "US Money Market (MMF)", s: "$8,068 T (ICI 16 Des; ~82,7% Gov)", f: "-$23,22 B (ICI) / -$97,4B global", p: "Sangat defensif; serap ~40% suplai T-Bills", pa: "Yield >4,0%–4,25%; volatilitas harga ~0" },
+  { m: "US Equities (S&P 500)", s: "Alokasi klien BofA 65,1% (tinggi)", f: "US -$8,1B (LSEG) vs Global ETF +$126,2B", p: "CFTC E-mini 100/100 (8 Des — crowded)", pa: "7.301,33 (+1,46% 18 Des; +3,33% 1W)" },
+  { m: "Emas (XAU/USD)", s: "ETF 4.254t (Nov); CB +321t Q3 (WGC)", f: "ETF -$0,6B (16 Des); Nov -$1,6B", p: "CFTC Managed Money 17/100; Commercials Net Long (8 Des)", pa: "$3.638–$3.647/oz (18 Des; -14% YTD)" },
+  { m: "Tembaga (LME)", s: "341k ton LME (93% di gudang AS)", f: "Arus dana komoditas lemah (LSEG)", p: "Short covering parsial 17 Des; smelting fee ~0", pa: "$11.892,50 (17 Des) / ~$11.965 (18 Des); contango $69,5" },
+  { m: "SBN Indonesia 10Y", s: "Asing Rp943,16 T (30 Nov; +Rp27,06T MoM)", f: "Weekly net flow spesifik: UNVERIFIED", p: "Asing +Rp42,5T Q4 (est. Indef); BI kurangi porsi", pa: "Yield 8,13%–8,19% (7,32% net pajak); durasi ~6,4 thn" },
+  { m: "Ekuitas Indonesia (IHSG)", s: "Kapitalisasi US$461 Miliar (-46%)", f: "-Rp315,2M (18 Des); ~-Rp105,97T YTD", p: "Domestik 72%; overhang MSCI Standalone", pa: "5.191,49 (+2,57% 18 Des; YTD ~-39,97%)" }
+];
+
+// ==================== 4. 13 INDIVIDUAL CANDIDATES (DETERMINISTIC SCORING) ====================
+const candidates13 = [
+  { name: "US T-Bills (SGOV/BIL)", priceStr: "Yield ~4,25% (18 Des)", func: "Preservation", active: true, verdict: "Buy Candidate",
+    opp: 86, mom: 78, risk: 12, conf: "Tinggi", pb: null, bo: null, cur: 100, t1: 104.25, t2: 104.5, sl: 99.5, isFixed: true,
+    rrText: "Carry ~4,25% (Nol Durasi)", entryText: "Alokasi langsung (tanpa tunggu pullback)",
+    reason: "Likuiditas murni tanpa risiko durasi; didukung Fed 4,00–4,25% & median 2027 4,6%." },
+  { name: "Indonesian SBN 10Y (FR)", priceStr: "Yield 8,13%–8,19% (17 Des)", func: "Early Rotation", active: true, verdict: "Buy Candidate (Staged)",
+    opp: 79, mom: 65, risk: 42, conf: "Menengah–Tinggi", pb: 100, bo: null, cur: 100, t1: 109.5, t2: 112.1, sl: 95.8, isFixed: true,
+    rrText: "Simulasi Durasi ~6,4y: 1 : 2,26 – 2,88", entryText: "Yield 8,10%–8,40% (Basis IDR / Hedged)",
+    reason: "Bukan kas! Durasi ~6,4 thn. Kupon bersih 7,32% + potensi kompresi yield -75 bps (+4,8%). Invalidasi: yield >8,65% / IDR >19.000." },
+  { name: "ADRO (Alamtri Resources)", priceStr: "Rp2.340 (18 Des)", func: "Early Rotation", active: true, verdict: "Buy Candidate (Conditional)",
+    opp: 76, mom: 74, risk: 54, conf: "Menengah–Tinggi", cur: 2340, pb: 2300, bo: 2370, t1: 2560, t2: 2750, sl: 2230,
+    entryText: "PB Rp2.280–2.310 | BO >Rp2.370 | T1 2.560 / T2 2.750 | SL 2.230",
+    reason: "Laba 9M26 +71%, asing YTD +Rp1,55T, Newcastle $160,55. Catatan risiko: CFO 1H26 -$42,9M & utang +58%." },
+  { name: "Gold Spot / GLD (XAU/USD)", priceStr: "$3.638–$3.647 (18 Des)", func: "Early Rotation", active: true, verdict: "Watch",
+    opp: 74, mom: 48, risk: 38, conf: "Tinggi", cur: 3647, pb: 3580, bo: 3755, t1: 3950, t2: 4200, sl: 3460,
+    entryText: "PB $3.550–3.600 | BO >$3.755 | T1 3.950 / T2 4.200 | SL 3.460",
+    reason: "Bank sentral borong 321t Q3 & Commercials net long, tetapi ETF pekan 16 Des keluar -$0,6B. Tunggu ETF berbalik positif." },
+  { name: "Copper (LME Cash)", priceStr: "$11.892,50 (17 Des)", func: "Early Rotation", active: true, verdict: "Watch",
+    opp: 72, mom: 58, risk: 55, conf: "Menengah", cur: 11892, pb: 11500, bo: 12250, t1: 13200, t2: 14000, sl: 10800,
+    entryText: "PB $11.500 | BO >$12.250 | T1 13.200 / T2 14.000 | SL 10.800",
+    reason: "Defisit hulu 600 kt & smelting fee ~0 kuat, tapi contango $69,50 masih ada & risiko gencatan dagang 10 Jan." },
+  { name: "Micron Technology (MU)", priceStr: "$806,37 (18 Des)", func: "Speculative", active: true, verdict: "Watch",
+    opp: 71, mom: 62, risk: 74, conf: "Tinggi", cur: 806, pb: 775, bo: 860, t1: 950, t2: 1050, sl: 710,
+    entryText: "PB $765–780 | BO >$860 | T1 950 / T2 1.050 | SL 710",
+    reason: "FQ1 $63,61B (+366%) luar biasa, tapi jatuh -6,22% (low $764,38) di 18 Des. Tunggu base pasca-OPEX." },
+  { name: "Brent Crude Oil", priceStr: "$90,52 (18 Des)", func: "Speculative", active: true, verdict: "Wait (Pullback Only)",
+    opp: 66, mom: 86, risk: 68, conf: "Tinggi", cur: 90.52, pb: 84.5, bo: 92.0, t1: 98.0, t2: 105.0, sl: 76.0,
+    entryText: "PB $84–85 | T1 $98 / T2 $105 | SL $76 (R:R saat ini buruk: 0,52)",
+    reason: "Sudah reli +7,1% dalam 5 sesi. Mengejar di $90,52 tidak rasional secara R:R; risiko de-eskalasi ING $77." },
+  { name: "Henry Hub Natural Gas", priceStr: "$3,63–$4,02 (11 Des)", func: "Speculative", active: false, verdict: "Wait",
+    opp: 58, mom: 64, risk: 82, conf: "Rendah", cur: 3.80, pb: 3.45, bo: 4.10, t1: 4.50, t2: 5.00, sl: 3.00,
+    entryText: "WAIT — Harga 18 Des belum terverifikasi; sangat sensitif cuaca",
+    reason: "Divergensi CFTC (1 vs 98) menarik, tapi data harga tertinggal (11 Des) & volatilitas cuaca ekstrem." },
+  { name: "Silver (XAG/USD)", priceStr: "$42,61 (18 Des)", func: "Speculative", active: false, verdict: "Reject",
+    opp: 46, mom: 24, risk: 78, conf: "Menengah", cur: 42.61, pb: 41.50, bo: 45.50, t1: 52.00, t2: 53.50, sl: 39.50,
+    entryText: "WAIT — NO VALID ENTRY (R:R Breakout hanya 1 : 1,08 – 1,33)",
+    reason: "Diturunkan total dari v1: tren turun -38,83% YTD & R:R breakout tidak sebanding dengan risikonya." },
+  { name: "XLE (Energy Sector ETF)", priceStr: "$61,89 (15 Des — Lagged)", func: "Early Rotation", active: false, verdict: "Wait",
+    opp: 55, mom: 80, risk: 58, conf: "Rendah", cur: null, pb: null, bo: null, t1: null, t2: null, sl: null,
+    entryText: "WAIT — NO VALID ENTRY (Close 18 Des tidak tersedia di konteks)",
+    reason: "Dipisah dari Brent. Tanpa close 18 Des terverifikasi, level entry/stop tidak boleh dikarang." },
+  { name: "AADI (Adaro Andalan)", priceStr: "Rp10.775 (2 Nov — USANG)", func: "Early Rotation", active: false, verdict: "Wait",
+    opp: 52, mom: 50, risk: 62, conf: "Rendah", cur: null, pb: null, bo: null, t1: null, t2: null, sl: null,
+    entryText: "WAIT — NO VALID ENTRY (Harga terakhir terverifikasi 2 Nov)",
+    reason: "Laba Q3 $209M & asing +Rp18,1M (17 Des) positif, tetapi harga pasar 18 Des belum tersedia." },
+  { name: "INCO (Vale Indonesia)", priceStr: "Harga 18 Des: N/A", func: "Early Rotation", active: false, verdict: "Wait",
+    opp: 54, mom: 55, risk: 64, conf: "Rendah", cur: null, pb: null, bo: null, t1: null, t2: null, sl: null,
+    entryText: "WAIT — NO VALID ENTRY (Harga & valuasi 18 Des tidak tersedia)",
+    reason: "Net buy asing YTD terbesar di BEI (+Rp1,98T), tapi tidak bisa dieksekusi tanpa harga & struktur teknikal 18 Des." },
+  { name: "BMRI & BBCA (Dipisah)", priceStr: "BMRI Rp3.810 | BBCA Rp5.675 (17 Des)", func: "Speculative / Value", active: false, verdict: "Wait / Reject Now",
+    opp: 42, mom: 30, risk: 76, conf: "Tinggi", cur: null, pb: null, bo: null, t1: null, t2: null, sl: null,
+    entryText: "WAIT — NO VALID ENTRY (Overhang MSCI & Distribusi Asing)",
+    reason: "YTD asing keluar BMRI -Rp19,06T (18 Des -Rp75M) & BBCA -Rp32,20T (18 Des +Rp389,8M baru 1 hari). Tunggu konfirmasi arus." }
+];
+
+function calcRR(entry, target, stop) {
+  if (!entry || !target || !stop || entry <= stop) return null;
+  return ((target - entry) / (entry - stop)).toFixed(2);
+}
+
+// ==================== RENDER AUDIT ====================
+function renderAudit(st = 'ALL') {
+  const list = st === 'ALL' ? auditRows : auditRows.filter(r => st === 'OUTDATED' ? (r.st === 'OUTDATED' || r.st === 'UNVERIFIED') : r.st === st);
+  document.getElementById('auditBody').innerHTML = list.map(r => {
+    const cls = r.st === 'VERIFIED' ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40' :
+                r.st === 'CORRECTED' ? 'bg-amber-500/20 text-amber-300 border-amber-500/40' :
+                r.st === 'REJECTED' ? 'bg-rose-500/20 text-rose-300 border-rose-500/40' :
+                'bg-purple-500/20 text-purple-300 border-purple-500/40';
+    const srcHtml = r.url ? `<a href="${r.url}" target="_blank" class="src-link mono">[${r.src}]</a>` : `<span class="mono text-slate-400">[${r.src}]</span>`;
+    return `
+      <tr class="hover:bg-slate-900/60">
+        <td class="py-2.5 px-2.5 font-semibold text-white">${r.k}</td>
+        <td class="py-2.5 px-2.5 mono text-slate-400">${r.v2}</td>
+        <td class="py-2.5 px-2.5 mono font-bold text-slate-200">${r.ver}</td>
+        <td class="py-2.5 px-2.5 mono text-[10px] text-slate-400">${r.dt}</td>
+        <td class="py-2.5 px-2.5"><span class="px-2 py-0.5 rounded text-[10px] mono font-bold border ${cls}">${r.st}</span></td>
+        <td class="py-2.5 px-2.5 text-slate-300">${r.note} ${srcHtml}</td>
+      </tr>
+    `;
+  }).join('');
+}
+document.querySelectorAll('.aud-btn').forEach(b => b.addEventListener('click', () => {
+  document.querySelectorAll('.aud-btn').forEach(x => x.classList.remove('bg-emerald-500/20', 'border-emerald-500/40'));
+  b.classList.add('bg-emerald-500/20', 'border-emerald-500/40');
+  renderAudit(b.getAttribute('data-st'));
+}));
+
+// ==================== RENDER RECONCILE & 4D ====================
+document.getElementById('reconcileBody').innerHTML = reconcileRows.map(r => `
+  <tr class="hover:bg-slate-900/60">
+    <td class="py-2.5 px-2.5 font-bold text-cyan-300 mono">${r.prov}</td>
+    <td class="py-2.5 px-2.5 font-semibold text-white">${r.cls}</td>
+    <td class="py-2.5 px-2.5 mono text-slate-400">${r.per}</td>
+    <td class="py-2.5 px-2.5 mono font-bold ${r.flow.includes('+') && !r.flow.startsWith('-') ? 'text-emerald-400' : 'text-rose-400'}">${r.flow}</td>
+    <td class="py-2.5 px-2.5 text-slate-300">${r.uni}</td>
+    <td class="py-2.5 px-2.5 text-slate-300">${r.int}</td>
+    <td class="py-2.5 px-2.5 mono text-[11px] text-amber-300">${r.conf}</td>
+  </tr>
+`).join('');
+
+document.getElementById('matrix4dBody').innerHTML = matrix4d.map(m => `
+  <tr class="hover:bg-slate-900/60">
+    <td class="py-2.5 px-2.5 font-bold text-white">${m.m}</td>
+    <td class="py-2.5 px-2.5 text-slate-300">${m.s}</td>
+    <td class="py-2.5 px-2.5 text-slate-300">${m.f}</td>
+    <td class="py-2.5 px-2.5 text-slate-300">${m.p}</td>
+    <td class="py-2.5 px-2.5 mono text-cyan-300 text-[11px]">${m.pa}</td>
+  </tr>
+`).join('');
+
+// ==================== RENDER RADAR ====================
+function renderRadar(f = 'ALL') {
+  const list = candidates13.filter(c => {
+    if (f === 'ACTIVE') return c.active;
+    if (f === 'BUY') return c.verdict.startsWith('Buy');
+    if (f === 'WAIT') return !c.active;
+    return true;
+  });
+  document.getElementById('radarBody').innerHTML = list.map(c => {
+    let rrStr = c.rrText || '';
+    if (!c.isFixed && c.pb && c.t2 && c.sl) {
+      const rrPB = calcRR(c.pb, c.t2, c.sl);
+      const rrBO = c.bo ? calcRR(c.bo, c.t2, c.sl) : '-';
+      rrStr = `PB 1:${rrPB} | BO 1:${rrBO}`;
+    } else if (!c.isFixed && !c.pb) {
+      rrStr = 'N/A (No Entry)';
+    }
+    const vCls = c.verdict.startsWith('Buy') ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40' :
+                 c.verdict.startsWith('Watch') ? 'bg-cyan-500/20 text-cyan-300 border-cyan-500/40' :
+                 'bg-rose-500/20 text-rose-300 border-rose-500/40';
+    return `
+      <tr class="hover:bg-slate-900/60">
+        <td class="py-2.5 px-2"><span class="font-bold text-white block">${c.name}</span><span class="mono text-[10px] text-slate-400">${c.priceStr}</span></td>
+        <td class="py-2.5 px-2 mono text-[10px] text-slate-300">${c.func}</td>
+        <td class="py-2.5 px-2 mono text-[11px]"><span class="text-emerald-400 font-bold">${c.opp}</span> / <span class="text-cyan-300">${c.mom}</span> / <span class="text-rose-400">${c.risk}</span></td>
+        <td class="py-2.5 px-2 mono text-[10px] text-amber-300">${c.conf}</td>
+        <td class="py-2.5 px-2 text-slate-300 text-[11px]">${c.entryText}</td>
+        <td class="py-2.5 px-2 mono font-bold text-[11px] ${rrStr.includes('N/A') || c.verdict==='Reject' ? 'text-rose-400' : 'text-emerald-400'}">${rrStr}</td>
+        <td class="py-2.5 px-2"><span class="px-2 py-0.5 rounded text-[10px] mono font-bold border ${vCls} inline-block mb-1">${c.verdict}</span><span class="block text-slate-300 text-[11px]">${c.reason}</span></td>
+      </tr>
+    `;
+  }).join('');
+}
+document.querySelectorAll('.rd-btn').forEach(b => b.addEventListener('click', () => {
+  document.querySelectorAll('.rd-btn').forEach(x => x.classList.remove('bg-emerald-500/20', 'border-emerald-500/40'));
+  b.classList.add('bg-emerald-500/20', 'border-emerald-500/40');
+  renderRadar(b.getAttribute('data-v'));
+}));
+
+// ==================== SCENARIOS ====================
+const scData = {
+  BULL: { title: "Bull Case — Perbaikan Likuiditas & Rotasi Risk-On", color: "text-emerald-400",
+    trig: "Core CPI Des <=0,2% MoM (13 Jan), NFP moderat (8 Jan), The Fed menahan suku bunga (27 Jan), dan gencatan dagang AS–China diperpanjang (10 Jan).",
+    win: "Emas (jika ETF berbalik positif), Tembaga, Semikonduktor berarus kas besar (MU), SBN 10Y (kompresi yield), Ekuitas Eropa/Asia, dan Big-4 Bank RI jika arus asing berbalik.",
+    lose: "Indeks DXY, Volatilitas (VIX), Kas/MMF (opportunity cost).",
+    conf: "US 10Y turun <4,70%, DXY <103,50, ETF Emas positif beruntun, dan suplai stablecoin >$285B.",
+    inv: "Core CPI kembali >=0,3% MoM atau Brent melonjak >$105/bbl." },
+  BASE: { title: "Base Case — Rotasi Sektoral & Regional Tanpa Perubahan Makro Besar", color: "text-amber-300",
+    trig: "The Fed naik 25 bps terakhir di Q1 lalu sinyal jeda, UST 10Y bertahan di rentang 4,75%–5,05%, Brent $80–$92, dan BI menahan BI-Rate di 6,25%.",
+    win: "US T-Bills (carry 4,25%), SBN 10Y (carry 7,32% net), Komoditas USD RI (ADRO), Ekuitas Eropa & Asia Value, serta akumulasi bertahap Emas/Tembaga.",
+    lose: "Obligasi korporasi IG durasi panjang, reksa dana saham aktif mahal, saham HSC BEI, dan kripto ber-leverage.",
+    conf: "Arus LSEG terus menunjukkan Eropa/Asia positif vs AS keluar, sementara MMF stabil di ~$8,0T.",
+    inv: "UST 10Y menembus >5,25% atau US HY OAS >400 bps (beralih ke Bear Case)." },
+  BEAR: { title: "Bear Case — Likuiditas Mengetat, USD Menguat & De-Risking", color: "text-rose-400",
+    trig: "Inflasi inti AS panas (>=0,3% MoM), friksi repo pasca-kliring SEC 31 Des (SRF >$50B), gagalnya gencatan dagang 10 Jan, atau eskalasi konflik Teluk.",
+    win: "US T-Bills / Gov MMF (preservasi utama), DXY, VIX, dan US Treasuries (hanya jika stres kredit memicu flight-to-safety).",
+    lose: "Nasdaq/AI bervaluasi tinggi, High Yield/CCC (sudah 13,64%), Tembaga, Kripto, Rupiah (>Rp19.000), dan IHSG (<4.900).",
+    conf: "SOFR–IORB >+20 bps, US HY OAS >400 bps, S&P 500 tutup <6.845, dan Rupiah >Rp19.000.",
+    inv: "Intervensi likuiditas darurat bank sentral atau penurunan cepat US 10Y <4,75%." }
+};
+function renderSc(k) {
+  const s = scData[k];
+  document.getElementById('scBox').innerHTML = `
+    <h4 class="text-sm font-bold ${s.color} mb-2">${s.title}</h4>
+    <div class="grid grid-cols-1 md:grid-cols-2 gap-3 text-slate-300">
+      <div class="p-3 rounded-lg bg-slate-950/70 border border-slate-800"><strong class="text-cyan-300 block mb-1">Indikator Pemicu:</strong>${s.trig}</div>
+      <div class="p-3 rounded-lg bg-slate-950/70 border border-slate-800"><strong class="text-emerald-400 block mb-1">Aset Diuntungkan:</strong>${s.win}</div>
+      <div class="p-3 rounded-lg bg-slate-950/70 border border-slate-800"><strong class="text-rose-400 block mb-1">Aset Dirugikan:</strong>${s.lose}</div>
+      <div class="p-3 rounded-lg bg-slate-950/70 border border-slate-800"><strong class="text-amber-300 block mb-1">Konfirmasi &amp; Invalidasi:</strong>Konfirmasi: ${s.conf}<br><span class="text-slate-400">Invalidasi: ${s.inv}</span></div>
+    </div>
+  `;
+}
+document.querySelectorAll('.sc-btn').forEach(b => b.addEventListener('click', () => {
+  const k = b.getAttribute('data-s');
+  document.querySelectorAll('.sc-btn').forEach(x => { x.classList.remove('bg-amber-500/20','bg-emerald-500/20','bg-rose-500/20'); x.classList.add('bg-slate-900'); });
+  b.classList.remove('bg-slate-900');
+  b.classList.add(k==='BULL'?'bg-emerald-500/20':k==='BASE'?'bg-amber-500/20':'bg-rose-500/20');
+  renderSc(k);
+}));
+
+// ==================== MONITORING CHECKLIST ====================
+const mData = {
+  daily: [
+    { id: "m1", t: "US 10Y (4,98%; ambang 4,70%/5,15%) & Spread 10Y–2Y (+17 bps)" },
+    { id: "m2", t: "SOFR–IORB & Standing Repo Facility (uji SEC clearing 31 Des)" },
+    { id: "m3", t: "Arus Asing Harian BEI (tunggu net buy >=5 sesi di BMRI/BBCA)" },
+    { id: "m4", t: "Harga Aktual: ADRO (Rp2.340), Emas ($3.647), Brent ($90,52), MU ($806)" }
+  ],
+  weekly: [
+    { id: "m5", t: "ICI MMF (Kamis): Cek apakah outflow -$23,22B berlanjut" },
+    { id: "m6", t: "Rekonsiliasi BofA (EPFR) vs LSEG (Lipper) setiap Jumat" },
+    { id: "m7", t: "CFTC COT jadwal baru (Rabu & Jumat 15:30 ET) untuk Emas/Minyak/Gas" },
+    { id: "m8", t: "Suplai Stablecoin (~$281B) & US High Yield OAS (<400 bps)" }
+  ],
+  monthly: [
+    { id: "m9", t: "DJPPR Kemenkeu: Kepemilikan Asing SBN (Stock vs perubahan MoM)" },
+    { id: "m10", t: "Bank Indonesia: Cadangan Devisa (US$147,9 miliar) & RDG BI-Rate" },
+    { id: "m11", t: "World Gold Council: Pembelian fisik Bank Sentral & arus ETF bulanan" },
+    { id: "m12", t: "Progres OJK/BEI & pembaruan konsultasi MSCI Indonesia (s.d. 30 Apr)" }
+  ]
+};
+const MKEY = 'gm_v3_mon';
+function getM(){ try{ return JSON.parse(localStorage.getItem(MKEY)||'{}'); }catch{ return {}; } }
+function setM(id,v){ const s=getM(); s[id]=v; localStorage.setItem(MKEY,JSON.stringify(s)); updM(); }
+function resetM(){ localStorage.removeItem(MKEY); renderM(); }
+function updM(){
+  const s=getM(), tot=12, dn=Object.values(s).filter(Boolean).length;
+  document.getElementById('mProg').textContent=`${dn} / ${tot} Dicek`;
+}
+function renderM(){
+  const s=getM();
+  const f=(arr,el)=>document.getElementById(el).innerHTML=arr.map(x=>`
+    <label class="flex items-start gap-2 p-2.5 rounded-lg bg-slate-900/75 border border-slate-800 cursor-pointer">
+      <input type="checkbox" ${s[x.id]?'checked':''} onchange="setM('${x.id}',this.checked)" class="mt-0.5 rounded bg-slate-800 border-slate-600 text-emerald-500"/>
+      <span class="text-slate-300">${x.t}</span>
+    </label>`).join('');
+  f(mData.daily,'mDaily'); f(mData.weekly,'mWeekly'); f(mData.monthly,'mMonthly'); updM();
+}
+
+// ==================== TABS & CHARTS ====================
+Chart.defaults.color = '#94a3b8';
+Chart.defaults.font.family = "'JetBrains Mono', monospace";
+Chart.defaults.font.size = 11;
+const drawn = {};
+
+document.querySelectorAll('.tab-btn').forEach(btn => btn.addEventListener('click', () => {
+  const t = btn.getAttribute('data-tab');
+  document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+  btn.classList.add('active');
+  document.querySelectorAll('.tab-section').forEach(s => s.classList.toggle('hidden', s.id !== t));
+  draw(t);
+}));
+
+function draw(tab) {
+  if (tab === 'tab-flows' && !drawn.flows) {
+    drawn.flows = true;
+    new Chart(document.getElementById('chartReconcile'), {
+      type: 'bar',
+      data: {
+        labels: ['BofA ETF Pasif', 'BofA Eq Net', 'LSEG Eur Eq', 'LSEG Glob Eq', 'LSEG Asia Eq', 'BofA Gold', 'BofA IG', 'LSEG US Eq', 'ICI US MMF', 'BofA Aktif', 'BofA Cash', 'LSEG Glob MMF'],
+        datasets: [{
+          label: 'Net Flow Pekan 16 Des 2026 ($ Miliar)',
+          data: [126.2, 72.5, 13.59, 12.54, 3.56, -0.6, -3.7, -8.1, -23.22, -53.7, -97.4, -98.82],
+          backgroundColor: c => c.raw >= 0 ? 'rgba(16,185,129,0.82)' : 'rgba(244,63,94,0.82)',
+          borderRadius: 4
+        }]
+      },
+      options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false } }, scales: { y: { grid: { color: '#1e2c45' }, ticks: { callback: v => '$'+v+'B' } }, x: { grid: { display: false } } } }
+    });
+  }
+  if (tab === 'tab-radar' && !drawn.radar) {
+    drawn.radar = true;
+    const active7 = candidates13.filter(c => c.active);
+    new Chart(document.getElementById('chartScoresV3'), {
+      type: 'bar',
+      data: {
+        labels: active7.map(c => c.name.split(' (')[0]),
+        datasets: [
+          { label: 'Opportunity Score', data: active7.map(c => c.opp), backgroundColor: 'rgba(16,185,129,0.82)', borderRadius: 4 },
+          { label: 'Momentum Score', data: active7.map(c => c.mom), backgroundColor: 'rgba(6,182,212,0.78)', borderRadius: 4 },
+          { label: 'Risk Score (Makin Tinggi = Berisiko)', data: active7.map(c => c.risk), backgroundColor: 'rgba(244,63,94,0.72)', borderRadius: 4 }
+        ]
+      },
+      options: { responsive: true, maintainAspectRatio: false, scales: { y: { beginAtZero: true, max: 100, grid: { color: '#1e2c45' } }, x: { grid: { display: false } } } }
+    });
+  }
+}
+
+// INIT
+renderAudit('ALL');
+renderRadar('ALL');
+renderSc('BASE');
+renderM();
+</script>
+</body>
+</html>

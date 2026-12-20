@@ -1,0 +1,85 @@
+import type {
+  BaseCurrency,
+  FlowReconciliationItem,
+  HealthStatus,
+  RadarSnapshot,
+  SbnBondResult,
+  SnapshotHistoryItem,
+} from "@/types/radar";
+
+export const API_BASE = process.env.NEXT_PUBLIC_API_BASE_URL ?? "";
+export const WS_URL = process.env.NEXT_PUBLIC_WS_URL || "ws://localhost:8000/ws/live";
+
+export async function fetchSnapshot(baseCurrency: BaseCurrency, forceRefresh = false): Promise<RadarSnapshot> {
+  const url = `${API_BASE}/api/v1/snapshot?base_currency=${baseCurrency}&force_refresh=${forceRefresh}`;
+  const res = await fetch(url, { cache: "no-store" });
+  if (!res.ok) throw new Error(`Gagal memuat snapshot (${res.status})`);
+  return res.json();
+}
+
+export async function fetchHealth(): Promise<HealthStatus> {
+  const res = await fetch(`${API_BASE}/api/v1/health`, { cache: "no-store" });
+  if (!res.ok) throw new Error(`Health check gagal (${res.status})`);
+  return res.json();
+}
+
+export async function fetchHistory(limit = 10): Promise<SnapshotHistoryItem[]> {
+  const res = await fetch(`${API_BASE}/api/v1/history?limit=${limit}`, { cache: "no-store" });
+  if (!res.ok) return [];
+  return res.json();
+}
+
+export async function calculateBondMath(payload: {
+  series_code: string;
+  clean_price_pct: number;
+  coupon_rate_pct: number;
+  maturity_date: string;
+  tax_rate: number;
+  accrued_interest_pct: number;
+  target_yield_bps: number;
+  stop_yield_bps: number;
+  horizon_months: number;
+}): Promise<SbnBondResult> {
+  const res = await fetch(`${API_BASE}/api/v1/bond-math`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: "Request gagal" }));
+    const msg = Array.isArray(err.detail)
+      ? err.detail.map((d: { msg?: string }) => d.msg).join(", ")
+      : err.detail;
+    throw new Error(msg || "Bond Math gagal dihitung");
+  }
+  return res.json();
+}
+
+export async function submitFlowOverride(payload: {
+  ticker: string;
+  flow_score: number;
+  flow_20d_status: "POSITIVE" | "NEUTRAL" | "NEGATIVE";
+  fundamental_score?: number;
+  note: string;
+  source_url?: string;
+}): Promise<{ status: string }> {
+  const res = await fetch(`${API_BASE}/api/v1/flows/override`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) throw new Error(`Gagal menyimpan flow override (${res.status})`);
+  return res.json();
+}
+
+export async function submitFundFlowEntry(
+  payload: Omit<FlowReconciliationItem, "source_url"> & { source_url?: string }
+): Promise<{ status: string }> {
+  const res = await fetch(`${API_BASE}/api/v1/fund-flows`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) throw new Error(`Gagal menyimpan entri fund flow (${res.status})`);
+  return res.json();
+}
