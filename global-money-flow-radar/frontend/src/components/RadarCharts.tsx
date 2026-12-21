@@ -10,7 +10,7 @@ import {
   LinearScale,
   Tooltip,
 } from "chart.js";
-import { cleanTicker, formatUsdBillions } from "@/lib/format";
+import { cleanTicker, formatFundAssetClassLabel, formatUsdBillions } from "@/lib/format";
 import type { ResolvedTheme } from "@/hooks/useThemePreference";
 import type { FlowReconciliationItem, InstrumentItem } from "@/types/radar";
 
@@ -143,7 +143,8 @@ export function FlowReconciliationChart({
       data: {
         labels: top12.map((r) => {
           const prov = r.provider.split(" ")[0];
-          const asset = r.asset_class.length > 26 ? `${r.asset_class.slice(0, 24)}…` : r.asset_class;
+          const cleanAsset = formatFundAssetClassLabel(r.asset_class);
+          const asset = cleanAsset.length > 26 ? `${cleanAsset.slice(0, 24)}…` : cleanAsset;
           return `${prov} · ${asset}`;
         }),
         datasets: [
@@ -159,8 +160,8 @@ export function FlowReconciliationChart({
                 ? "rgba(225, 29, 72, 0.82)"
                 : "rgba(251, 113, 133, 0.82)"
             ),
-            borderRadius: 5,
-            maxBarThickness: 18,
+            borderRadius: 4,
+            maxBarThickness: 16,
           },
         ],
       },
@@ -211,35 +212,36 @@ export function FlowReconciliationChart({
   }, [top12, theme]);
 
   return (
-    <div className="space-y-3">
+    <div className="space-y-3.5">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-300">
+        <h3 className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
           Top 12 Arus Dana Terbesar
         </h3>
-        <div className="flex items-center gap-3 text-xs text-slate-400">
+        <div className="flex items-center gap-3 text-[11px] text-slate-400">
           <span className="inline-flex items-center gap-1.5">
-            <span className="w-2.5 h-2.5 rounded-sm bg-emerald-500" /> Masuk
+            <span className="w-2 h-2 rounded-full bg-emerald-500" /> Masuk
           </span>
           <span className="inline-flex items-center gap-1.5">
-            <span className="w-2.5 h-2.5 rounded-sm bg-rose-500" /> Keluar
+            <span className="w-2 h-2 rounded-full bg-rose-500" /> Keluar
           </span>
         </div>
       </div>
 
       {/* Mobile Zero-Clip Horizontal Bar List */}
-      <div className="md:hidden space-y-2.5">
+      <div className="md:hidden space-y-3">
         {top12.map((r, idx) => {
-          const pct = Math.max(5, Math.round((Math.abs(r.net_flow_usd_b) / maxAbs) * 100));
+          const pct = Math.max(4, Math.round((Math.abs(r.net_flow_usd_b) / maxAbs) * 100));
           const pos = r.net_flow_usd_b >= 0;
           const provShort = r.provider.split(" ")[0];
+          const cleanLabel = formatFundAssetClassLabel(r.asset_class);
           return (
-            <div key={`${r.provider}-${r.asset_class}-${idx}`} className="space-y-1">
-              <div className="flex items-center justify-between gap-2 text-xs">
-                <div className="flex items-center gap-1.5 min-w-0">
-                  <span className="shrink-0 px-1.5 py-0.5 rounded bg-slate-900 border border-slate-800 font-mono text-[11px] text-slate-300">
+            <div key={`${r.provider}-${r.asset_class}-${idx}`} className="space-y-1.5">
+              <div className="flex items-baseline justify-between gap-2 text-xs">
+                <div className="flex items-baseline gap-2 min-w-0">
+                  <span className="shrink-0 text-[11px] font-medium text-slate-400 w-9">
                     {provShort}
                   </span>
-                  <span className="text-slate-100 font-medium truncate">{r.asset_class}</span>
+                  <span className="text-slate-100 font-medium truncate">{cleanLabel}</span>
                 </div>
                 <span
                   className={`shrink-0 font-mono tabular-nums font-semibold ${
@@ -249,7 +251,7 @@ export function FlowReconciliationChart({
                   {formatUsdBillions(r.net_flow_usd_b)}
                 </span>
               </div>
-              <div className="h-2 rounded-full bg-slate-900 overflow-hidden">
+              <div className="h-1.5 rounded-full bg-slate-900 overflow-hidden">
                 <div
                   className={`h-full rounded-full ${pos ? "bg-emerald-500" : "bg-rose-500"}`}
                   style={{ width: `${pct}%` }}

@@ -70,6 +70,7 @@ import {
   formatBucketLabel,
   formatConfidenceLabel,
   formatFlowStatusLabel,
+  formatFundAssetClassLabel,
   formatIdNumber,
   formatIdrBillions,
   formatIdrTrillions,
@@ -167,19 +168,19 @@ const DRAWER_GROUPS: { title: string; items: NavDef[] }[] = [
 ];
 
 const ALL_VIEW_META: Record<ViewId, { label: string; desc: string }> = {
-  brief: { label: "AI Brief", desc: "Ringkasan eksekutif & rezim pasar hari ini" },
-  radar: { label: "Radar Peluang", desc: "Screener lintas aset, pencarian cepat, & batas stop" },
-  indonesia: { label: "BEI & SBN", desc: "IHSG, aliran dana asing BEI, & simulasi FR0103" },
-  flows: { label: "Arus Dana Global", desc: "Rekonsiliasi mingguan LSEG Lipper & BofA EPFR" },
-  macro: { label: "Makro & CFTC COT", desc: "Matriks 4 dimensi, posisi institusi, & sumber resmi" },
-  crypto: { label: "Kripto & Derivatif", desc: "Pantauan real-time 24 jam, funding rate, & open interest" },
-  calendar: { label: "Kalender & Risiko BEI", desc: "Jadwal indeks/Bank Indonesia & 14 daftar konsentrasi tinggi" },
-  rss: { label: "Berita Pasar (RSS)", desc: "Feed berita finansial global, Indonesia, komoditas, & kripto" },
-  news: { label: "Pusat Berita & Validasi", desc: "Verifikasi 3 lapis, antrean tinjauan, & riset manual AI" },
-  watchlist: { label: "Watchlist & Saran Aset", desc: "Kelola aset kustom lintas kategori (maks. 12) & saran AI" },
-  checklist: { label: "Checklist & Riwayat", desc: "Evaluasi otomatis 12 indikator rutin & riwayat pembaruan" },
-  alerts: { label: "Peringatan Aktif", desc: "Instrumen mendekati area beli pullback atau batas stop" },
-  settings: { label: "Pengaturan & Akun", desc: "Akun Google, mata uang, notifikasi, koneksi AI, & CSV BEI" },
+  brief: { label: "AI Brief", desc: "Ringkasan makro & rezim pasar" },
+  radar: { label: "Radar Peluang", desc: "Screener 31+ aset & level eksekusi" },
+  indonesia: { label: "BEI & SBN", desc: "IHSG, arus asing BEI, & FR0103" },
+  flows: { label: "Arus Dana Global", desc: "EPFR, Lipper, & ICI mingguan" },
+  macro: { label: "Makro & CFTC COT", desc: "Matriks 4D, COT komoditas, & TFF" },
+  crypto: { label: "Kripto & Derivatif", desc: "Live 24 jam, funding rate, & OI" },
+  calendar: { label: "Kalender & Risiko BEI", desc: "Jadwal indeks & 14 daftar HSC" },
+  rss: { label: "Berita Pasar (RSS)", desc: "Global, Indonesia, Komoditas, & Kripto" },
+  news: { label: "Pusat Berita & Validasi", desc: "Verifikasi 3 lapis & riset manual" },
+  watchlist: { label: "Watchlist & Saran Aset", desc: "Aset kustom (12 slot) & saran AI" },
+  checklist: { label: "Checklist & Riwayat", desc: "Evaluasi otomatis 12 indikator rutin" },
+  alerts: { label: "Peringatan Aktif", desc: "Level pullback & batas stop terdekat" },
+  settings: { label: "Pengaturan & Akun", desc: "Akun, tema, push, AI, & CSV BEI" },
 };
 
 function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuffer> {
@@ -1300,7 +1301,7 @@ export default function HomePage() {
         )}
 
         {/* ==================== MAIN VIEWPORT CONTENT ==================== */}
-        <main className="max-w-6xl w-full mx-auto px-3 sm:px-5 py-4 sm:py-6 pb-24 lg:pb-8 space-y-5 flex-1">
+        <main className="max-w-6xl w-full mx-auto px-3 sm:px-5 py-4 sm:py-6 pb-28 lg:pb-10 space-y-5 flex-1">
           {error && (
             <div className="surface-card rounded-2xl p-4 border-rose-500/35 flex items-start gap-3 text-sm text-rose-200">
               <AlertTriangle className="w-5 h-5 text-rose-400 shrink-0 mt-0.5" />
@@ -2096,10 +2097,10 @@ export default function HomePage() {
               <div className="surface-card rounded-2xl p-4 sm:p-6 space-y-5">
                 <div>
                   <h2 className="text-base sm:text-lg font-bold text-white tracking-tight">
-                    Rekonsiliasi Arus Dana Institusi Global
+                    Arus Dana Institusi Global
                   </h2>
                   <p className="text-xs text-slate-400 mt-0.5">
-                    Perbandingan laporan mingguan BofA (EPFR), LSEG (Lipper), dan ICI dengan pemisahan tegas antara arus mingguan dan total saldo.
+                    Laporan mingguan BofA (EPFR), LSEG (Lipper), &amp; ICI.
                   </p>
                 </div>
 
@@ -2109,7 +2110,7 @@ export default function HomePage() {
 
                     {/* Mobile Cards (< md) */}
                     <div className="md:hidden space-y-2.5 pt-3 border-t border-slate-800/70">
-                      <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+                      <h3 className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
                         Rincian Lengkap ({combinedFlows.length} Laporan)
                       </h3>
                       {combinedFlows.map((r, idx) => (
@@ -2119,8 +2120,10 @@ export default function HomePage() {
                         >
                           <div className="flex items-start justify-between gap-2">
                             <div className="min-w-0">
-                              <span className="text-[11px] font-semibold text-sky-300 block">{r.provider}</span>
-                              <span className="text-sm font-semibold text-white block leading-snug">{r.asset_class}</span>
+                              <span className="text-[11px] font-medium text-slate-400 block">{r.provider}</span>
+                              <span className="text-sm font-semibold text-white block leading-snug">
+                                {formatFundAssetClassLabel(r.asset_class)}
+                              </span>
                               <span className="text-[11px] text-slate-400">{r.period}</span>
                             </div>
                             <div className="text-right shrink-0 font-mono tabular-nums">
@@ -2132,7 +2135,7 @@ export default function HomePage() {
                                 {formatUsdBillions(r.net_flow_usd_b)}
                               </span>
                               <span className="text-[11px] font-sans text-slate-400">
-                                {r.dimension === "STOCK" ? "Total Saldo" : "Arus Mingguan"}
+                                {r.dimension === "STOCK" ? "Total Saldo" : "Mingguan"}
                               </span>
                             </div>
                           </div>
@@ -2154,27 +2157,23 @@ export default function HomePage() {
                             <th className="py-3 px-3">Kelas Aset &amp; Periode</th>
                             <th className="py-3 px-3">Jenis</th>
                             <th className="py-3 px-3 text-right">Arus Bersih</th>
-                            <th className="py-3 px-3">Catatan &amp; Interpretasi</th>
+                            <th className="py-3 px-3">Interpretasi</th>
                             <th className="py-3 px-3 text-right">Keyakinan</th>
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-800/60">
                           {combinedFlows.map((r, idx) => (
                             <tr key={`${r.provider}-${r.asset_class}-${idx}`} className="hover:bg-slate-900/60 transition">
-                              <td className="py-3 px-3 font-semibold text-sky-300 whitespace-nowrap">{r.provider}</td>
+                              <td className="py-3 px-3 font-medium text-slate-300 whitespace-nowrap">{r.provider}</td>
                               <td className="py-3 px-3">
-                                <span className="font-semibold text-white block">{r.asset_class}</span>
+                                <span className="font-semibold text-white block">
+                                  {formatFundAssetClassLabel(r.asset_class)}
+                                </span>
                                 <span className="text-[11px] text-slate-400">{r.period}</span>
                               </td>
                               <td className="py-3 px-3 whitespace-nowrap">
-                                <span
-                                  className={`px-2 py-0.5 rounded-full text-[11px] font-medium border ${
-                                    r.dimension === "STOCK"
-                                      ? "bg-amber-500/15 text-amber-300 border-amber-500/30"
-                                      : "bg-sky-500/15 text-sky-300 border-sky-500/30"
-                                  }`}
-                                >
-                                  {r.dimension === "STOCK" ? "Total Saldo" : "Arus Mingguan"}
+                                <span className="px-2 py-0.5 rounded-md text-[11px] font-medium bg-slate-900 text-slate-300 border border-slate-800">
+                                  {r.dimension === "STOCK" ? "Total Saldo" : "Mingguan"}
                                 </span>
                               </td>
                               <td className="py-3 px-3 font-mono font-bold tabular-nums text-right whitespace-nowrap">
@@ -2188,7 +2187,7 @@ export default function HomePage() {
                                 )}
                               </td>
                               <td className="py-3 px-3 text-slate-300 max-w-md leading-relaxed">{r.interpretation}</td>
-                              <td className="py-3 px-3 text-right text-slate-300 whitespace-nowrap">
+                              <td className="py-3 px-3 text-right text-slate-400 whitespace-nowrap">
                                 {formatConfidenceLabel(r.confidence)}
                               </td>
                             </tr>
@@ -2651,31 +2650,31 @@ export default function HomePage() {
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div>
                       <h2 className="text-base font-bold text-white flex items-center gap-2">
-                        <CheckSquare className="w-4 h-4 text-sky-400" />
-                        Daftar Pantauan Rutin Investor (Auto-Evaluasi)
+                        <CheckSquare className="w-4 h-4 text-slate-400" />
+                        Checklist Rutin Investor
                       </h2>
                       <p className="text-xs text-slate-400 mt-0.5">
-                        Dievaluasi otomatis dari data resmi (0 token AI) · ringkasan dikirim tiap pagi 08:00 WIB.
+                        Evaluasi otomatis 12 indikator pasar.
                       </p>
                     </div>
                     <div className="flex flex-wrap items-center gap-2 text-xs">
                       {autoList.length > 0 && (
                         <div className="flex items-center gap-1.5 mr-1">
-                          <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 font-semibold tabular-nums">
+                          <span className="px-2 py-0.5 rounded-md bg-emerald-500/12 text-emerald-300 border border-emerald-500/25 font-semibold tabular-nums">
                             {okCount} Aman
                           </span>
-                          <span className="px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30 font-semibold tabular-nums">
+                          <span className="px-2 py-0.5 rounded-md bg-amber-500/12 text-amber-300 border border-amber-500/25 font-semibold tabular-nums">
                             {watchCount} Waspada
                           </span>
                           {actionCount > 0 && (
-                            <span className="px-2 py-0.5 rounded-full bg-rose-500/15 text-rose-300 border border-rose-500/30 font-semibold tabular-nums">
+                            <span className="px-2 py-0.5 rounded-md bg-rose-500/12 text-rose-300 border border-rose-500/25 font-semibold tabular-nums">
                               {actionCount} Perlu Cek
                             </span>
                           )}
                         </div>
                       )}
-                      <span className="font-mono font-semibold text-emerald-400 tabular-nums">
-                        {doneChecklistCount}/{totalChecklistCount} diceklis
+                      <span className="font-mono font-semibold text-slate-300 tabular-nums">
+                        {doneChecklistCount}/{totalChecklistCount}
                       </span>
                       {autoList.length > 0 && (
                         <button
@@ -2683,7 +2682,7 @@ export default function HomePage() {
                           onClick={applyAutoChecklist}
                           className="px-3 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 font-semibold transition"
                         >
-                          Terapkan Cek Otomatis
+                          Cek Otomatis
                         </button>
                       )}
                       <button
@@ -2691,7 +2690,7 @@ export default function HomePage() {
                         onClick={resetChecklist}
                         className="px-3 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 font-medium transition"
                       >
-                        Atur Ulang
+                        Reset
                       </button>
                     </div>
                   </div>
@@ -2699,9 +2698,9 @@ export default function HomePage() {
                   <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
                     {(
                       [
-                        { title: "Harian", color: "text-sky-300", items: CHECKLIST_ITEMS.daily },
-                        { title: "Mingguan", color: "text-amber-300", items: CHECKLIST_ITEMS.weekly },
-                        { title: "Bulanan", color: "text-emerald-400", items: CHECKLIST_ITEMS.monthly },
+                        { title: "Harian", color: "text-slate-400", items: CHECKLIST_ITEMS.daily },
+                        { title: "Mingguan", color: "text-slate-400", items: CHECKLIST_ITEMS.weekly },
+                        { title: "Bulanan", color: "text-slate-400", items: CHECKLIST_ITEMS.monthly },
                       ] as const
                     ).map((group) => (
                       <div key={group.title} className="space-y-2.5">
@@ -2945,9 +2944,9 @@ export default function HomePage() {
                 <div className="space-y-2.5 pt-3.5 border-t border-slate-800/80 text-xs">
                   <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
                     <div className="min-w-0 flex-1">
-                      <p className="font-medium text-slate-100">Notifikasi Push Pagi &amp; Peringatan (PWA)</p>
+                      <p className="font-medium text-slate-100">Notifikasi Push (PWA)</p>
                       <p className="text-slate-400 mt-0.5 leading-relaxed">
-                        Kirim ringkasan AI Brief 08:00 WIB, skor Auto-Checklist, peringatan stop/pullback, &amp; saran aset baru. Di iPhone, tambahkan dulu ke Home Screen (PWA).
+                        Ringkasan pagi 08:00 WIB &amp; peringatan level harga.
                       </p>
                     </div>
                     <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -2969,7 +2968,7 @@ export default function HomePage() {
                         onClick={handleSendTestPush}
                         className="px-3 py-2 rounded-xl text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition disabled:opacity-50"
                       >
-                        Tes Kirim Notif
+                        Tes Notif
                       </button>
                     </div>
                   </div>
@@ -2987,9 +2986,9 @@ export default function HomePage() {
               {/* 4. Input Manual & Upload CSV BEI */}
               <div className="surface-card rounded-2xl p-4 sm:p-5 space-y-4 text-xs">
                 <div>
-                  <h2 className="text-sm font-bold text-white">Input Manual &amp; Unggah CSV Arus Asing BEI</h2>
+                  <h2 className="text-sm font-bold text-white">Input Manual &amp; CSV BEI</h2>
                   <p className="text-slate-400 mt-0.5">
-                    Perbarui skor arus dana asing emiten BEI secara manual atau massal melalui file CSV.
+                    Perbarui arus asing emiten BEI secara manual atau lewat file CSV.
                   </p>
                 </div>
 

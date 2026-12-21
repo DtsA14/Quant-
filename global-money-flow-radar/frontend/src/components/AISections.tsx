@@ -25,6 +25,7 @@ import {
   cleanAiBriefText,
   cleanTicker,
   formatFlowStatusLabel,
+  formatFundAssetClassLabel,
   formatIdNumber,
   formatPctId,
   formatSourceTierLabel,
@@ -54,7 +55,7 @@ function renderRecordTitle(rec: ValidatedAutoRecord) {
       String(d.flow_20d_status || "")
     )})`;
   }
-  return `${String(d.provider || "")} — ${String(d.asset_class || "")} (${formatUsdBillions(
+  return `${String(d.provider || "")} — ${formatFundAssetClassLabel(String(d.asset_class || ""))} (${formatUsdBillions(
     Number(d.net_flow_usd_b ?? 0)
   )})`;
 }
@@ -83,17 +84,17 @@ export function AIBriefSection({
           <div className="space-y-1 min-w-0">
             <div className="flex flex-wrap items-center gap-2">
               <h2 className="text-base sm:text-lg font-bold text-white tracking-tight flex items-center gap-2">
-                <FileText className="w-5 h-5 text-emerald-400 shrink-0" />
-                Ringkasan Eksekutif Harian
+                <FileText className="w-4 h-4 text-slate-400 shrink-0" />
+                Ringkasan Harian
               </h2>
               {briefResult && (
-                <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                <span className="px-2 py-0.5 rounded-md text-[11px] font-semibold bg-amber-500/12 text-amber-300 border border-amber-500/25">
                   {briefResult.regime_label}
                 </span>
               )}
             </div>
-            <p className="text-xs sm:text-sm text-slate-400">
-              Intisari rezim makro, sentimen berita RSS, risiko utama, dan peluang alokasi berbasis {baseCurrency}.
+            <p className="text-xs text-slate-400">
+              Basis {baseCurrency}
               {briefResult?.snapshot_generated_at && (
                 <span className="text-slate-300"> · {formatWibTime(briefResult.snapshot_generated_at)}</span>
               )}
@@ -132,10 +133,10 @@ export function AIBriefSection({
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
               <div className="p-4 rounded-xl bg-slate-900/65 border border-slate-800/80 space-y-2">
-                <h3 className="text-xs font-semibold uppercase tracking-wider text-sky-300">
+                <h3 className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
                   Denyut Makro &amp; Likuiditas
                 </h3>
-                <ul className="space-y-2 text-xs sm:text-sm text-slate-200 leading-relaxed list-disc pl-4 marker:text-sky-400">
+                <ul className="space-y-2 text-xs sm:text-sm text-slate-200 leading-relaxed list-disc pl-4 marker:text-slate-500">
                   {briefResult.macro_pulse.map((pt, i) => (
                     <li key={i}>{cleanAiBriefText(pt)}</li>
                   ))}
@@ -143,7 +144,7 @@ export function AIBriefSection({
               </div>
 
               <div className="p-4 rounded-xl bg-rose-950/20 border border-rose-500/20 space-y-2">
-                <h3 className="text-xs font-semibold uppercase tracking-wider text-rose-300 flex items-center gap-1.5">
+                <h3 className="text-[11px] font-semibold uppercase tracking-wider text-rose-300 flex items-center gap-1.5">
                   <AlertTriangle className="w-3.5 h-3.5" /> Risiko &amp; Peringatan Utama
                 </h3>
                 <ul className="space-y-2 text-xs sm:text-sm text-rose-100/90 leading-relaxed list-disc pl-4 marker:text-rose-400">
@@ -157,33 +158,30 @@ export function AIBriefSection({
             {briefResult.news_sentiment_catalysts && briefResult.news_sentiment_catalysts.length > 0 && (
               <div className="p-4 rounded-xl bg-slate-900/65 border border-slate-800/80 space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h3 className="text-xs font-semibold uppercase tracking-wider text-amber-300 flex items-center gap-1.5">
-                    <Newspaper className="w-3.5 h-3.5" />
-                    Sentimen &amp; Katalis Berita Terbaru (RSS)
+                  <h3 className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
+                    <Newspaper className="w-3.5 h-3.5 text-slate-400" />
+                    Sentimen &amp; Katalis Berita
                   </h3>
                   <button
                     type="button"
                     onClick={() => onNavigate("rss")}
                     className="text-xs text-sky-300 hover:underline font-medium"
                   >
-                    Buka Berita RSS →
+                    Berita RSS →
                   </button>
                 </div>
-                <ul className="space-y-1.5 text-xs sm:text-sm text-slate-200 leading-relaxed list-disc pl-4 marker:text-amber-400">
+                <ul className="space-y-1.5 text-xs sm:text-sm text-slate-200 leading-relaxed list-disc pl-4 marker:text-slate-500">
                   {briefResult.news_sentiment_catalysts.map((item, i) => (
                     <li key={i}>{cleanAiBriefText(item)}</li>
                   ))}
                 </ul>
-                <p className="text-[11px] text-slate-400 pt-1">
-                  Konteks sentimen dari {briefResult.rss_headlines_used || briefResult.news_sentiment_catalysts.length} headline RSS terbaru · tidak mengubah Verdict deterministik Radar.
-                </p>
               </div>
             )}
 
             {briefResult.top_actionable_setups.length > 0 && (
               <div className="space-y-2.5">
                 <div className="flex items-center justify-between">
-                  <h3 className="text-xs font-semibold uppercase tracking-wider text-emerald-300">
+                  <h3 className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
                     Peluang Alokasi Teratas
                   </h3>
                   <button
@@ -191,7 +189,7 @@ export function AIBriefSection({
                     onClick={() => onNavigate("radar")}
                     className="text-xs text-emerald-400 hover:underline font-medium"
                   >
-                    Lihat Semua di Radar →
+                    Semua di Radar →
                   </button>
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
@@ -200,7 +198,7 @@ export function AIBriefSection({
                       <div className="flex items-center justify-between gap-2">
                         <span className="font-mono font-bold text-sm text-white">{cleanTicker(s.ticker)}</span>
                         <span
-                          className={`px-2 py-0.5 rounded-full text-[11px] font-medium border ${verdictPillStyle(
+                          className={`px-2 py-0.5 rounded-md text-[11px] font-medium border ${verdictPillStyle(
                             s.verdict
                           )}`}
                         >
@@ -216,10 +214,10 @@ export function AIBriefSection({
 
             {briefResult.daily_action_checklist.length > 0 && (
               <div className="p-4 rounded-xl bg-slate-900/65 border border-slate-800/80 space-y-2">
-                <h3 className="text-xs font-semibold uppercase tracking-wider text-amber-300">
+                <h3 className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
                   Langkah Praktis Hari Ini
                 </h3>
-                <ol className="space-y-1.5 text-xs sm:text-sm text-slate-200 leading-relaxed list-decimal pl-4 marker:text-amber-400">
+                <ol className="space-y-1.5 text-xs sm:text-sm text-slate-200 leading-relaxed list-decimal pl-4 marker:text-slate-400">
                   {briefResult.daily_action_checklist.map((ac, i) => (
                     <li key={i}>{cleanAiBriefText(ac)}</li>
                   ))}
@@ -229,7 +227,7 @@ export function AIBriefSection({
           </div>
         ) : (
           <p className="text-sm text-slate-400 pt-2">
-            Belum ada ringkasan harian tersimpan. Klik <strong>Perbarui Brief</strong> untuk menyusun catatan pasar terbaru.
+            Belum ada ringkasan tersimpan. Klik <strong>Perbarui Brief</strong> untuk menyusun catatan pasar terbaru.
           </p>
         )}
 
@@ -237,7 +235,7 @@ export function AIBriefSection({
           <input
             value={focusNote}
             onChange={(e) => setFocusNote(e.target.value)}
-            placeholder="Opsional: tulis pertanyaan khusus sebelum klik Perbarui Brief (mis. FR0103 vs SGOV)..."
+            placeholder="Fokus pertanyaan khusus (opsional, mis. FR0103 vs SGOV)..."
             className="w-full px-3.5 py-2.5 rounded-xl bg-slate-900/80 border border-slate-800 text-xs sm:text-sm text-slate-100 placeholder:text-slate-500"
           />
         </div>
@@ -248,41 +246,41 @@ export function AIBriefSection({
         <button
           type="button"
           onClick={() => onNavigate("news")}
-          className="surface-card rounded-xl p-4 text-left hover:border-emerald-500/40 transition flex items-center justify-between gap-3"
+          className="surface-card rounded-xl p-4 text-left hover:border-slate-700 transition flex items-center justify-between gap-3"
         >
           <div className="min-w-0">
-            <p className="font-semibold text-white flex items-center gap-1.5">
-              <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
-              Pusat Berita &amp; Validasi AI
+            <p className="font-semibold text-white flex items-center gap-2">
+              <ShieldCheck className="w-4 h-4 text-slate-400 shrink-0" />
+              Pusat Berita &amp; Validasi
             </p>
             <p className="text-slate-400 mt-1">
-              {passedCount} terverifikasi otomatis ·{" "}
+              {passedCount} terverifikasi ·{" "}
               <span className={quarantineCount > 0 ? "text-amber-300 font-medium" : ""}>
                 {quarantineCount} antrean tinjauan
               </span>
             </p>
           </div>
-          <ArrowRight className="w-4 h-4 text-emerald-400 shrink-0" />
+          <ArrowRight className="w-4 h-4 text-slate-400 shrink-0" />
         </button>
 
         <button
           type="button"
           onClick={() => onNavigate("watchlist")}
-          className="surface-card rounded-xl p-4 text-left hover:border-emerald-500/40 transition flex items-center justify-between gap-3"
+          className="surface-card rounded-xl p-4 text-left hover:border-slate-700 transition flex items-center justify-between gap-3"
         >
           <div className="min-w-0">
-            <p className="font-semibold text-white flex items-center gap-1.5">
-              <Sparkles className="w-4 h-4 text-sky-400 shrink-0" />
-              Watchlist &amp; Saran Aset AI
+            <p className="font-semibold text-white flex items-center gap-2">
+              <Sparkles className="w-4 h-4 text-slate-400 shrink-0" />
+              Watchlist &amp; Saran Aset
             </p>
             <p className="text-slate-400 mt-1">
               {(autoStatus?.custom_universe || []).length}/12 watchlist ·{" "}
               <span className={suggestedCount > 0 ? "text-emerald-300 font-medium" : ""}>
-                {suggestedCount} saran aset baru
+                {suggestedCount} saran baru
               </span>
             </p>
           </div>
-          <ArrowRight className="w-4 h-4 text-sky-400 shrink-0" />
+          <ArrowRight className="w-4 h-4 text-slate-400 shrink-0" />
         </button>
       </div>
     </div>
@@ -799,13 +797,13 @@ export function AIRssFeedSection({
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="text-base font-bold text-white flex items-center gap-2">
-              <Newspaper className="w-4 h-4 text-amber-300" />
-              Berita Pasar Terbaru (RSS)
+              <Newspaper className="w-4 h-4 text-slate-400" />
+              Berita Pasar (RSS)
             </h2>
             <p className="text-xs text-slate-400 mt-0.5">
-              Urut terbaru dulu · otomatis ikut dianalisis AI Brief (sentimen) &amp; disaring ke Extractor 08:00 WIB (data berangka) · segarkan tiap 5 menit.
+              Global, Indonesia, Komoditas, &amp; Kripto
               {ai.newsUpdatedAt && (
-                <span className="text-slate-300"> · Diperbarui {formatWibTime(ai.newsUpdatedAt)}</span>
+                <span className="text-slate-300"> · {formatWibTime(ai.newsUpdatedAt)}</span>
               )}
             </p>
           </div>
@@ -828,7 +826,7 @@ export function AIRssFeedSection({
               onClick={() => ai.setNewsTopic(t.id)}
               className={`shrink-0 px-3 py-1.5 rounded-lg border font-medium transition ${
                 ai.newsTopic === t.id
-                  ? "bg-amber-500/15 text-amber-300 border-amber-500/35 font-semibold"
+                  ? "bg-slate-800 text-white border-slate-600 font-semibold"
                   : "bg-slate-900 text-slate-400 border-slate-800 hover:text-slate-200"
               }`}
             >
@@ -848,7 +846,7 @@ export function AIRssFeedSection({
               >
                 <div className="space-y-1.5">
                   <div className="flex justify-between items-center gap-2 text-xs text-slate-400">
-                    <span className="text-sky-300 font-semibold truncate">{it.source}</span>
+                    <span className="text-slate-300 font-semibold truncate">{it.source}</span>
                     <span className="shrink-0">{formatWibTime(it.published)}</span>
                   </div>
                   <p className="font-semibold text-sm text-slate-100 leading-snug">{it.title}</p>
@@ -893,10 +891,10 @@ export function AIRssFeedSection({
  * ========================================================================= */
 function categoryBadgeLabel(cat?: string, ticker?: string) {
   const c = (cat || "").toUpperCase();
-  if (c === "INDONESIA" || (ticker || "").endsWith(".JK")) return { label: "BEI", cls: "bg-emerald-500/15 text-emerald-300 border-emerald-500/30" };
-  if (c === "CRYPTO" || (ticker || "").endsWith("-USD")) return { label: "Kripto", cls: "bg-violet-500/15 text-violet-300 border-violet-500/30" };
-  if (c === "COMMODITIES") return { label: "Komoditas", cls: "bg-amber-500/15 text-amber-300 border-amber-500/30" };
-  return { label: "Global", cls: "bg-sky-500/15 text-sky-300 border-sky-500/30" };
+  if (c === "INDONESIA" || (ticker || "").endsWith(".JK")) return { label: "BEI", cls: "bg-slate-800 text-slate-200 border-slate-700" };
+  if (c === "CRYPTO" || (ticker || "").endsWith("-USD")) return { label: "Kripto", cls: "bg-slate-800 text-slate-200 border-slate-700" };
+  if (c === "COMMODITIES") return { label: "Komoditas", cls: "bg-slate-800 text-slate-200 border-slate-700" };
+  return { label: "Global", cls: "bg-slate-800 text-slate-200 border-slate-700" };
 }
 
 export function AIWatchlistSection({ ai }: { ai: AIWorkspaceState }) {
@@ -909,11 +907,11 @@ export function AIWatchlistSection({ ai }: { ai: AIWorkspaceState }) {
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="text-base font-bold text-white flex items-center gap-2">
-              <Sparkles className="w-4 h-4 text-emerald-400" />
-              Watchlist Kustom Lintas Aset ({customList.length}/12)
+              <Sparkles className="w-4 h-4 text-slate-400" />
+              Watchlist Kustom ({customList.length}/12)
             </h2>
             <p className="text-xs text-slate-400 mt-0.5">
-              Dukung saham BEI (<span className="font-mono">TLKM.JK</span>, ≥Rp5M/hari), ETF/saham global (<span className="font-mono">NVDA</span>, <span className="font-mono">GDX</span>, ≥$10M/hari), &amp; kripto (<span className="font-mono">AVAX-USD</span>, ≥$20M/hari).
+              Tambahkan aset BEI, Global, Komoditas, atau Kripto yang likuid.
             </p>
           </div>
           <form
@@ -972,9 +970,9 @@ export function AIWatchlistSection({ ai }: { ai: AIWorkspaceState }) {
               return (
                 <div
                   key={cu.ticker}
-                  className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-slate-900 border border-emerald-500/30 text-xs"
+                  className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-xs"
                 >
-                  <span className={`px-1.5 py-0.5 rounded text-[10px] font-semibold border ${badge.cls}`}>{badge.label}</span>
+                  <span className={`px-1.5 py-0.5 rounded text-[10px] font-medium border ${badge.cls}`}>{badge.label}</span>
                   <span className="font-mono font-bold text-white">{cleanTicker(cu.ticker)}</span>
                   <span className="text-slate-400 hidden sm:inline">{cu.name}</span>
                   <button
@@ -991,15 +989,15 @@ export function AIWatchlistSection({ ai }: { ai: AIWorkspaceState }) {
             })}
           </div>
         ) : (
-          <p className="text-xs text-slate-400">Belum ada aset kustom tambahan. Ketik kode aset di atas atau pilih dari saran AI di bawah.</p>
+          <p className="text-xs text-slate-400">Belum ada aset kustom tambahan.</p>
         )}
       </div>
 
       <div className="surface-card rounded-2xl p-4 sm:p-6 space-y-4">
         <div>
-          <h3 className="text-sm font-bold text-white">Saran Aset Baru dari Berita AI (Maks. 3/Sesi)</h3>
+          <h3 className="text-sm font-bold text-white">Saran Aset Baru</h3>
           <p className="text-xs text-slate-400 mt-0.5">
-            Aset BEI, Global, Komoditas, atau Kripto likuid yang terdeteksi memiliki arus masuk/katalis kuat. Hanya masuk ke Radar jika Anda klik Tambah.
+            Kandidat likuid dari berita pasar. Masuk Radar hanya jika Anda tambahkan.
           </p>
         </div>
 
@@ -1017,7 +1015,7 @@ export function AIWatchlistSection({ ai }: { ai: AIWorkspaceState }) {
                   <div className="space-y-1.5">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <p className="font-bold text-white text-sm flex items-center gap-1.5 flex-wrap">
-                        <span className={`px-1.5 py-0.5 rounded text-[10px] font-semibold border ${badge.cls}`}>
+                        <span className={`px-1.5 py-0.5 rounded text-[10px] font-medium border ${badge.cls}`}>
                           {badge.label}
                         </span>
                         <span className="font-mono">{cleanTicker(sg.ticker)}</span>
@@ -1038,10 +1036,10 @@ export function AIWatchlistSection({ ai }: { ai: AIWorkspaceState }) {
                     <p className="text-xs text-slate-300 leading-relaxed">{sg.reason}</p>
                     <p className="text-xs text-slate-400">
                       {sg.median_turnover_idr_b != null
-                        ? `Likuiditas harian: Rp ${formatIdNumber(sg.median_turnover_idr_b, 1)} Miliar`
+                        ? `Likuiditas: Rp ${formatIdNumber(sg.median_turnover_idr_b, 1)}M/hari`
                         : sg.median_turnover_usd_m != null
-                          ? `Likuiditas harian: $${formatIdNumber(sg.median_turnover_usd_m, 1)} Juta`
-                          : "Tervalidasi likuid di Yahoo Finance"}
+                          ? `Likuiditas: $${formatIdNumber(sg.median_turnover_usd_m, 1)}M/hari`
+                          : "Likuiditas terverifikasi"}
                       {sg.source_url && (
                         <>
                           {" · "}
@@ -1051,7 +1049,7 @@ export function AIWatchlistSection({ ai }: { ai: AIWorkspaceState }) {
                             rel="noreferrer"
                             className="text-sky-300 hover:underline inline-flex items-center gap-0.5"
                           >
-                            Baca Berita <ArrowUpRight className="w-3 h-3" />
+                            Sumber <ArrowUpRight className="w-3 h-3" />
                           </a>
                         </>
                       )}
@@ -1081,9 +1079,7 @@ export function AIWatchlistSection({ ai }: { ai: AIWorkspaceState }) {
             })}
           </div>
         ) : (
-          <p className="text-xs text-slate-400">
-            Belum ada saran aset baru — otomatis muncul bila berita pasar mendeteksi arus masuk kuat pada aset likuid BEI, Global, Komoditas, atau Kripto.
-          </p>
+          <p className="text-xs text-slate-400">Belum ada saran aset baru saat ini.</p>
         )}
       </div>
     </div>
@@ -1105,11 +1101,11 @@ export function AIConnectionSettingsCard({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h3 className="text-sm font-bold text-white flex items-center gap-2">
-            <KeyRound className="w-4 h-4 text-amber-300" />
+            <KeyRound className="w-4 h-4 text-slate-400" />
             Koneksi &amp; Model AI
           </h3>
           <p className="text-xs text-slate-400 mt-0.5">
-            API Key disimpan lokal di perangkat ini saja (tidak pernah disimpan di server) — cukup masukkan sekali per perangkat.
+            Tersimpan lokal di perangkat ini saja.
           </p>
         </div>
 

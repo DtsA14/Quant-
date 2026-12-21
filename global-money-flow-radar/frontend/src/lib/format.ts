@@ -322,9 +322,41 @@ export function cleanFormulaText(raw?: string | null): string {
     .replace(/Struct\(/g, "Struktur Tren (");
 }
 
+export function formatFundAssetClassLabel(raw?: string | null): string {
+  const s = (raw || "").trim();
+  if (!s) return "-";
+  const low = s.toLowerCase().replace(/[–—]/g, "-");
+
+  if (low.includes("us money market") || low.includes("u.s. money market")) return "Pasar Uang AS";
+  if (low.includes("money market")) return "Pasar Uang Global";
+  if (low.includes("us equity sector") && low.includes("tech")) return "Sektor Teknologi AS";
+  if (low.includes("tech")) return "Sektor Teknologi Global";
+  if (low.includes("healthcare") || low.includes("health care")) return "Sektor Kesehatan";
+  if (low.includes("financial")) return "Sektor Keuangan";
+  if (low.includes("energy")) return "Sektor Energi";
+  if (low.includes("emerging market") && low.includes("bond")) return "Obligasi Pasar Berkembang";
+  if (low.includes("emerging market")) return "Ekuitas Pasar Berkembang";
+  if (low.includes("europe")) return "Ekuitas Eropa";
+  if (low.includes("asia")) return "Ekuitas Asia";
+  if (low.includes("indonesia")) return "Ekuitas Indonesia";
+  if (low.includes("us bond") || low.includes("u.s. bond")) return "Obligasi AS";
+  if (low.includes("bond")) return "Obligasi Global";
+  if (low.includes("us equit") || low.includes("u.s. equit")) return "Ekuitas AS";
+  if (low.includes("global equit")) return "Ekuitas Global";
+  if (low.includes("gold") || low.includes("precious metal")) return "Dana Emas & Logam Mulia";
+  if (low.includes("crypto")) return "Dana Aset Kripto";
+  if (low.includes("mutual fund") && low.includes("etf")) return "Reksa Dana vs ETF AS";
+  return s;
+}
+
 export function cleanAiBriefText(text?: string | null): string {
   if (!text) return "";
   return text
+    .replace(/\bBUY CANDIDATE\s*\(PULLBACK\/CONDITIONAL\)/gi, "Beli · Pullback")
+    .replace(/\bBUY CANDIDATE\s*\(PRESERVATION\)/gi, "Beli · Preservasi")
+    .replace(/\bBUY CANDIDATE\s*\(STAGED[^)]*\)/gi, "Beli Bertahap")
+    .replace(/\bBUY CANDIDATE\b/gi, "Kandidat Beli")
+    .replace(/\bWAIT\s*[—\-–]\s*NO VALID ENTRY\b/gi, "Tunggu")
     .replace(/\bRDPU_IDR\b/g, "RDPU IDR")
     .replace(/\.JK\b/g, "")
     .replace(/\bUST_10Y\b/g, "Obligasi AS 10Y")
@@ -339,6 +371,8 @@ export function cleanAiBriefText(text?: string | null): string {
     .replace(/\bflow 20d POSITIVE\b/gi, "arus 20H masuk")
     .replace(/\bflow 20d NEGATIVE\b/gi, "arus 20H keluar")
     .replace(/\bflow 20d NEUTRAL\b/gi, "arus 20H netral")
+    .replace(/\bflow POSITIVE\b/gi, "arus positif")
+    .replace(/\bflow NEGATIVE\b/gi, "arus negatif")
     .replace(/\bconf HIGH\b/gi, "keyakinan tinggi")
     .replace(/\bconf MEDIUM\b/gi, "keyakinan menengah")
     .replace(/\bconf LOW\b/gi, "keyakinan rendah");
