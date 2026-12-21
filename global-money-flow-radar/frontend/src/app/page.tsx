@@ -19,6 +19,8 @@ import {
   LogIn,
   LogOut,
   Menu,
+  Monitor,
+  Moon,
   Newspaper,
   RefreshCw,
   Search,
@@ -27,6 +29,7 @@ import {
   Sliders,
   Sparkles,
   Star,
+  Sun,
   Upload,
   X,
   Zap,
@@ -80,6 +83,7 @@ import {
   parseCalendarImpact,
 } from "@/lib/format";
 import { useAIWorkspace } from "@/hooks/useAIWorkspace";
+import { useThemePreference, type ThemePreference } from "@/hooks/useThemePreference";
 import {
   AIBriefSection,
   AIConnectionSettingsCard,
@@ -193,6 +197,7 @@ const CHECKLIST_ITEMS = {
 const CHECKLIST_STORAGE_KEY = "gm_radar_prd11_checklist";
 
 export default function HomePage() {
+  const { preference: themePreference, systemTheme, resolvedTheme, setThemePreference } = useThemePreference();
   const [baseCurrency, setBaseCurrency] = useState<BaseCurrency>("IDR");
   const [activeView, setActiveView] = useState<ViewId>("brief");
   const [drawerOpen, setDrawerOpen] = useState<boolean>(false);
@@ -841,7 +846,7 @@ export default function HomePage() {
   };
 
   return (
-    <div className="min-h-screen flex bg-[#070b14] text-slate-100">
+    <div className="min-h-screen flex theme-app">
       {/* ==================== DESKTOP COLLAPSIBLE LEFT SIDEBAR (>= lg) ==================== */}
       <aside
         className={`hidden lg:flex flex-col justify-between shrink-0 sticky top-0 h-screen surface-sidebar border-r transition-[width] duration-200 ${
@@ -1068,7 +1073,7 @@ export default function HomePage() {
               >
                 <Bell className="w-4 h-4" />
                 {alertCount > 0 && (
-                  <span className="absolute -top-1 -right-1 min-w-[17px] h-[17px] px-1 rounded-full bg-rose-500 text-white text-[10px] font-bold font-mono flex items-center justify-center leading-none">
+                  <span className="badge-alert-count absolute -top-1 -right-1 min-w-[17px] h-[17px] px-1 rounded-full text-[10px] font-bold font-mono flex items-center justify-center leading-none">
                     {alertCount}
                   </span>
                 )}
@@ -1128,7 +1133,7 @@ export default function HomePage() {
         )}
 
         {/* ==================== MAIN VIEWPORT CONTENT ==================== */}
-        <main className="max-w-6xl w-full mx-auto px-3 sm:px-5 py-4 sm:py-6 pb-32 lg:pb-8 space-y-5 flex-1">
+        <main className="max-w-6xl w-full mx-auto px-3 sm:px-5 py-4 sm:py-6 pb-24 lg:pb-8 space-y-5 flex-1">
           {error && (
             <div className="surface-card rounded-2xl p-4 border-rose-500/35 flex items-start gap-3 text-sm text-rose-200">
               <AlertTriangle className="w-5 h-5 text-rose-400 shrink-0 mt-0.5" />
@@ -1330,7 +1335,7 @@ export default function HomePage() {
                     </h3>
                     <span className="text-xs text-slate-400">Skala 0–100 (Risiko lebih rendah lebih aman)</span>
                   </div>
-                  <RadarScoresChart instruments={filteredInstruments} />
+                  <RadarScoresChart instruments={filteredInstruments} theme={resolvedTheme} />
                 </div>
               )}
 
@@ -1933,7 +1938,7 @@ export default function HomePage() {
 
                 {combinedFlows.length > 0 && (
                   <>
-                    <FlowReconciliationChart items={combinedFlows} />
+                    <FlowReconciliationChart items={combinedFlows} theme={resolvedTheme} />
 
                     {/* Mobile Cards (< md) */}
                     <div className="md:hidden space-y-2.5 pt-3 border-t border-slate-800/70">
@@ -2665,6 +2670,39 @@ export default function HomePage() {
 
                 <div className="flex flex-wrap items-center justify-between gap-3 pt-3.5 border-t border-slate-800/80 text-xs">
                   <div>
+                    <p className="font-medium text-slate-100">Tema Tampilan</p>
+                    <p className="text-slate-400 mt-0.5">
+                      Ikuti pengaturan perangkat ({systemTheme === "dark" ? "saat ini Gelap" : "saat ini Terang"}) atau pilih permanen.
+                    </p>
+                  </div>
+                  <div className="flex rounded-lg border border-slate-800 bg-slate-900 p-0.5 font-medium">
+                    {(
+                      [
+                        { id: "system", label: "Sistem", Icon: Monitor },
+                        { id: "light", label: "Terang", Icon: Sun },
+                        { id: "dark", label: "Gelap", Icon: Moon },
+                      ] as { id: ThemePreference; label: string; Icon: React.ComponentType<{ className?: string }> }[]
+                    ).map(({ id, label, Icon }) => (
+                      <button
+                        key={id}
+                        type="button"
+                        onClick={() => setThemePreference(id)}
+                        aria-pressed={themePreference === id}
+                        className={`px-2.5 py-1.5 rounded-md transition inline-flex items-center gap-1.5 ${
+                          themePreference === id
+                            ? "bg-emerald-500/20 text-emerald-300 font-semibold"
+                            : "text-slate-400 hover:text-white"
+                        }`}
+                      >
+                        <Icon className="w-3.5 h-3.5" />
+                        <span>{label}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-3 pt-3.5 border-t border-slate-800/80 text-xs">
+                  <div>
                     <p className="font-medium text-slate-100">Notifikasi Push Peringatan</p>
                     <p className="text-slate-400 mt-0.5">Kirim notifikasi browser bila instrumen mendekati area beli atau batas stop.</p>
                   </div>
@@ -2811,10 +2849,10 @@ export default function HomePage() {
       </div>
 
       {/* ==================== MOBILE FLOATING FROSTED-GLASS BOTTOM DOCK (< lg) ==================== */}
-      <div className="lg:hidden fixed inset-x-0 bottom-0 z-30 pointer-events-none px-4 floating-dock-offset">
+      <div className="lg:hidden fixed inset-x-0 bottom-0 z-30 pointer-events-none px-5 floating-dock-offset">
         <nav
           aria-label="Navigasi harian"
-          className="pointer-events-auto max-w-md mx-auto floating-dock rounded-2xl p-1.5 grid grid-cols-4 gap-1"
+          className="pointer-events-auto max-w-[332px] mx-auto floating-dock rounded-2xl p-1 grid grid-cols-4 gap-0.5"
         >
           {PRIMARY_NAV.map((item) => {
             const Icon = item.icon;
@@ -2825,14 +2863,14 @@ export default function HomePage() {
                 type="button"
                 onClick={() => navigateTo(item.id)}
                 aria-current={active ? "page" : undefined}
-                className={`flex flex-col items-center justify-center gap-1 py-2.5 px-1.5 rounded-xl border transition ${
+                className={`flex flex-col items-center justify-center gap-0.5 py-1.5 px-1 rounded-xl border transition ${
                   active
-                    ? "text-emerald-300 bg-emerald-500/18 border-emerald-400/25 font-semibold"
-                    : "text-slate-300/80 border-transparent hover:text-white hover:bg-white/5 font-medium"
+                    ? "text-emerald-300 bg-emerald-500/15 border-emerald-400/25 font-semibold"
+                    : "text-slate-300/80 border-transparent hover:text-white hover:bg-slate-800/40 font-medium"
                 }`}
               >
-                <Icon className={`w-5 h-5 ${active ? "text-emerald-400" : "text-slate-300/80"}`} />
-                <span className="text-xs leading-tight truncate max-w-full">{item.shortLabel}</span>
+                <Icon className={`w-[18px] h-[18px] ${active ? "text-emerald-400" : "text-slate-400"}`} />
+                <span className="text-[11px] leading-tight truncate max-w-full">{item.shortLabel}</span>
               </button>
             );
           })}

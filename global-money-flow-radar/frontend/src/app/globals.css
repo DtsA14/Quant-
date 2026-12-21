@@ -3,14 +3,139 @@
 @tailwind utilities;
 
 :root {
+  color-scheme: light dark;
+
+  /* Raw light & dark palette tokens */
+  --canvas-light: #f4f6fa;
+  --canvas-dark: #070b14;
+  --sidebar-light: #ffffff;
+  --sidebar-dark: #0a101d;
+  --card-light: #ffffff;
+  --card-dark: rgba(14, 22, 38, 0.94);
+  --well-light: #f1f5f9;
+  --well-dark: rgba(15, 23, 42, 0.72);
+  --input-light: #ffffff;
+  --input-dark: #0f172a;
+  --hover-light: #e2e8f0;
+  --hover-dark: rgba(30, 41, 59, 0.85);
+
+  --border-subtle-light: rgba(15, 23, 42, 0.1);
+  --border-subtle-dark: rgba(148, 163, 184, 0.14);
+  --border-strong-light: rgba(15, 23, 42, 0.18);
+  --border-strong-dark: rgba(148, 163, 184, 0.26);
+
+  --ink-primary-light: #0f172a;
+  --ink-primary-dark: #f8fafc;
+  --ink-secondary-light: #334155;
+  --ink-secondary-dark: #cbd5e1;
+  --ink-muted-light: #475569;
+  --ink-muted-dark: #94a3b8;
+
+  --accent-emerald-light: #047857;
+  --accent-emerald-dark: #10b981;
+  --ink-emerald-light: #047857;
+  --ink-emerald-dark: #34d399;
+  --ink-rose-light: #be123c;
+  --ink-rose-dark: #fb7185;
+  --ink-sky-light: #0369a1;
+  --ink-sky-dark: #38bdf8;
+  --ink-amber-light: #b45309;
+  --ink-amber-dark: #fcd34d;
+
+  --header-bg-light: rgba(255, 255, 255, 0.82);
+  --header-bg-dark: rgba(7, 11, 20, 0.76);
+  --dock-bg-light: rgba(255, 255, 255, 0.82);
+  --dock-bg-dark: rgba(11, 18, 34, 0.74);
+  --dock-border-light: rgba(15, 23, 42, 0.12);
+  --dock-border-dark: rgba(148, 163, 184, 0.22);
+
+  --scrollbar-track-light: #f1f5f9;
+  --scrollbar-track-dark: transparent;
+  --scrollbar-thumb-light: #94a3b8;
+  --scrollbar-thumb-dark: rgba(148, 163, 184, 0.28);
+
+  /* Fallback defaults (light) for browsers without light-dark() */
+  --surface-canvas: var(--canvas-light);
+  --surface-sidebar: var(--sidebar-light);
+  --surface-card: var(--card-light);
+  --surface-well: var(--well-light);
+  --surface-input: var(--input-light);
+  --surface-hover: var(--hover-light);
+  --border-subtle: var(--border-subtle-light);
+  --border-strong: var(--border-strong-light);
+  --ink-primary: var(--ink-primary-light);
+  --ink-secondary: var(--ink-secondary-light);
+  --ink-muted: var(--ink-muted-light);
+  --accent-emerald: var(--accent-emerald-light);
+  --ink-emerald: var(--ink-emerald-light);
+  --ink-rose: var(--ink-rose-light);
+  --ink-sky: var(--ink-sky-light);
+  --ink-amber: var(--ink-amber-light);
+  --header-bg: var(--header-bg-light);
+  --dock-bg: var(--dock-bg-light);
+  --dock-border: var(--dock-border-light);
+  --scrollbar-track: var(--scrollbar-track-light);
+  --scrollbar-thumb: var(--scrollbar-thumb-light);
+
+  @media (prefers-color-scheme: dark) {
+    --surface-canvas: var(--canvas-dark);
+    --surface-sidebar: var(--sidebar-dark);
+    --surface-card: var(--card-dark);
+    --surface-well: var(--well-dark);
+    --surface-input: var(--input-dark);
+    --surface-hover: var(--hover-dark);
+    --border-subtle: var(--border-subtle-dark);
+    --border-strong: var(--border-strong-dark);
+    --ink-primary: var(--ink-primary-dark);
+    --ink-secondary: var(--ink-secondary-dark);
+    --ink-muted: var(--ink-muted-dark);
+    --accent-emerald: var(--accent-emerald-dark);
+    --ink-emerald: var(--ink-emerald-dark);
+    --ink-rose: var(--ink-rose-dark);
+    --ink-sky: var(--ink-sky-dark);
+    --ink-amber: var(--ink-amber-dark);
+    --header-bg: var(--header-bg-dark);
+    --dock-bg: var(--dock-bg-dark);
+    --dock-border: var(--dock-border-dark);
+    --scrollbar-track: var(--scrollbar-track-dark);
+    --scrollbar-thumb: var(--scrollbar-thumb-dark);
+  }
+
+  /* Modern CSS light-dark() automatically tracks meta[name="color-scheme"] override */
+  @supports (color: light-dark(white, black)) {
+    --surface-canvas: light-dark(var(--canvas-light), var(--canvas-dark));
+    --surface-sidebar: light-dark(var(--sidebar-light), var(--sidebar-dark));
+    --surface-card: light-dark(var(--card-light), var(--card-dark));
+    --surface-well: light-dark(var(--well-light), var(--well-dark));
+    --surface-input: light-dark(var(--input-light), var(--input-dark));
+    --surface-hover: light-dark(var(--hover-light), var(--hover-dark));
+    --border-subtle: light-dark(var(--border-subtle-light), var(--border-subtle-dark));
+    --border-strong: light-dark(var(--border-strong-light), var(--border-strong-dark));
+    --ink-primary: light-dark(var(--ink-primary-light), var(--ink-primary-dark));
+    --ink-secondary: light-dark(var(--ink-secondary-light), var(--ink-secondary-dark));
+    --ink-muted: light-dark(var(--ink-muted-light), var(--ink-muted-dark));
+    --accent-emerald: light-dark(var(--accent-emerald-light), var(--accent-emerald-dark));
+    --ink-emerald: light-dark(var(--ink-emerald-light), var(--ink-emerald-dark));
+    --ink-rose: light-dark(var(--ink-rose-light), var(--ink-rose-dark));
+    --ink-sky: light-dark(var(--ink-sky-light), var(--ink-sky-dark));
+    --ink-amber: light-dark(var(--ink-amber-light), var(--ink-amber-dark));
+    --header-bg: light-dark(var(--header-bg-light), var(--header-bg-dark));
+    --dock-bg: light-dark(var(--dock-bg-light), var(--dock-bg-dark));
+    --dock-border: light-dark(var(--dock-border-light), var(--dock-border-dark));
+    --scrollbar-track: light-dark(var(--scrollbar-track-light), var(--scrollbar-track-dark));
+    --scrollbar-thumb: light-dark(var(--scrollbar-thumb-light), var(--scrollbar-thumb-dark));
+  }
+
+  accent-color: var(--accent-emerald);
+}
+
+/* Reflect explicit meta[name="color-scheme"] override back into CSS color-scheme */
+:root:has(> head > meta[name="color-scheme"][content="dark"]) {
   color-scheme: dark;
-  --surface-canvas: #070b14;
-  --surface-sidebar: #0a101d;
-  --surface-card: #0e1626;
-  --surface-elevated: #131e33;
-  --border-subtle: rgba(148, 163, 184, 0.14);
-  --border-strong: rgba(148, 163, 184, 0.26);
-  --accent-emerald: #10b981;
+}
+
+:root:has(> head > meta[name="color-scheme"][content="light"]) {
+  color-scheme: light;
 }
 
 html,
@@ -20,8 +145,12 @@ body {
 
 body {
   background-color: var(--surface-canvas);
-  background-image: radial-gradient(ellipse 80% 38% at 50% -10%, rgba(16, 185, 129, 0.08), transparent 65%);
-  color: #e2e8f0;
+  background-image: radial-gradient(
+    ellipse 80% 38% at 50% -10%,
+    light-dark(rgba(16, 185, 129, 0.09), rgba(16, 185, 129, 0.08)),
+    transparent 65%
+  );
+  color: var(--ink-primary);
   font-feature-settings: "cv02", "cv03", "cv04", "cv11";
 }
 
@@ -29,7 +158,7 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
-/* Clean keyboard-only focus rings — prevents harsh white outlines after mouse clicks */
+/* Clean keyboard-only focus rings — prevents harsh outlines after mouse clicks */
 button:focus:not(:focus-visible),
 a:focus:not(:focus-visible),
 summary:focus:not(:focus-visible),
@@ -43,15 +172,15 @@ summary:focus-visible,
 input:focus-visible,
 select:focus-visible,
 textarea:focus-visible {
-  outline: 2px solid rgba(16, 185, 129, 0.7);
+  outline: 2px solid var(--accent-emerald);
   outline-offset: 2px;
 }
 
 .surface-card,
 .glass-card {
-  background: linear-gradient(180deg, rgba(16, 25, 43, 0.92) 0%, rgba(12, 19, 34, 0.95) 100%);
+  background: var(--surface-card);
   border: 1px solid var(--border-subtle);
-  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.04) inset, 0 8px 24px -16px rgba(0, 0, 0, 0.6);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06), 0 8px 24px -16px rgba(15, 23, 42, 0.25);
 }
 
 .surface-sidebar {
@@ -67,34 +196,40 @@ textarea:focus-visible {
   display: none;
 }
 
-/* Mobile safe-area bottom inset helper */
 .pb-safe {
   padding-bottom: max(0.375rem, env(safe-area-inset-bottom));
 }
 
 .glass-header {
-  background: rgba(7, 11, 20, 0.76);
-  backdrop-filter: blur(18px) saturate(150%);
-  -webkit-backdrop-filter: blur(18px) saturate(150%);
+  background: var(--header-bg);
+  backdrop-filter: blur(18px) saturate(160%);
+  -webkit-backdrop-filter: blur(18px) saturate(160%);
 }
 
+/* Sleeker elevated floating frosted-glass dock for mobile */
 .floating-dock-offset {
-  padding-bottom: max(1.125rem, calc(env(safe-area-inset-bottom) + 0.75rem));
+  padding-bottom: max(0.875rem, calc(env(safe-area-inset-bottom) + 0.5rem));
 }
 
 .floating-dock {
-  background: rgba(11, 18, 34, 0.74);
+  background: var(--dock-bg);
   backdrop-filter: blur(20px) saturate(165%);
   -webkit-backdrop-filter: blur(20px) saturate(165%);
-  border: 1px solid rgba(148, 163, 184, 0.22);
-  box-shadow: 0 14px 36px -8px rgba(0, 0, 0, 0.8), 0 1px 0 rgba(255, 255, 255, 0.08) inset;
+  border: 1px solid var(--dock-border);
+  box-shadow: 0 10px 28px -8px rgba(15, 23, 42, 0.35), 0 1px 0 rgba(255, 255, 255, 0.08) inset;
+}
+
+/* Alert counter pill stays high-contrast white-on-crimson in both modes */
+.badge-alert-count {
+  background-color: #e11d48;
+  color: #ffffff;
 }
 
 /* Smooth native <details> disclosure accordion */
 details.disclosure {
   border: 1px solid var(--border-subtle);
   border-radius: 0.75rem;
-  background: rgba(14, 22, 38, 0.75);
+  background: var(--surface-card);
 }
 
 details.disclosure > summary {
@@ -143,8 +278,175 @@ details.disclosure[open] > summary::before {
   }
 }
 
-/* Subtle slim scrollbars for desktop tables & panels */
+/* Theme-aware slim scrollbars with WebKit fallback */
 .slim-scroll {
   scrollbar-width: thin;
-  scrollbar-color: rgba(148, 163, 184, 0.28) transparent;
+  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+}
+
+@supports not (scrollbar-color: auto) {
+  .slim-scroll {
+    scrollbar-width: auto;
+  }
+  .slim-scroll::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+  .slim-scroll::-webkit-scrollbar-thumb {
+    background: var(--scrollbar-thumb);
+    border-radius: 999px;
+  }
+  .slim-scroll::-webkit-scrollbar-track {
+    background: var(--scrollbar-track);
+  }
+}
+
+/* ============================================================================
+ * LIGHT MODE SEMANTIC PALETTE ADAPTER
+ * Automatically activates when color-scheme resolves to light (either via OS
+ * prefers-color-scheme: light with meta="light dark", or explicit meta="light").
+ * Ensures WCAG AA >= 4.5:1 text contrast & clean bright surfaces across all views.
+ * ============================================================================ */
+.theme-app {
+  background-color: var(--surface-canvas);
+  color: var(--ink-primary);
+}
+
+@supports (color: light-dark(white, black)) {
+  .theme-app .text-white {
+    color: light-dark(#0f172a, #ffffff);
+  }
+  .theme-app .text-slate-100 {
+    color: light-dark(#0f172a, #f1f5f9);
+  }
+  .theme-app .text-slate-200 {
+    color: light-dark(#1e293b, #e2e8f0);
+  }
+  .theme-app .text-slate-300 {
+    color: light-dark(#334155, #cbd5e1);
+  }
+  .theme-app .text-slate-300\/80 {
+    color: light-dark(#475569, rgba(203, 213, 225, 0.8));
+  }
+  .theme-app .text-slate-400 {
+    color: light-dark(#475569, #94a3b8);
+  }
+  .theme-app .text-slate-500 {
+    color: light-dark(#64748b, #64748b);
+  }
+
+  /* Semantic financial inks (WCAG AA compliant on both light & dark surfaces) */
+  .theme-app .text-emerald-400,
+  .theme-app .text-emerald-300,
+  .theme-app .text-emerald-200 {
+    color: light-dark(#047857, #34d399);
+  }
+  .theme-app .text-sky-400,
+  .theme-app .text-sky-300,
+  .theme-app .text-sky-200 {
+    color: light-dark(#0369a1, #38bdf8);
+  }
+  .theme-app .text-amber-300,
+  .theme-app .text-amber-300\/90,
+  .theme-app .text-amber-200,
+  .theme-app .text-amber-200\/90 {
+    color: light-dark(#b45309, #fcd34d);
+  }
+  .theme-app .text-rose-400,
+  .theme-app .text-rose-300,
+  .theme-app .text-rose-200,
+  .theme-app .text-rose-100\/90 {
+    color: light-dark(#be123c, #fb7185);
+  }
+
+  /* Inner cards, wells, pills, & inputs */
+  .theme-app .bg-slate-950\/50 {
+    background-color: light-dark(#f8fafc, rgba(2, 6, 23, 0.5));
+  }
+  .theme-app .bg-slate-900,
+  .theme-app .bg-slate-900\/90,
+  .theme-app .bg-slate-900\/80,
+  .theme-app .bg-slate-900\/75,
+  .theme-app .bg-slate-900\/70,
+  .theme-app .bg-slate-900\/65,
+  .theme-app .bg-slate-900\/60 {
+    background-color: light-dark(#f1f5f9, rgba(15, 23, 42, 0.72));
+  }
+  .theme-app input.bg-slate-900,
+  .theme-app select.bg-slate-900,
+  .theme-app textarea.bg-slate-900,
+  .theme-app input.bg-slate-900\/90,
+  .theme-app input.bg-slate-900\/80 {
+    background-color: light-dark(#ffffff, #0f172a);
+  }
+  .theme-app .bg-slate-800,
+  .theme-app .bg-slate-800\/90 {
+    background-color: light-dark(#e2e8f0, rgba(30, 41, 59, 0.9));
+  }
+
+  /* Soft semantic status panels */
+  .theme-app .bg-rose-950\/25,
+  .theme-app .bg-rose-950\/20,
+  .theme-app .bg-rose-950\/40 {
+    background-color: light-dark(#fff1f2, rgba(76, 5, 25, 0.3));
+  }
+  .theme-app .bg-emerald-950\/25,
+  .theme-app .bg-emerald-950\/20,
+  .theme-app .bg-emerald-950\/30 {
+    background-color: light-dark(#ecfdf5, rgba(2, 44, 34, 0.28));
+  }
+  .theme-app .bg-amber-950\/20,
+  .theme-app .bg-amber-950\/30 {
+    background-color: light-dark(#fffbeb, rgba(69, 26, 3, 0.28));
+  }
+  .theme-app .bg-sky-950\/25,
+  .theme-app .bg-sky-950\/35 {
+    background-color: light-dark(#f0f9ff, rgba(8, 47, 73, 0.32));
+  }
+
+  /* Borders & dividers */
+  .theme-app .border-slate-800,
+  .theme-app .border-slate-800\/90,
+  .theme-app .border-slate-800\/80,
+  .theme-app .border-slate-800\/70 {
+    border-color: light-dark(#e2e8f0, rgba(30, 41, 59, 0.85));
+  }
+  .theme-app .border-slate-700,
+  .theme-app .border-slate-700\/80 {
+    border-color: light-dark(#cbd5e1, rgba(51, 65, 85, 0.85));
+  }
+  .theme-app .divide-slate-800\/60 > :not([hidden]) ~ :not([hidden]) {
+    border-color: light-dark(#e2e8f0, rgba(30, 41, 59, 0.6));
+  }
+
+  /* Hover refinements */
+  .theme-app .hover\:bg-slate-900\/80:hover,
+  .theme-app .hover\:bg-slate-900\/70:hover,
+  .theme-app .hover\:bg-slate-900\/60:hover,
+  .theme-app .hover\:bg-slate-800:hover,
+  .theme-app .hover\:bg-slate-800\/80:hover,
+  .theme-app .hover\:bg-slate-800\/70:hover,
+  .theme-app .hover\:bg-slate-700:hover {
+    background-color: light-dark(#e2e8f0, rgba(30, 41, 59, 0.85));
+  }
+  .theme-app .hover\:text-white:hover,
+  .theme-app .hover\:text-slate-100:hover,
+  .theme-app .hover\:text-slate-200:hover {
+    color: light-dark(#0f172a, #ffffff);
+  }
+}
+
+/* Keep explicit white text inside solid badge/notification pills */
+.theme-app .badge-alert-count {
+  background-color: #e11d48;
+  color: #ffffff;
+}
+
+/* Forced Colors Mode safety (WCAG / High Contrast) */
+@media (forced-colors: active) {
+  .surface-card,
+  .floating-dock,
+  .glass-header {
+    border: 1px solid CanvasText;
+  }
 }
