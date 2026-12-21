@@ -60,6 +60,7 @@ import {
   signOutUser,
 } from "@/lib/firebase";
 import {
+  cleanAiBriefText,
   cleanAlertMessage,
   cleanBackendNote,
   cleanFormulaText,
@@ -2692,8 +2693,8 @@ export default function HomePage() {
                                   )}
                                 </div>
                                 {auto?.summary && (
-                                  <p className="text-[11px] text-slate-400 leading-relaxed bg-slate-950/60 border border-slate-800/70 rounded-lg px-2.5 py-1.5">
-                                    {auto.summary}
+                                  <p className="text-[11px] text-slate-400 leading-relaxed border-t border-slate-800/70 pt-1.5">
+                                    {cleanAiBriefText(auto.summary)}
                                   </p>
                                 )}
                               </div>
