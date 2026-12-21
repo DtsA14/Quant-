@@ -577,12 +577,13 @@ def fetch_cftc_cot_disaggregated() -> Dict[str, Any]:
     if requests is None:
         return {"error": "requests library tidak tersedia"}
 
+    # Gunakan kode kontrak resmi CFTC (cftc_contract_market_code) agar kebal jika CFTC mengganti nama teks kontrak (seperti WTI pada 2022)
     markets = {
-        "GOLD": "GOLD - COMMODITY EXCHANGE INC.",
-        "SILVER": "SILVER - COMMODITY EXCHANGE INC.",
-        "COPPER": "COPPER- #1 - COMMODITY EXCHANGE INC.",
-        "WTI": "CRUDE OIL, LIGHT SWEET - NEW YORK MERCANTILE EXCHANGE",
-        "NATGAS": "NAT GAS NYME - NEW YORK MERCANTILE EXCHANGE",
+        "GOLD": "088691",
+        "SILVER": "084691",
+        "COPPER": "085692",
+        "WTI": "067651",
+        "NATGAS": "023651",
     }
     endpoint = "https://publicreporting.cftc.gov/resource/72hh-3qpy.json"
     out: Dict[str, Any] = {}
@@ -592,12 +593,12 @@ def fetch_cftc_cot_disaggregated() -> Dict[str, Any]:
         lo, hi = min(sub), max(sub)
         return 50.0 if hi == lo else ((series[0] - lo) / (hi - lo)) * 100.0
 
-    for code, market_name in markets.items():
+    for code, contract_code in markets.items():
         try:
             resp = requests.get(
                 endpoint,
                 params={
-                    "$where": f"market_and_exchange_names='{market_name}'",
+                    "$where": f"cftc_contract_market_code='{contract_code}'",
                     "$order": "report_date_as_yyyy_mm_dd DESC",
                     "$limit": 160,
                 },
@@ -616,11 +617,18 @@ def fetch_cftc_cot_disaggregated() -> Dict[str, Any]:
             mm_3y = pct_idx(mm_nets, 156)
             pr_3y = pct_idx(prod_nets, 156)
             obs_date = rows[0]["report_date_as_yyyy_mm_dd"][:10]
+            try:
+                obs_dt = datetime.strptime(obs_date, "%Y-%m-%d").date()
+                is_stale = (date.today() - obs_dt).days > 21
+            except Exception:
+                is_stale = True
 
             out[code] = {
                 "dimension": "POSITIONING",
                 "provider": "CFTC_SOCRATA",
+                "contract_code": contract_code,
                 "observation_date": obs_date,
+                "is_stale": is_stale,
                 "managed_money_net": round(mm_nets[0], 0),
                 "managed_money_52w_index": round(mm_52w, 1),
                 "managed_money_3y_index": round(mm_3y, 1),
@@ -632,7 +640,7 @@ def fetch_cftc_cot_disaggregated() -> Dict[str, Any]:
                 "source_url": "https://publicreporting.cftc.gov/",
             }
         except Exception as exc:
-            out[code] = {"error": str(exc)}
+            out[code] = {"error": str(exc), "is_stale": True}
     return out
 
 
@@ -1475,7 +1483,12 @@ def analyze_instrument(
         flow_score = float(flow_override.get("flow_score", 50.0))
         flow_20d_status = flow_override.get("flow_20d_status", "NEUTRAL")
         flow_source_note = flow_override.get("note", "External flow feed")
-    elif meta.get("cot_market") and meta["cot_market"] in cot_data and "divergence_score" in cot_data[meta["cot_market"]]:
+    elif (
+        meta.get("cot_market")
+        and meta["cot_market"] in cot_data
+        and "divergence_score" in cot_data[meta["cot_market"]]
+        and not cot_data[meta["cot_market"]].get("is_stale")
+    ):
         c = cot_data[meta["cot_market"]]
         mm_idx = c["managed_money_52w_index"]
         pr_idx = c["producers_52w_index"]
@@ -1512,7 +1525,12 @@ def analyze_instrument(
     fx_penalty = 25.0 if (meta["currency"] != base_currency) else 0.0
     policy_fx_risk = clamp(meta.get("policy_risk_base", 25) + fx_penalty, 5, 95)
 
-    if meta.get("cot_market") and meta["cot_market"] in cot_data and "managed_money_52w_index" in cot_data[meta["cot_market"]]:
+    if (
+        meta.get("cot_market")
+        and meta["cot_market"] in cot_data
+        and "managed_money_52w_index" in cot_data[meta["cot_market"]]
+        and not cot_data[meta["cot_market"]].get("is_stale")
+    ):
         mm_idx = cot_data[meta["cot_market"]]["managed_money_52w_index"]
         crowding_risk = 85.0 if mm_idx >= 85 else (20.0 if mm_idx <= 20 else 45.0)
     elif adtv_20d > 0:
@@ -2083,7 +2101,7 @@ def evaluate_monitoring_checklist(
     max_div = 0.0
     for cm in ("GOLD", "SILVER", "COPPER", "WTI"):
         c = (cftc_cot or {}).get(cm)
-        if isinstance(c, dict) and c.get("divergence_score") is not None:
+        if isinstance(c, dict) and not c.get("is_stale") and c.get("divergence_score") is not None:
             dv = float(c["divergence_score"])
             max_div = max(max_div, abs(dv))
             cot_parts.append(f"{cm} {dv:+.0f}")

@@ -915,11 +915,19 @@ def _compact_snapshot_for_brief(snapshot: Dict[str, Any]) -> Dict[str, Any]:
         for c in (snapshot.get("checklist_auto") or [])
         if c.get("status") in ("WATCH", "ACTION")
     ]
+    fresh_cot = {
+        k: v for k, v in (snapshot.get("cftc_cot") or {}).items()
+        if isinstance(v, dict) and not v.get("is_stale") and "error" not in v
+    }
+    fresh_tff = {
+        k: v for k, v in (snapshot.get("cftc_tff") or {}).items()
+        if isinstance(v, dict) and not v.get("is_stale") and "error" not in v
+    }
     return {
         "meta": snapshot.get("meta"),
         "macro_plumbing": macro,
-        "cftc_cot": snapshot.get("cftc_cot"),
-        "cftc_tff": snapshot.get("cftc_tff"),
+        "cftc_cot": fresh_cot,
+        "cftc_tff": fresh_tff,
         "indonesia_macro": id_div.get("macro_kpis"),
         "hsc_blacklist_tickers": [x["ticker"] for x in IDX_HSC_BLACKLIST],
         "alert_triggers": snapshot.get("alert_triggers"),
