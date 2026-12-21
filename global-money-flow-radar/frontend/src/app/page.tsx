@@ -218,10 +218,31 @@ const CHECKLIST_ITEMS = {
 };
 
 const CHECKLIST_STORAGE_KEY = "gm_radar_prd11_checklist";
+const BASE_CURRENCY_STORAGE_KEY = "gm_radar_base_currency";
 
 export default function HomePage() {
   const { preference: themePreference, systemTheme, resolvedTheme, setThemePreference } = useThemePreference();
-  const [baseCurrency, setBaseCurrency] = useState<BaseCurrency>("IDR");
+  const [baseCurrency, setBaseCurrencyState] = useState<BaseCurrency>("IDR");
+
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem(BASE_CURRENCY_STORAGE_KEY);
+      if (saved === "IDR" || saved === "USD") {
+        setBaseCurrencyState(saved);
+      }
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const setBaseCurrency = useCallback((ccy: BaseCurrency) => {
+    setBaseCurrencyState(ccy);
+    try {
+      localStorage.setItem(BASE_CURRENCY_STORAGE_KEY, ccy);
+    } catch {
+      // ignore
+    }
+  }, []);
   const [activeView, setActiveView] = useState<ViewId>("brief");
   const [newsInitialSubTab, setNewsInitialSubTab] = useState<"pipeline" | "manual">("pipeline");
   const [drawerOpen, setDrawerOpen] = useState<boolean>(false);
@@ -1221,25 +1242,8 @@ export default function HomePage() {
               </div>
             </div>
 
-            {/* Right Utilities (Compact on mobile: IDR/USD + Bell; Desktop adds Refresh + Masuk) */}
+            {/* Right Utilities (Clean mobile header: Bell only; Desktop adds Refresh + Masuk) */}
             <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-              <div className="flex rounded-lg border border-slate-800 bg-slate-900/90 p-0.5 text-xs font-medium">
-                {(["IDR", "USD"] as BaseCurrency[]).map((ccy) => (
-                  <button
-                    key={ccy}
-                    type="button"
-                    onClick={() => setBaseCurrency(ccy)}
-                    className={`px-2 sm:px-2.5 py-1 rounded-md transition ${
-                      baseCurrency === ccy
-                        ? "bg-emerald-500/20 text-emerald-300 font-semibold"
-                        : "text-slate-400 hover:text-white"
-                    }`}
-                  >
-                    {ccy}
-                  </button>
-                ))}
-              </div>
-
               <button
                 type="button"
                 onClick={() => navigateTo("alerts")}

@@ -378,6 +378,7 @@ export interface AIBriefResponse {
   model: string;
   generated_at_utc: string;
   snapshot_generated_at?: string;
+  base_currency?: BaseCurrency;
   regime_label: string;
   headline: string;
   macro_pulse: string[];

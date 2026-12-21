@@ -109,11 +109,16 @@ export function useAIWorkspace({
       const st = await fetchAutoPipelineStatus();
       setAutoStatus(st);
       if (st.latest_brief) {
+        const autoBasis = (st.last_run?.base_currency === "USD" ? "USD" : "IDR") as BaseCurrency;
+        const taggedBrief = {
+          ...st.latest_brief,
+          base_currency: st.latest_brief.base_currency || autoBasis,
+        };
         setBriefResult((prev) => {
-          if (!prev) return st.latest_brief;
+          if (!prev) return taggedBrief;
           const prevTs = Date.parse(prev.generated_at_utc || "") || 0;
-          const nextTs = Date.parse(st.latest_brief?.generated_at_utc || "") || 0;
-          return nextTs >= prevTs ? st.latest_brief : prev;
+          const nextTs = Date.parse(taggedBrief.generated_at_utc || "") || 0;
+          return nextTs >= prevTs ? taggedBrief : prev;
         });
       }
     } catch {
@@ -443,7 +448,10 @@ export function useAIWorkspace({
         apiKey,
         authCtx.idToken
       );
-      setBriefResult(res);
+      setBriefResult({
+        ...res,
+        base_currency: res.base_currency || baseCurrency,
+      });
     } catch (err) {
       setBriefError(err instanceof Error ? err.message : "Gagal menyusun ringkasan");
     } finally {

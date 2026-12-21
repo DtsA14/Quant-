@@ -94,7 +94,7 @@ export function AIBriefSection({
               )}
             </div>
             <p className="text-xs text-slate-400">
-              Basis {baseCurrency}
+              Basis {briefResult?.base_currency || baseCurrency}
               {briefResult?.snapshot_generated_at && (
                 <span className="text-slate-300"> · {formatWibTime(briefResult.snapshot_generated_at)}</span>
               )}
