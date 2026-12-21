@@ -95,6 +95,16 @@ INSTRUMENT_UNIVERSE: List[Dict[str, Any]] = [
         "policy_risk_base": 15,
     },
     {
+        "ticker": "SLV",
+        "name": "iShares Silver Trust ETF",
+        "bucket": "EARLY_CAPITAL_ROTATION",
+        "currency": "USD",
+        "benchmark": "DBC",
+        "asset_class": "PRECIOUS_METALS",
+        "cot_market": "SILVER",
+        "policy_risk_base": 20,
+    },
+    {
         "ticker": "COPX",
         "name": "Global X Copper Miners ETF",
         "bucket": "EARLY_CAPITAL_ROTATION",
@@ -115,6 +125,24 @@ INSTRUMENT_UNIVERSE: List[Dict[str, Any]] = [
         "policy_risk_base": 30,
     },
     {
+        "ticker": "QQQ",
+        "name": "Invesco QQQ Trust (Nasdaq-100 ETF)",
+        "bucket": "EARLY_CAPITAL_ROTATION",
+        "currency": "USD",
+        "benchmark": "SPY",
+        "asset_class": "US_TECH_EQUITY",
+        "policy_risk_base": 22,
+    },
+    {
+        "ticker": "TLT",
+        "name": "iShares 20+ Year Treasury Bond ETF",
+        "bucket": "EARLY_CAPITAL_ROTATION",
+        "currency": "USD",
+        "benchmark": "SPY",
+        "asset_class": "US_LONG_BOND",
+        "policy_risk_base": 18,
+    },
+    {
         "ticker": "VGK",
         "name": "Vanguard FTSE Europe ETF",
         "bucket": "EARLY_CAPITAL_ROTATION",
@@ -122,6 +150,15 @@ INSTRUMENT_UNIVERSE: List[Dict[str, Any]] = [
         "benchmark": "SPY",
         "asset_class": "REGIONAL_EQUITY",
         "policy_risk_base": 20,
+    },
+    {
+        "ticker": "MCHI",
+        "name": "iShares MSCI China ETF",
+        "bucket": "EARLY_CAPITAL_ROTATION",
+        "currency": "USD",
+        "benchmark": "SPY",
+        "asset_class": "REGIONAL_EQUITY",
+        "policy_risk_base": 38,
     },
     {
         "ticker": "EWY",
@@ -163,6 +200,15 @@ INSTRUMENT_UNIVERSE: List[Dict[str, Any]] = [
     {
         "ticker": "INCO.JK",
         "name": "Vale Indonesia Tbk",
+        "bucket": "EARLY_CAPITAL_ROTATION",
+        "currency": "IDR",
+        "benchmark": "^JKSE",
+        "asset_class": "IDX_COMMODITY",
+        "policy_risk_base": 35,
+    },
+    {
+        "ticker": "ANTM.JK",
+        "name": "Aneka Tambang Tbk",
         "bucket": "EARLY_CAPITAL_ROTATION",
         "currency": "IDR",
         "benchmark": "^JKSE",
@@ -232,6 +278,15 @@ INSTRUMENT_UNIVERSE: List[Dict[str, Any]] = [
         "asset_class": "IDX_BANK",
         "policy_risk_base": 55,  # Overhang MSCI Standalone & Kredit Mikro
     },
+    {
+        "ticker": "BBNI.JK",
+        "name": "Bank Negara Indonesia (Persero) Tbk",
+        "bucket": "EARLY_CAPITAL_ROTATION",
+        "currency": "IDR",
+        "benchmark": "^JKSE",
+        "asset_class": "IDX_BANK",
+        "policy_risk_base": 55,  # Overhang MSCI Standalone & BI-Rate
+    },
     # C. SPECULATIVE / ASYMMETRIC OPPORTUNITIES
     {
         "ticker": "MU",
@@ -259,6 +314,15 @@ INSTRUMENT_UNIVERSE: List[Dict[str, Any]] = [
         "benchmark": "BTC-USD",
         "asset_class": "CRYPTO",
         "policy_risk_base": 50,
+    },
+    {
+        "ticker": "SOL-USD",
+        "name": "Solana Spot",
+        "bucket": "SPECULATIVE_ASYMMETRIC",
+        "currency": "USD",
+        "benchmark": "BTC-USD",
+        "asset_class": "CRYPTO",
+        "policy_risk_base": 55,
     },
     {
         "ticker": "ALGO-USD",
@@ -1882,6 +1946,216 @@ def build_alert_triggers(instruments: List[Dict[str, Any]]) -> List[Dict[str, An
     return alerts
 
 
+def evaluate_monitoring_checklist(
+    macro_plumbing: Dict[str, Any],
+    cftc_cot: Dict[str, Any],
+    flow_reconciliation: List[Dict[str, Any]],
+    indonesia_deep_dive: Dict[str, Any],
+    fixed_income_sbn: List[Dict[str, Any]],
+    instruments: List[Dict[str, Any]],
+) -> List[Dict[str, Any]]:
+    """
+    Evaluasi otomatis deterministik (0 token LLM) untuk seluruh 12 item Checklist Pemantauan (m1-m12).
+    Menghasilkan status ('OK' | 'WATCH' | 'ACTION'), auto_checked, dan ringkasan data 1 baris Bahasa Indonesia.
+    """
+    items: List[Dict[str, Any]] = []
+    inst_map = {x["ticker"]: x for x in instruments}
+
+    def _mval(key: str) -> Optional[float]:
+        m = macro_plumbing.get(key)
+        if isinstance(m, dict) and m.get("value") is not None:
+            try:
+                return float(m["value"])
+            except Exception:
+                return None
+        return None
+
+    def _mwk(key: str) -> Optional[float]:
+        m = macro_plumbing.get(key)
+        if isinstance(m, dict) and m.get("weekly_flow") is not None:
+            try:
+                return float(m["weekly_flow"])
+            except Exception:
+                return None
+        return None
+
+    # m1: UST 10Y (4.70% - 5.15%) & kurva 10Y-2Y
+    ust10 = _mval("ust_10y")
+    curve = _mval("curve_10y_2y")
+    if ust10 is not None:
+        wk10 = _mwk("ust_10y")
+        wk_str = f" ({wk10:+.2f} ppt/mgg)" if wk10 is not None else ""
+        c_str = f", kurva 10Y–2Y {curve:+.2f}%" if curve is not None else ""
+        if ust10 >= 5.15 or (curve is not None and curve < 0):
+            st1 = "ACTION"
+        elif ust10 >= 4.70:
+            st1 = "WATCH"
+        else:
+            st1 = "OK"
+        items.append({"id": "m1", "cadence": "daily", "status": st1, "auto_checked": True, "summary": f"UST 10Y {ust10:.2f}%{wk_str}{c_str} (ambang 4,70%–5,15%)."})
+    else:
+        items.append({"id": "m1", "cadence": "daily", "status": "WATCH", "auto_checked": False, "summary": "Data UST 10Y belum termuat pada snapshot ini."})
+
+    # m2: Ketegangan likuiditas dolar (Spread SOFR-IORB < 20 bps / SOFR-EFFR / OFR Funding)
+    spr_iorb = _mval("sofr_iorb_spread_bps")
+    spr_effr = _mval("sofr_effr_spread_bps")
+    ofr_fund = _mval("ofr_funding")
+    spr_val = spr_iorb if spr_iorb is not None else spr_effr
+    spr_lbl = "SOFR–IORB" if spr_iorb is not None else "SOFR–EFFR"
+    if spr_val is not None:
+        fund_str = f" | OFR Funding {ofr_fund:+.3f}" if ofr_fund is not None else ""
+        if spr_val >= 20.0 or (ofr_fund is not None and ofr_fund >= 1.0):
+            st2 = "ACTION"
+        elif spr_val >= 12.0 or (ofr_fund is not None and ofr_fund >= 0.25):
+            st2 = "WATCH"
+        else:
+            st2 = "OK"
+        items.append({"id": "m2", "cadence": "daily", "status": st2, "auto_checked": True, "summary": f"Spread {spr_lbl} {spr_val:+.1f} bps (batas <20 bps){fund_str}."})
+    else:
+        items.append({"id": "m2", "cadence": "daily", "status": "WATCH", "auto_checked": False, "summary": "Spread SOFR belum tersedia; cek OFR FSI secara manual."})
+
+    # m3: Arus asing harian BEI (bank besar & komoditas)
+    id_kpis = (indonesia_deep_dive or {}).get("macro_kpis") or {}
+    f1d = id_kpis.get("idx_net_foreign_1d_idr_b")
+    fytd = id_kpis.get("idx_net_foreign_ytd_idr_t")
+    idx_insts = [x for x in instruments if x.get("currency") == "IDR" and x.get("ticker", "").endswith(".JK")]
+    idx_pos = sum(1 for x in idx_insts if x.get("flow_and_positioning", {}).get("flow_20d_status") == "POSITIVE")
+    idx_neg = sum(1 for x in idx_insts if x.get("flow_and_positioning", {}).get("flow_20d_status") == "NEGATIVE")
+    if f1d is not None or idx_insts:
+        f1d_str = f"1D Rp{float(f1d):+,.1f}M" if f1d is not None else "1D N/A"
+        fytd_str = f", YTD Rp{float(fytd):+,.1f}T" if fytd is not None else ""
+        if (f1d is not None and float(f1d) < -200) or idx_neg > max(idx_pos * 2, 3):
+            st3 = "ACTION"
+        elif (fytd is not None and float(fytd) < -10) or idx_neg >= idx_pos:
+            st3 = "WATCH"
+        else:
+            st3 = "OK"
+        items.append({"id": "m3", "cadence": "daily", "status": st3, "auto_checked": True, "summary": f"Asing BEI {f1d_str}{fytd_str} | Radar 20D: {idx_pos} positif, {idx_neg} negatif."})
+    else:
+        items.append({"id": "m3", "cadence": "daily", "status": "WATCH", "auto_checked": False, "summary": "Arus asing BEI belum terkonfirmasi pada snapshot."})
+
+    # m4: USD/IDR & kesegaran harga watchlist
+    usdidr = _mval("usdidr")
+    stale_list = [x["ticker"] for x in instruments if x.get("price_action", {}).get("is_stale")]
+    if usdidr is not None:
+        stale_str = f"{len(stale_list)} harga tertinggal ({', '.join(stale_list[:3])})" if stale_list else f"semua {len(instruments)} aset segar"
+        if stale_list or usdidr >= 18500:
+            st4 = "ACTION"
+        elif usdidr >= 17000:
+            st4 = "WATCH"
+        else:
+            st4 = "OK"
+        items.append({"id": "m4", "cadence": "daily", "status": st4, "auto_checked": True, "summary": f"USD/IDR Rp{usdidr:,.0f} | Status harga: {stale_str}."})
+    else:
+        items.append({"id": "m4", "cadence": "daily", "status": "WATCH", "auto_checked": False, "summary": "Kurs USD/IDR belum termuat."})
+
+    # m5: Dana Pasar Uang AS (ICI) — saldo vs arus mingguan
+    ici_m = macro_plumbing.get("us_mmf_ici") if isinstance(macro_plumbing.get("us_mmf_ici"), dict) else None
+    ici_ff = next((f for f in (flow_reconciliation or []) if "ici" in str(f.get("provider", "")).lower()), None)
+    if ici_m and ici_m.get("value") is not None:
+        stock_t = float(ici_m["value"]) / 1000.0
+        wk_b = ici_m.get("weekly_flow")
+        wk_txt = f", arus mingguan {float(wk_b):+.1f}B USD" if wk_b is not None else ""
+        items.append({"id": "m5", "cadence": "weekly", "status": "OK", "auto_checked": True, "summary": f"Saldo MMF AS (ICI) ${stock_t:.2f}T{wk_txt} (per {ici_m.get('observation_date', '-')})."})
+    elif ici_ff:
+        items.append({"id": "m5", "cadence": "weekly", "status": "OK", "auto_checked": True, "summary": f"ICI ({ici_ff.get('period', '-')}) arus bersih {float(ici_ff.get('net_flow_usd_b', 0)):+.2f}B USD."})
+    else:
+        items.append({"id": "m5", "cadence": "weekly", "status": "WATCH", "auto_checked": False, "summary": "Data MMF AS (ICI) mingguan menunggu pembaruan Kamis."})
+
+    # m6: Perbandingan BofA (EPFR) vs LSEG (Lipper)
+    epfr_eq = next((f for f in (flow_reconciliation or []) if "epfr" in str(f.get("provider", "")).lower() and "equit" in str(f.get("asset_class", "")).lower()), None)
+    lipper_eq = next((f for f in (flow_reconciliation or []) if "lipper" in str(f.get("provider", "")).lower() and "equit" in str(f.get("asset_class", "")).lower()), None)
+    if epfr_eq and lipper_eq:
+        ev = float(epfr_eq.get("net_flow_usd_b", 0))
+        lv = float(lipper_eq.get("net_flow_usd_b", 0))
+        divergent = (ev * lv < 0) or (abs(ev - lv) >= 25.0)
+        st6 = "WATCH" if divergent else "OK"
+        lbl6 = "divergen metodologi" if divergent else "searah"
+        items.append({"id": "m6", "cadence": "weekly", "status": st6, "auto_checked": True, "summary": f"EPFR {epfr_eq.get('asset_class')}: {ev:+.1f}B vs Lipper {lipper_eq.get('asset_class')}: {lv:+.1f}B ({lbl6})."})
+    else:
+        items.append({"id": "m6", "cadence": "weekly", "status": "WATCH", "auto_checked": False, "summary": f"Tercatat {len(flow_reconciliation or [])} entri arus dana; bandingkan EPFR vs Lipper tiap Jumat."})
+
+    # m7: Posisi CFTC COT (Emas, Perak, Tembaga, Minyak)
+    cot_parts = []
+    max_div = 0.0
+    for cm in ("GOLD", "SILVER", "COPPER", "WTI"):
+        c = (cftc_cot or {}).get(cm)
+        if isinstance(c, dict) and c.get("divergence_score") is not None:
+            dv = float(c["divergence_score"])
+            max_div = max(max_div, abs(dv))
+            cot_parts.append(f"{cm} {dv:+.0f}")
+    if cot_parts:
+        st7 = "ACTION" if max_div >= 65.0 else ("WATCH" if max_div >= 40.0 else "OK")
+        items.append({"id": "m7", "cadence": "weekly", "status": st7, "auto_checked": True, "summary": f"Divergensi COT 52M: {', '.join(cot_parts)} (ekstrem ≥65 = sinyal rotasi)."})
+    else:
+        items.append({"id": "m7", "cadence": "weekly", "status": "WATCH", "auto_checked": False, "summary": "Data posisi CFTC COT mingguan belum termuat."})
+
+    # m8: Pertumbuhan Stablecoin global & risiko kredit global (OFR FSI)
+    sc_val = _mval("stablecoin_mcap")
+    sc_wk = _mwk("stablecoin_mcap")
+    ofr_fsi = _mval("ofr_fsi")
+    ofr_cred = _mval("ofr_credit")
+    if sc_val is not None or ofr_fsi is not None:
+        sc_txt = f"Stablecoin ${sc_val:.1f}B" + (f" ({sc_wk:+.2f}B/mgg)" if sc_wk is not None else "") if sc_val is not None else "Stablecoin N/A"
+        fsi_txt = f"OFR FSI {ofr_fsi:+.2f}" + (f" (Kredit {ofr_cred:+.2f})" if ofr_cred is not None else "") if ofr_fsi is not None else "OFR FSI N/A"
+        if (ofr_fsi is not None and ofr_fsi >= 1.0) or (ofr_cred is not None and ofr_cred >= 0.5):
+            st8 = "ACTION"
+        elif (sc_wk is not None and sc_wk < -1.0) or (ofr_fsi is not None and ofr_fsi > 0):
+            st8 = "WATCH"
+        else:
+            st8 = "OK"
+        items.append({"id": "m8", "cadence": "weekly", "status": st8, "auto_checked": True, "summary": f"{sc_txt} | {fsi_txt}."})
+    else:
+        items.append({"id": "m8", "cadence": "weekly", "status": "WATCH", "auto_checked": False, "summary": "Data Stablecoin & OFR FSI belum termuat."})
+
+    # m9: DJPPR Kemenkeu — Kepemilikan asing SBN & perubahan bulanan
+    sbn0 = (fixed_income_sbn or [None])[0]
+    if isinstance(sbn0, dict):
+        specs = sbn0.get("bond_specs") or {}
+        flow_sbn = sbn0.get("foreign_flow_context") or {}
+        hold = flow_sbn.get("foreign_holding_idr_t")
+        mom = flow_sbn.get("foreign_mom_change_idr_t")
+        ytm = specs.get("ytm_gross_pct")
+        st9 = "WATCH" if (mom is not None and float(mom) < 0) else "OK"
+        hold_str = f"Rp{float(hold):,.1f}T" if hold is not None else "N/A"
+        mom_str = f" (MoM {float(mom):+.2f}T)" if mom is not None else ""
+        ytm_str = f" | FR0103 YTM {float(ytm):.2f}%" if ytm is not None else ""
+        items.append({"id": "m9", "cadence": "monthly", "status": st9, "auto_checked": True, "summary": f"Kepemilikan asing SBN {hold_str}{mom_str}{ytm_str}."})
+    else:
+        items.append({"id": "m9", "cadence": "monthly", "status": "WATCH", "auto_checked": False, "summary": "Data kepemilikan asing SBN (DJPPR) belum tersedia."})
+
+    # m10: Bank Indonesia (cadangan devisa, BI-Rate, SBN 10Y / SRBI)
+    bi_rate = id_kpis.get("bi_rate_pct")
+    fx_res = id_kpis.get("fx_reserves_usd_b")
+    sbn10 = id_kpis.get("sbn_10y_yield_pct")
+    if bi_rate is not None or fx_res is not None:
+        st10 = "WATCH" if ((bi_rate is not None and float(bi_rate) >= 6.0) or (sbn10 is not None and float(sbn10) >= 8.0)) else "OK"
+        items.append({"id": "m10", "cadence": "monthly", "status": st10, "auto_checked": True, "summary": f"BI-Rate {bi_rate or '-'}% | Cadeva ${fx_res or '-'}B | SBN 10Y {sbn10 or '-'}%."})
+    else:
+        items.append({"id": "m10", "cadence": "monthly", "status": "WATCH", "auto_checked": False, "summary": "Parameter BI-Rate & cadeva belum termuat."})
+
+    # m11: World Gold Council / ETF Emas & Perak (GLD & SLV)
+    gld = inst_map.get("GLD")
+    slv = inst_map.get("SLV")
+    if gld:
+        g_ver = gld.get("verdict", "-")
+        g_opp = gld.get("scores", {}).get("opportunity_score", 0)
+        s_txt = f" | SLV {slv.get('verdict')} (Opp {slv.get('scores', {}).get('opportunity_score', 0):.0f})" if slv else ""
+        st11 = "OK" if "BUY" in str(g_ver).upper() else "WATCH"
+        items.append({"id": "m11", "cadence": "monthly", "status": st11, "auto_checked": True, "summary": f"GLD {g_ver} (Opp {g_opp:.0f}){s_txt}."})
+    else:
+        items.append({"id": "m11", "cadence": "monthly", "status": "WATCH", "auto_checked": False, "summary": "Instrumen GLD belum tersedia pada snapshot."})
+
+    # m12: Kalender review MSCI Indonesia & FTSE Russell
+    hsc_cnt = len((indonesia_deep_dive or {}).get("hsc_blacklist") or IDX_HSC_BLACKLIST)
+    ihsg_ytd = id_kpis.get("ihsg_ytd_pct")
+    ihsg_str = f"IHSG YTD {float(ihsg_ytd):+.1f}%" if ihsg_ytd is not None else "IHSG YTD N/A"
+    st12 = "WATCH" if (ihsg_ytd is not None and float(ihsg_ytd) <= -15.0) else "OK"
+    items.append({"id": "m12", "cadence": "monthly", "status": st12, "auto_checked": True, "summary": f"Guard {hsc_cnt} saham HSC Blacklist aktif | {ihsg_str} (waspadai jadwal review MSCI/FTSE)."})
+
+    return items
+
+
 # ==============================================================================
 # 6. DEMO / SELF-TEST GENERATOR (VERIFIKASI OFFLINE)
 # ==============================================================================
@@ -1915,14 +2189,19 @@ def run_demo_mode(
         "SGOV": (100.45, 0.042, 0.0021, 10),
         "IB01.L": (112.20, 0.041, 0.004, 11),
         "GLD": (336.50, -0.10, 0.15, 12),
+        "SLV": (34.80, 0.12, 0.27, 33),
         "COPX": (48.20, 0.05, 0.28, 13),
         "XLE": (63.10, 0.28, 0.22, 14),
+        "QQQ": (565.40, 0.14, 0.20, 34),
+        "TLT": (86.20, -0.08, 0.16, 35),
         "VGK": (72.40, 0.10, 0.14, 15),
+        "MCHI": (52.10, 0.08, 0.25, 36),
         "EWY": (84.60, 0.45, 0.22, 16),
         "EWT": (62.80, 0.26, 0.21, 27),
         "ADRO.JK": (2360.0, 0.15, 0.28, 17),
         "AADI.JK": (10850.0, 0.10, 0.30, 18),
         "INCO.JK": (4120.0, 0.08, 0.32, 19),
+        "ANTM.JK": (1690.0, 0.16, 0.31, 37),
         "PTBA.JK": (2890.0, 0.12, 0.24, 20),
         "TINS.JK": (1245.0, 0.22, 0.36, 28),
         "MDKA.JK": (2180.0, 0.14, 0.34, 29),
@@ -1930,9 +2209,11 @@ def run_demo_mode(
         "BMRI.JK": (3860.0, -0.22, 0.26, 21),
         "BBCA.JK": (5750.0, -0.20, 0.22, 22),
         "BBRI.JK": (3420.0, -0.25, 0.27, 31),
+        "BBNI.JK": (3910.0, -0.21, 0.26, 38),
         "MU": (806.37, 0.35, 0.48, 23),
         "BTC-USD": (44800.0, -0.45, 0.55, 24),
         "ETH-USD": (1441.0, -0.40, 0.62, 25),
+        "SOL-USD": (118.50, -0.25, 0.68, 39),
         "ALGO-USD": (0.28, -0.30, 0.72, 26),
         "NEAR-USD": (2.95, -0.20, 0.70, 32),
     }
@@ -1946,6 +2227,15 @@ def run_demo_mode(
             "producers_3y_index": 79.0,
             "divergence_score": 68.0,
             "divergence_3y_score": 54.5,
+            "observation_date": "2026-12-15",
+        },
+        "SILVER": {
+            "managed_money_52w_index": 26.0,
+            "managed_money_3y_index": 31.0,
+            "producers_52w_index": 80.0,
+            "producers_3y_index": 76.0,
+            "divergence_score": 54.0,
+            "divergence_3y_score": 45.0,
             "observation_date": "2026-12-15",
         },
         "COPPER": {
@@ -2079,6 +2369,9 @@ def run_demo_mode(
     matrix_4d = build_matrix_4d(macro_plumbing, demo_cot, analyzed, [sbn_fr0103])
     indonesia_deep_dive = build_indonesia_deep_dive(analyzed, db_overrides or {}, usdidr_rate=usdidr_rate, jkse_df=ohlcv.get("^JKSE"))
     alert_triggers = build_alert_triggers(analyzed)
+    checklist_auto = evaluate_monitoring_checklist(
+        macro_plumbing, demo_cot, flow_reconciliation, indonesia_deep_dive, [sbn_fr0103], analyzed
+    )
 
     return {
         "meta": {
@@ -2096,6 +2389,7 @@ def run_demo_mode(
         "matrix_4d": matrix_4d,
         "indonesia_deep_dive": indonesia_deep_dive,
         "alert_triggers": alert_triggers,
+        "checklist_auto": checklist_auto,
         "fixed_income_sbn": [sbn_fr0103],
         "instruments": analyzed,
     }

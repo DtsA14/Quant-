@@ -22,11 +22,18 @@ except ImportError:
 
 logger = logging.getLogger("radar.ws")
 
-# PRD v1.1+ §5 T1: Live BTC, ETH, ALGO, NEAR (Spot + Funding Rate + Open Interest)
-BINANCE_STREAMS = ["btcusdt@miniTicker", "ethusdt@miniTicker", "algousdt@miniTicker", "nearusdt@miniTicker"]
+# PRD v1.1+ §5 T1: Live BTC, ETH, SOL, ALGO, NEAR (Spot + Funding Rate + Open Interest)
+BINANCE_STREAMS = [
+    "btcusdt@miniTicker",
+    "ethusdt@miniTicker",
+    "solusdt@miniTicker",
+    "algousdt@miniTicker",
+    "nearusdt@miniTicker",
+]
 SYMBOL_TO_TICKER = {
     "BTCUSDT": "BTC-USD",
     "ETHUSDT": "ETH-USD",
+    "SOLUSDT": "SOL-USD",
     "ALGOUSDT": "ALGO-USD",
     "NEARUSDT": "NEAR-USD",
 }

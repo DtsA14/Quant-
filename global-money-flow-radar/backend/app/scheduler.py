@@ -18,6 +18,7 @@ from app.radar_engine import (
     build_indonesia_deep_dive,
     build_matrix_4d,
     calculate_sbn_bond_math,
+    evaluate_monitoring_checklist,
     fetch_cftc_cot_disaggregated,
     fetch_cftc_tff_financial,
     fetch_defillama_stablecoins,
@@ -161,6 +162,9 @@ def build_radar_snapshot(base_currency: str = "IDR") -> Dict[str, Any]:
     matrix_4d = build_matrix_4d(macro_plumbing, cot, analyzed, [sbn_fr0103])
     indonesia_deep_dive = build_indonesia_deep_dive(analyzed, db_overrides, usdidr_rate=usdidr_rate, jkse_df=ohlcv.get("^JKSE"))
     alert_triggers = build_alert_triggers(analyzed)
+    checklist_auto = evaluate_monitoring_checklist(
+        macro_plumbing, cot, flow_reconciliation, indonesia_deep_dive, [sbn_fr0103], analyzed
+    )
 
     return {
         "meta": {
@@ -178,6 +182,7 @@ def build_radar_snapshot(base_currency: str = "IDR") -> Dict[str, Any]:
         "matrix_4d": matrix_4d,
         "indonesia_deep_dive": indonesia_deep_dive,
         "alert_triggers": alert_triggers,
+        "checklist_auto": checklist_auto,
         "fixed_income_sbn": [sbn_fr0103],
         "instruments": analyzed,
     }

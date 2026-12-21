@@ -247,12 +247,12 @@ export function AIBriefSection({
           <div className="min-w-0">
             <p className="font-semibold text-white flex items-center gap-1.5">
               <Sparkles className="w-4 h-4 text-sky-400 shrink-0" />
-              Watchlist &amp; Saran Saham BEI
+              Watchlist &amp; Saran Aset AI
             </p>
             <p className="text-slate-400 mt-1">
-              {(autoStatus?.custom_universe || []).length}/10 watchlist ·{" "}
+              {(autoStatus?.custom_universe || []).length}/12 watchlist ·{" "}
               <span className={suggestedCount > 0 ? "text-emerald-300 font-medium" : ""}>
-                {suggestedCount} saran saham baru
+                {suggestedCount} saran aset baru
               </span>
             </p>
           </div>
@@ -350,7 +350,7 @@ export function AINewsSection({
                 <Clock className="w-3.5 h-3.5 text-slate-400" />
                 Terakhir: <strong className="text-slate-200">{formatWibTime(ai.autoStatus?.last_run?.ran_at_utc)}</strong>
                 <span>·</span>
-                <span>Senin–Jumat 17:30 WIB &amp; Sabtu 08:00 WIB</span>
+                <span>Otomatis Senin–Sabtu 08:00 WIB</span>
               </p>
             </div>
 
@@ -756,6 +756,17 @@ export function AIRssFeedSection({
   ai: AIWorkspaceState;
   onLoadToExtractor: () => void;
 }) {
+  const { loadNews, newsTopic } = ai;
+
+  // Auto-refresh saat menu RSS dibuka & polling tiap 5 menit selama halaman aktif
+  useEffect(() => {
+    loadNews(newsTopic);
+    const id = window.setInterval(() => {
+      loadNews(newsTopic);
+    }, 5 * 60 * 1000);
+    return () => window.clearInterval(id);
+  }, [loadNews, newsTopic]);
+
   return (
     <div className="space-y-4">
       <div className="surface-card rounded-2xl p-4 sm:p-5 space-y-4">
@@ -766,7 +777,10 @@ export function AIRssFeedSection({
               Berita Pasar Terbaru (RSS)
             </h2>
             <p className="text-xs text-slate-400 mt-0.5">
-              Pantau berita finansial global &amp; Indonesia secara langsung, atau muat ke Ekstraktor AI untuk dianalisis.
+              Urut terbaru dulu · mencakup Global, Indonesia/BEI, Komoditas, &amp; Kripto · auto-segarkan tiap 5 menit.
+              {ai.newsUpdatedAt && (
+                <span className="text-slate-300"> · Diperbarui {formatWibTime(ai.newsUpdatedAt)}</span>
+              )}
             </p>
           </div>
           <button
@@ -849,8 +863,16 @@ export function AIRssFeedSection({
 }
 
 /* =========================================================================
- * 3. WATCHLIST & SARAN SAHAM BEI (Drawer Module)
+ * 3. WATCHLIST & SARAN ASET LINTAS KATEGORI (Drawer Module)
  * ========================================================================= */
+function categoryBadgeLabel(cat?: string, ticker?: string) {
+  const c = (cat || "").toUpperCase();
+  if (c === "INDONESIA" || (ticker || "").endsWith(".JK")) return { label: "BEI", cls: "bg-emerald-500/15 text-emerald-300 border-emerald-500/30" };
+  if (c === "CRYPTO" || (ticker || "").endsWith("-USD")) return { label: "Kripto", cls: "bg-violet-500/15 text-violet-300 border-violet-500/30" };
+  if (c === "COMMODITIES") return { label: "Komoditas", cls: "bg-amber-500/15 text-amber-300 border-amber-500/30" };
+  return { label: "Global", cls: "bg-sky-500/15 text-sky-300 border-sky-500/30" };
+}
+
 export function AIWatchlistSection({ ai }: { ai: AIWorkspaceState }) {
   const customList = ai.autoStatus?.custom_universe || [];
   const suggestions = ai.autoStatus?.suggested_bei_tickers || [];
@@ -862,24 +884,43 @@ export function AIWatchlistSection({ ai }: { ai: AIWorkspaceState }) {
           <div>
             <h2 className="text-base font-bold text-white flex items-center gap-2">
               <Sparkles className="w-4 h-4 text-emerald-400" />
-              Watchlist BEI Kustom ({customList.length}/10)
+              Watchlist Kustom Lintas Aset ({customList.length}/12)
             </h2>
             <p className="text-xs text-slate-400 mt-0.5">
-              Tambahkan saham BEI likuid (≥ Rp 5 Miliar/hari &amp; bebas 14 daftar konsentrasi tinggi) untuk ikut dinilai di Radar.
+              Dukung saham BEI (<span className="font-mono">TLKM.JK</span>, ≥Rp5M/hari), ETF/saham global (<span className="font-mono">NVDA</span>, <span className="font-mono">GDX</span>, ≥$10M/hari), &amp; kripto (<span className="font-mono">AVAX-USD</span>, ≥$20M/hari).
             </p>
           </div>
           <form
             onSubmit={(e) => {
               e.preventDefault();
-              if (ai.manualBeiTicker.trim()) ai.handleAddBeiTicker({ ticker: ai.manualBeiTicker.trim() });
+              if (ai.manualBeiTicker.trim()) {
+                ai.handleAddBeiTicker({
+                  ticker: ai.manualBeiTicker.trim(),
+                  category: ai.manualCategory,
+                });
+              }
             }}
-            className="flex items-center gap-2 w-full sm:w-auto"
+            className="flex flex-wrap items-center gap-2 w-full sm:w-auto"
           >
+            <select
+              value={ai.manualCategory}
+              onChange={(e) =>
+                ai.setManualCategory(e.target.value as "AUTO" | "INDONESIA" | "GLOBAL" | "COMMODITIES" | "CRYPTO")
+              }
+              aria-label="Kategori aset"
+              className="px-2.5 py-2 rounded-lg bg-slate-900 border border-slate-700 text-slate-200 text-xs"
+            >
+              <option value="AUTO">Otomatis</option>
+              <option value="INDONESIA">BEI (.JK)</option>
+              <option value="GLOBAL">Global</option>
+              <option value="COMMODITIES">Komoditas</option>
+              <option value="CRYPTO">Kripto (-USD)</option>
+            </select>
             <input
               type="text"
               value={ai.manualBeiTicker}
               onChange={(e) => ai.setManualBeiTicker(e.target.value.toUpperCase())}
-              placeholder="Kode BEI (mis. TLKM)"
+              placeholder="TLKM, NVDA, AVAX-USD"
               className="flex-1 sm:w-44 px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-white font-mono text-xs"
             />
             <button
@@ -900,67 +941,81 @@ export function AIWatchlistSection({ ai }: { ai: AIWorkspaceState }) {
 
         {customList.length > 0 ? (
           <div className="flex flex-wrap gap-2">
-            {customList.map((cu) => (
-              <div
-                key={cu.ticker}
-                className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-slate-900 border border-emerald-500/30 text-xs"
-              >
-                <span className="font-mono font-bold text-white">{cleanTicker(cu.ticker)}</span>
-                <span className="text-slate-400 hidden sm:inline">{cu.name}</span>
-                <button
-                  type="button"
-                  disabled={ai.beiBusy !== null}
-                  onClick={() => ai.handleRemoveBeiTicker(cu.ticker)}
-                  title={`Hapus ${cleanTicker(cu.ticker)}`}
-                  className="text-slate-400 hover:text-rose-300 transition disabled:opacity-50"
+            {customList.map((cu) => {
+              const badge = categoryBadgeLabel(cu.category, cu.ticker);
+              return (
+                <div
+                  key={cu.ticker}
+                  className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-slate-900 border border-emerald-500/30 text-xs"
                 >
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            ))}
+                  <span className={`px-1.5 py-0.5 rounded text-[10px] font-semibold border ${badge.cls}`}>{badge.label}</span>
+                  <span className="font-mono font-bold text-white">{cleanTicker(cu.ticker)}</span>
+                  <span className="text-slate-400 hidden sm:inline">{cu.name}</span>
+                  <button
+                    type="button"
+                    disabled={ai.beiBusy !== null}
+                    onClick={() => ai.handleRemoveBeiTicker(cu.ticker)}
+                    title={`Hapus ${cleanTicker(cu.ticker)}`}
+                    className="text-slate-400 hover:text-rose-300 transition disabled:opacity-50"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              );
+            })}
           </div>
         ) : (
-          <p className="text-xs text-slate-400">Belum ada saham BEI tambahan. Ketik kode emiten di atas atau pilih dari saran AI di bawah.</p>
+          <p className="text-xs text-slate-400">Belum ada aset kustom tambahan. Ketik kode aset di atas atau pilih dari saran AI di bawah.</p>
         )}
       </div>
 
       <div className="surface-card rounded-2xl p-4 sm:p-6 space-y-4">
         <div>
-          <h3 className="text-sm font-bold text-white">Saran Saham BEI Baru dari Berita AI</h3>
+          <h3 className="text-sm font-bold text-white">Saran Aset Baru dari Berita AI (Maks. 3/Sesi)</h3>
           <p className="text-xs text-slate-400 mt-0.5">
-            Emiten yang terdeteksi mengalami akumulasi signifikan di berita pasar. Hanya masuk ke Radar jika Anda klik Tambah.
+            Aset BEI, Global, Komoditas, atau Kripto likuid yang terdeteksi memiliki arus masuk/katalis kuat. Hanya masuk ke Radar jika Anda klik Tambah.
           </p>
         </div>
 
         {suggestions.length > 0 ? (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            {suggestions.map((sg: SuggestedBeiTicker) => (
-              <div
-                key={sg.ticker}
-                className="p-4 rounded-xl bg-slate-900/70 border border-slate-800 flex flex-col justify-between gap-3"
-              >
-                <div className="space-y-1.5">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <p className="font-bold text-white text-sm">
-                      <span className="font-mono">{cleanTicker(sg.ticker)}</span>{" "}
-                      <span className="text-slate-400 font-normal">· {sg.name}</span>
-                    </p>
-                    {sg.last_price_idr != null && (
-                      <span className="font-mono text-xs text-slate-200 tabular-nums">
-                        Rp {Math.round(sg.last_price_idr).toLocaleString("id-ID")}
-                        {sg.ret_20d_pct != null && (
-                          <span className={sg.ret_20d_pct >= 0 ? " text-emerald-400" : " text-rose-400"}>
-                            {" "}
-                            ({formatPctId(sg.ret_20d_pct, true, 1)})
-                          </span>
-                        )}
-                      </span>
-                    )}
-                  </div>
-                  <p className="text-xs text-slate-300 leading-relaxed">{sg.reason}</p>
-                  {sg.median_turnover_idr_b != null && (
+            {suggestions.map((sg: SuggestedBeiTicker) => {
+              const badge = categoryBadgeLabel(sg.category, sg.ticker);
+              const isIdr = sg.currency === "IDR" || sg.ticker.endsWith(".JK");
+              const priceVal = sg.last_price ?? sg.last_price_idr;
+              return (
+                <div
+                  key={sg.ticker}
+                  className="p-4 rounded-xl bg-slate-900/70 border border-slate-800 flex flex-col justify-between gap-3"
+                >
+                  <div className="space-y-1.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="font-bold text-white text-sm flex items-center gap-1.5 flex-wrap">
+                        <span className={`px-1.5 py-0.5 rounded text-[10px] font-semibold border ${badge.cls}`}>
+                          {badge.label}
+                        </span>
+                        <span className="font-mono">{cleanTicker(sg.ticker)}</span>
+                        <span className="text-slate-400 font-normal">· {sg.name}</span>
+                      </p>
+                      {priceVal != null && (
+                        <span className="font-mono text-xs text-slate-200 tabular-nums">
+                          {isIdr ? `Rp ${Math.round(priceVal).toLocaleString("id-ID")}` : `$${formatIdNumber(priceVal, priceVal < 10 ? 3 : 2)}`}
+                          {sg.ret_20d_pct != null && (
+                            <span className={sg.ret_20d_pct >= 0 ? " text-emerald-400" : " text-rose-400"}>
+                              {" "}
+                              ({formatPctId(sg.ret_20d_pct, true, 1)})
+                            </span>
+                          )}
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-xs text-slate-300 leading-relaxed">{sg.reason}</p>
                     <p className="text-xs text-slate-400">
-                      Likuiditas harian: Rp {formatIdNumber(sg.median_turnover_idr_b, 1)} Miliar
+                      {sg.median_turnover_idr_b != null
+                        ? `Likuiditas harian: Rp ${formatIdNumber(sg.median_turnover_idr_b, 1)} Miliar`
+                        : sg.median_turnover_usd_m != null
+                          ? `Likuiditas harian: $${formatIdNumber(sg.median_turnover_usd_m, 1)} Juta`
+                          : "Tervalidasi likuid di Yahoo Finance"}
                       {sg.source_url && (
                         <>
                           {" · "}
@@ -975,33 +1030,33 @@ export function AIWatchlistSection({ ai }: { ai: AIWorkspaceState }) {
                         </>
                       )}
                     </p>
-                  )}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={ai.beiBusy !== null}
+                      onClick={() => ai.handleAddBeiTicker(sg)}
+                      className="px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs flex items-center gap-1 disabled:opacity-50"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      {ai.beiBusy === sg.ticker ? "Menambahkan..." : "Tambah ke Radar"}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={ai.beiBusy !== null}
+                      onClick={() => ai.handleDismissBeiSuggestion(sg.ticker)}
+                      className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 font-medium text-xs disabled:opacity-50"
+                    >
+                      Abaikan
+                    </button>
+                  </div>
                 </div>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    disabled={ai.beiBusy !== null}
-                    onClick={() => ai.handleAddBeiTicker(sg)}
-                    className="px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs flex items-center gap-1 disabled:opacity-50"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    {ai.beiBusy === sg.ticker ? "Menambahkan..." : "Tambah ke Radar"}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={ai.beiBusy !== null}
-                    onClick={() => ai.handleDismissBeiSuggestion(sg.ticker)}
-                    className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 font-medium text-xs disabled:opacity-50"
-                  >
-                    Abaikan
-                  </button>
-                </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         ) : (
           <p className="text-xs text-slate-400">
-            Belum ada saran saham BEI baru — otomatis muncul bila berita pasar mendeteksi akumulasi kuat pada emiten BEI likuid.
+            Belum ada saran aset baru — otomatis muncul bila berita pasar mendeteksi arus masuk kuat pada aset likuid BEI, Global, Komoditas, atau Kripto.
           </p>
         )}
       </div>

@@ -7,6 +7,7 @@ import socket
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from html import unescape
 from typing import Any, Dict, List, Literal, Optional
 from urllib.parse import quote_plus, urlparse
@@ -21,6 +22,7 @@ except ImportError:
 UNIVERSE_TICKERS = [m["ticker"] for m in INSTRUMENT_UNIVERSE]
 
 PUBLIC_RSS_FEEDS: List[Dict[str, str]] = [
+    # GLOBAL: Fed, UST/TLT, EPFR/Lipper, Europe(VGK), Korea(EWY), Taiwan(EWT), China(MCHI), Nasdaq/Semis(QQQ/MU)
     {
         "topic": "global",
         "source": "Federal Reserve",
@@ -28,23 +30,46 @@ PUBLIC_RSS_FEEDS: List[Dict[str, str]] = [
     },
     {
         "topic": "global",
-        "source": "Global Flows (News)",
-        "url": "https://news.google.com/rss/search?q=EPFR+OR+Lipper+%22fund+flows%22+OR+%22Treasury+yield%22+when:7d&hl=en-US&gl=US&ceid=US:en",
+        "source": "Global Flows & Bonds",
+        "url": "https://news.google.com/rss/search?q=EPFR+OR+Lipper+%22fund+flows%22+OR+%22Treasury+yield%22+OR+TLT+when:5d&hl=en-US&gl=US&ceid=US:en",
+    },
+    {
+        "topic": "global",
+        "source": "Global Equity & Tech",
+        "url": "https://news.google.com/rss/search?q=QQQ+OR+Micron+OR+VGK+OR+%22Europe+stocks%22+OR+%22Korea+stocks%22+OR+%22Taiwan+stocks%22+OR+%22China+ETF%22+when:5d&hl=en-US&gl=US&ceid=US:en",
+    },
+    # INDONESIA: IHSG, BI Rate, MSCI, SBN/FR0103, Big 4 Banks, & IDX Commodities (ADRO/AADI/INCO/ANTM/PTBA/TINS/MDKA/MEDC)
+    {
+        "topic": "indonesia",
+        "source": "BEI, BI & SBN",
+        "url": "https://news.google.com/rss/search?q=IHSG+%22net+buy%22+OR+%22net+sell%22+OR+%22MSCI+Indonesia%22+OR+%22BI+Rate%22+OR+SBN+OR+FR0103+when:5d&hl=id&gl=ID&ceid=ID:id",
     },
     {
         "topic": "indonesia",
-        "source": "BEI & MSCI Indonesia",
-        "url": "https://news.google.com/rss/search?q=IHSG+%22net+buy%22+OR+%22net+sell%22+OR+%22MSCI+Indonesia%22+OR+%22BI+Rate%22+when:7d&hl=id&gl=ID&ceid=ID:id",
+        "source": "Emiten BEI Radar",
+        "url": "https://news.google.com/rss/search?q=BBCA+OR+BMRI+OR+BBRI+OR+BBNI+OR+ADRO+OR+AADI+OR+INCO+OR+ANTM+OR+PTBA+OR+TINS+OR+MDKA+OR+MEDC+saham+when:5d&hl=id&gl=ID&ceid=ID:id",
+    },
+    # COMMODITIES: Gold(GLD), Silver(SLV), Copper(COPX), Oil/Energy(XLE), Nickel/Coal/Tin, CFTC
+    {
+        "topic": "commodities",
+        "source": "Gold, Silver & Copper",
+        "url": "https://news.google.com/rss/search?q=%22gold+ETF%22+OR+%22silver+price%22+OR+SLV+OR+%22copper+inventory%22+OR+%22CFTC+positioning%22+when:5d&hl=en-US&gl=US&ceid=US:en",
     },
     {
         "topic": "commodities",
-        "source": "Gold, Copper & Oil",
-        "url": "https://news.google.com/rss/search?q=%22gold+ETF%22+OR+%22copper+inventory%22+OR+%22CFTC+positioning%22+when:7d&hl=en-US&gl=US&ceid=US:en",
+        "source": "Oil, Nickel & Coal",
+        "url": "https://news.google.com/rss/search?q=%22crude+oil%22+OR+%22XLE%22+OR+%22nickel+price%22+OR+%22thermal+coal%22+OR+%22tin+price%22+when:5d&hl=en-US&gl=US&ceid=US:en",
+    },
+    # CRYPTO: BTC, ETH, SOL, ALGO, NEAR, ETF Flows, Stablecoin supply
+    {
+        "topic": "crypto",
+        "source": "Crypto ETF & Stablecoins",
+        "url": "https://news.google.com/rss/search?q=%22bitcoin+ETF+flows%22+OR+%22ethereum+ETF%22+OR+%22stablecoin+supply%22+when:5d&hl=en-US&gl=US&ceid=US:en",
     },
     {
         "topic": "crypto",
-        "source": "Crypto & Stablecoins",
-        "url": "https://news.google.com/rss/search?q=%22bitcoin+ETF+flows%22+OR+%22stablecoin+supply%22+when:7d&hl=en-US&gl=US&ceid=US:en",
+        "source": "Altcoins & SOL/NEAR/ALGO",
+        "url": "https://news.google.com/rss/search?q=Solana+OR+Ethereum+OR+Algorand+OR+%22NEAR+Protocol%22+crypto+market+when:5d&hl=en-US&gl=US&ceid=US:en",
     },
 ]
 
@@ -59,6 +84,26 @@ def _strip_html(raw: str, max_chars: int = 5000) -> str:
     cleaned = unescape(cleaned)
     cleaned = _WS_RE.sub(" ", cleaned).strip()
     return cleaned[:max_chars]
+
+
+def _parse_pub_timestamp(raw_pub: str) -> float:
+    """Mengubah pubDate RSS (RFC 2822) atau Atom ISO-8601 menjadi epoch UTC untuk sorting terbaru-dulu."""
+    if not raw_pub:
+        return 0.0
+    try:
+        dt = parsedate_to_datetime(raw_pub)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.timestamp()
+    except Exception:
+        pass
+    try:
+        dt = datetime.fromisoformat(raw_pub.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.timestamp()
+    except Exception:
+        return 0.0
 
 
 def _is_safe_public_url(url: str) -> bool:
@@ -80,13 +125,13 @@ def _is_safe_public_url(url: str) -> bool:
         return False
 
 
-def _parse_rss_xml(xml_text: str, source: str, topic: str, limit: int = 6) -> List[Dict[str, str]]:
-    items: List[Dict[str, str]] = []
+def _parse_rss_xml(xml_text: str, source: str, topic: str, limit: int = 6) -> List[Dict[str, Any]]:
+    items: List[Dict[str, Any]] = []
     try:
         root = ET.fromstring(xml_text)
         # RSS 2.0 <item> or Atom <entry>
         nodes = root.findall(".//item") or root.findall(".//{http://www.w3.org/2005/Atom}entry")
-        for node in nodes[:limit]:
+        for node in nodes[: max(limit * 2, 12)]:
             title = (
                 node.findtext("title")
                 or node.findtext("{http://www.w3.org/2005/Atom}title")
@@ -100,6 +145,7 @@ def _parse_rss_xml(xml_text: str, source: str, topic: str, limit: int = 6) -> Li
             pub = (
                 node.findtext("pubDate")
                 or node.findtext("{http://www.w3.org/2005/Atom}updated")
+                or node.findtext("{http://www.w3.org/2005/Atom}published")
                 or ""
             ).strip()
             desc = (
@@ -115,21 +161,23 @@ def _parse_rss_xml(xml_text: str, source: str, topic: str, limit: int = 6) -> Li
                         "title": unescape(title),
                         "link": link,
                         "published": pub[:32],
+                        "_ts": _parse_pub_timestamp(pub),
                         "source": src_name,
                         "topic": topic,
                         "snippet": _strip_html(desc, max_chars=260),
                     }
                 )
+        items.sort(key=lambda x: x.get("_ts", 0.0), reverse=True)
     except Exception:
-        return items
-    return items
+        return items[:limit]
+    return items[:limit]
 
 
 def fetch_public_news_feed(topic: str = "all", query: Optional[str] = None, limit_per_feed: int = 5) -> List[Dict[str, str]]:
-    """Menarik feed berita makro, arus dana global, & BEI dari RSS publik gratis tanpa API key."""
+    """Menarik feed berita makro, arus dana global, komoditas, kripto, & BEI dari RSS publik gratis, urut terbaru dulu."""
     if requests is None:
         return []
-    headers = {"User-Agent": "Mozilla/5.0 (compatible; GlobalMoneyFlowRadar/1.2)"}
+    headers = {"User-Agent": "Mozilla/5.0 (compatible; GlobalMoneyFlowRadar/1.3)"}
 
     if query and query.strip():
         q_enc = quote_plus(f"{query.strip()} when:14d")
@@ -149,7 +197,7 @@ def fetch_public_news_feed(topic: str = "all", query: Optional[str] = None, limi
         t = (topic or "all").lower()
         feeds = PUBLIC_RSS_FEEDS if t == "all" else [f for f in PUBLIC_RSS_FEEDS if f["topic"] == t]
 
-    def _pull(feed: Dict[str, str]) -> List[Dict[str, str]]:
+    def _pull(feed: Dict[str, str]) -> List[Dict[str, Any]]:
         try:
             resp = requests.get(feed["url"], headers=headers, timeout=8)
             if not resp.ok:
@@ -158,15 +206,30 @@ def fetch_public_news_feed(topic: str = "all", query: Optional[str] = None, limi
         except Exception:
             return []
 
-    out: List[Dict[str, str]] = []
+    raw_out: List[Dict[str, Any]] = []
     seen_titles = set()
-    with ThreadPoolExecutor(max_workers=5) as pool:
+    with ThreadPoolExecutor(max_workers=6) as pool:
         for batch in pool.map(_pull, feeds):
             for it in batch:
                 key = it["title"].lower()[:70]
                 if key not in seen_titles:
                     seen_titles.add(key)
-                    out.append(it)
+                    raw_out.append(it)
+
+    # Urutkan ketat berdasarkan waktu terbit terbaru (newest-first)
+    raw_out.sort(key=lambda x: x.get("_ts", 0.0), reverse=True)
+    out: List[Dict[str, str]] = []
+    for it in raw_out:
+        out.append(
+            {
+                "title": str(it["title"]),
+                "link": str(it["link"]),
+                "published": str(it["published"]),
+                "source": str(it["source"]),
+                "topic": str(it["topic"]),
+                "snippet": str(it["snippet"]),
+            }
+        )
     return out
 
 
@@ -485,8 +548,9 @@ def run_ai_extract(
         "6. Ticker untuk flow_overrides WAJIB dipilih dari daftar universe aktif ini saja: "
         + ", ".join(active_universe_tickers)
         + ".\n"
-        "7. SARAN TICKER BEI BARU (suggested_bei_tickers): Khusus saham BEI (format XXXX.JK) yang BELUM ada di daftar universe aktif di atas — jika berita memuat bukti angka arus masuk asing / akumulasi / katalis kuat (maksimal 3 saham terkuat), masukkan ke `suggested_bei_tickers`. "
-        "DILARANG KERAS menyarankan saham non-BEI (ETF AS/kripto) dan DILARANG menyarankan 14 saham HSC Blacklist: "
+        "7. SARAN ASET BARU LINTAS KATEGORI (suggested_bei_tickers): Jika berita memuat bukti kuat arus masuk/akumulasi/katalis pada aset likuid yang BELUM ada di daftar universe aktif di atas (maksimal 3 aset terkuat per run), masukkan ke `suggested_bei_tickers` dengan format ticker Yahoo Finance: "
+        "BEI = `XXXX.JK` (mis. `TLKM.JK`), Global/Komoditas AS = simbol ETF/saham AS (mis. `NVDA`, `GDX`, `USO`, `EWJ`), atau Kripto Spot = `XXX-USD` (mis. `AVAX-USD`, `LINK-USD`, `XRP-USD`). "
+        "Sertakan field `category` (`INDONESIA`, `GLOBAL`, `COMMODITIES`, atau `CRYPTO`). DILARANG KERAS menyarankan 14 saham HSC Blacklist: "
         + ", ".join(sorted(hsc_blacklist_tickers))
         + ".\n"
         "8. Balas HANYA dalam JSON valid sesuai skema berikut:\n"
@@ -522,8 +586,9 @@ def run_ai_extract(
         "    {\n"
         '      "ticker": "TLKM.JK",\n'
         '      "name": "Telkom Indonesia Tbk",\n'
+        '      "category": "INDONESIA",\n'
         '      "signal_direction": "INFLOW",\n'
-        '      "reason": "Alasan singkat + nominal arus asing / katalis (maks 180 karakter)",\n'
+        '      "reason": "Alasan singkat + nominal arus / katalis (maks 180 karakter)",\n'
         '      "source_url": "https://...",\n'
         '      "evidence_quote": "Kutipan singkat angka dari sumber"\n'
         "    }\n"
@@ -630,16 +695,27 @@ def run_ai_extract(
             }
         )
 
-    # Sanitasi Saran Ticker BEI Baru (KHUSUS XXXX.JK, non-universe, non-HSC Blacklist)
+    # Sanitasi Saran Aset Baru Lintas Kategori (BEI .JK, Global/Commodity US ETF/Stock, Crypto -USD; non-universe, non-HSC Blacklist)
     clean_suggestions: List[Dict[str, Any]] = []
     seen_sugg = set()
-    for sg in parsed.get("suggested_bei_tickers") or []:
+    for sg in parsed.get("suggested_bei_tickers") or parsed.get("suggested_tickers") or []:
         if not isinstance(sg, dict):
             continue
         raw_tk = str(sg.get("ticker", "")).upper().strip().lstrip("$")
-        if re.fullmatch(r"[A-Z]{4}", raw_tk):
+        raw_cat = str(sg.get("category", "")).upper().strip()
+        if raw_tk.endswith(".JK") and re.fullmatch(r"[A-Z]{4}\.JK", raw_tk):
+            cat = "INDONESIA"
+        elif raw_tk.endswith("-USD") and re.fullmatch(r"[A-Z0-9]{2,10}-USD", raw_tk):
+            cat = "CRYPTO"
+        elif raw_cat == "INDONESIA" and re.fullmatch(r"[A-Z]{4}", raw_tk):
             raw_tk = f"{raw_tk}.JK"
-        if not re.fullmatch(r"[A-Z]{4}\.JK", raw_tk):
+            cat = "INDONESIA"
+        elif raw_cat == "CRYPTO" and re.fullmatch(r"[A-Z0-9]{2,10}", raw_tk):
+            raw_tk = f"{raw_tk}-USD"
+            cat = "CRYPTO"
+        elif re.fullmatch(r"[A-Z]{1,5}(\.[A-Z]{1,2})?", raw_tk):
+            cat = raw_cat if raw_cat in ("GLOBAL", "COMMODITIES") else "GLOBAL"
+        else:
             continue
         if raw_tk in valid_tickers or raw_tk in hsc_blacklist_tickers or raw_tk in seen_sugg:
             continue
@@ -650,9 +726,10 @@ def run_ai_extract(
         clean_suggestions.append(
             {
                 "ticker": raw_tk,
-                "name": str(sg.get("name") or f"Emiten BEI {raw_tk.replace('.JK', '')}")[:80],
+                "name": str(sg.get("name") or raw_tk)[:80],
+                "category": cat,
                 "signal_direction": sig_dir,
-                "reason": str(sg.get("reason") or "Terdeteksi arus dana / katalis kuat dari berita BEI")[:220],
+                "reason": str(sg.get("reason") or "Terdeteksi arus dana / katalis kuat dari berita pasar")[:220],
                 "source_url": str(sg.get("source_url") or (citations[0]["url"] if citations else ""))[:300] or None,
                 "evidence_quote": str(sg.get("evidence_quote") or "")[:240],
             }
@@ -710,6 +787,11 @@ def _compact_snapshot_for_brief(snapshot: Dict[str, Any]) -> Dict[str, Any]:
         )
 
     id_div = snapshot.get("indonesia_deep_dive") or {}
+    checklist_alerts = [
+        {"id": c["id"], "status": c["status"], "summary": c["summary"]}
+        for c in (snapshot.get("checklist_auto") or [])
+        if c.get("status") in ("WATCH", "ACTION")
+    ]
     return {
         "meta": snapshot.get("meta"),
         "macro_plumbing": macro,
@@ -718,6 +800,7 @@ def _compact_snapshot_for_brief(snapshot: Dict[str, Any]) -> Dict[str, Any]:
         "indonesia_macro": id_div.get("macro_kpis"),
         "hsc_blacklist_tickers": [x["ticker"] for x in IDX_HSC_BLACKLIST],
         "alert_triggers": snapshot.get("alert_triggers"),
+        "checklist_watch_items": checklist_alerts[:8],
         "sbn_fr": [
             {
                 "ticker": b["ticker"],

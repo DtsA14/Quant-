@@ -154,7 +154,7 @@ def _sanitize_state_queues(state: Dict[str, Any]) -> Dict[str, Any]:
         if tk and tk not in seen_cu:
             seen_cu.add(tk)
             clean_cu.append(c)
-    state["custom_universe"] = clean_cu[:10]
+    state["custom_universe"] = clean_cu[:12]
 
     dismissed = sorted({str(t).upper().strip() for t in (state.get("dismissed_bei_tickers") or []) if t})
     state["dismissed_bei_tickers"] = dismissed
@@ -394,7 +394,7 @@ def approve_recommended_quarantine(
 
 
 def get_custom_universe() -> List[Dict[str, Any]]:
-    """Mengembalikan daftar ticker BEI custom yang aktif (maks 10)."""
+    """Mengembalikan daftar ticker custom lintas kategori yang aktif (maks 12)."""
     state = load_auto_state(force_remote=False)
     return list(state.get("custom_universe") or [])
 
@@ -406,29 +406,40 @@ def get_dismissed_bei_tickers() -> List[str]:
 
 def add_custom_bei_ticker(
     entry: Dict[str, Any],
-    max_custom: int = 10,
+    max_custom: int = 12,
 ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
-    """Menambahkan saham BEI tervalidasi ke custom_universe persisten (Firestore) dan menghapusnya dari saran pending."""
+    """Menambahkan aset tervalidasi (BEI, Global, Komoditas, atau Kripto) ke custom_universe persisten (Firestore)."""
     state = load_auto_state(force_remote=True)
     custom_u: List[Dict[str, Any]] = list(state.get("custom_universe") or [])
     ticker = str(entry.get("ticker", "")).upper().strip()
 
     if any(str(c.get("ticker", "")).upper() == ticker for c in custom_u):
-        raise ValueError(f"{ticker} sudah ada di custom BEI universe.")
+        raise ValueError(f"{ticker} sudah ada di watchlist custom Radar.")
     if len(custom_u) >= max_custom:
-        raise ValueError(f"Batas maksimal {max_custom} custom ticker BEI tercapai — hapus salah satu terlebih dahulu.")
+        raise ValueError(f"Batas maksimal {max_custom} aset custom tercapai — hapus salah satu terlebih dahulu.")
+
+    category = str(entry.get("category") or ("INDONESIA" if ticker.endswith(".JK") else ("CRYPTO" if ticker.endswith("-USD") else "GLOBAL"))).upper()
+    if category == "INDONESIA":
+        currency, bucket, benchmark, asset_class, pol_risk = "IDR", "EARLY_CAPITAL_ROTATION", "^JKSE", "IDX_EQUITY", 35
+    elif category == "CRYPTO":
+        currency, bucket, benchmark, asset_class, pol_risk = "USD", "SPECULATIVE_ASYMMETRIC", "BTC-USD", "CRYPTO", 55
+    elif category == "COMMODITIES":
+        currency, bucket, benchmark, asset_class, pol_risk = "USD", "EARLY_CAPITAL_ROTATION", "DBC", "COMMODITY_CUSTOM", 28
+    else:
+        currency, bucket, benchmark, asset_class, pol_risk = "USD", "EARLY_CAPITAL_ROTATION", "SPY", "GLOBAL_EQUITY", 25
 
     now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     meta = {
         "ticker": ticker,
-        "name": str(entry.get("name") or f"Emiten BEI {ticker.replace('.JK', '')}")[:80],
-        "bucket": "INDONESIA_ROTATION",
-        "currency": "IDR",
-        "benchmark": "^JKSE",
-        "asset_class": "IDX_EQUITY",
-        "policy_risk_base": 35,
+        "name": str(entry.get("name") or (f"Emiten BEI {ticker.replace('.JK', '')}" if category == "INDONESIA" else ticker))[:80],
+        "category": category,
+        "bucket": bucket,
+        "currency": currency,
+        "benchmark": benchmark,
+        "asset_class": asset_class,
+        "policy_risk_base": pol_risk,
         "is_custom": True,
-        "reason": str(entry.get("reason") or "Ditambahkan ke Radar BEI oleh pengguna")[:220],
+        "reason": str(entry.get("reason") or "Ditambahkan ke Radar oleh pengguna")[:220],
         "source_url": entry.get("source_url"),
         "added_at_utc": now_iso,
     }
@@ -445,11 +456,11 @@ def add_custom_bei_ticker(
 
 
 def remove_custom_bei_ticker(ticker: str) -> Tuple[bool, Dict[str, Any]]:
-    """Menghapus ticker BEI custom dari Radar (tidak menyentuh 24 universe inti)."""
+    """Menghapus aset custom dari Radar (31 universe inti tetap utuh)."""
     state = load_auto_state(force_remote=True)
     tk = str(ticker or "").upper().strip()
     custom_u: List[Dict[str, Any]] = list(state.get("custom_universe") or [])
-    new_u = [c for c in custom_u if str(c.get("ticker", "")).upper() != tk]
+    new_u = [c for c in custom_u if str(c.get("ticker", "")).upper() not in (tk, f"{tk}.JK")]
     if len(new_u) == len(custom_u):
         return False, state
     state["custom_universe"] = new_u
@@ -458,13 +469,126 @@ def remove_custom_bei_ticker(ticker: str) -> Tuple[bool, Dict[str, Any]]:
 
 
 def dismiss_suggested_bei_ticker(ticker: str) -> Tuple[bool, Dict[str, Any]]:
-    """Menolak saran ticker BEI agar tidak muncul lagi di antrean saran."""
+    """Menolak saran aset baru agar tidak muncul lagi di antrean saran."""
     state = load_auto_state(force_remote=True)
     tk = str(ticker or "").upper().strip()
     sugg: List[Dict[str, Any]] = list(state.get("suggested_bei_tickers") or [])
-    new_sugg = [sg for sg in sugg if str(sg.get("ticker", "")).upper() != tk]
+    new_sugg = [sg for sg in sugg if str(sg.get("ticker", "")).upper() not in (tk, f"{tk}.JK")]
     dismissed = sorted(set(list(state.get("dismissed_bei_tickers") or []) + [tk]))
     state["suggested_bei_tickers"] = new_sugg
     state["dismissed_bei_tickers"] = dismissed
     saved = persist_auto_state(state)
     return len(new_sugg) < len(sugg), saved
+
+
+# ==============================================================================
+# PRIVATE WEB PUSH SUBSCRIPTIONS STORE (Terpisah dari public auto-status!)
+# ==============================================================================
+
+_LOCAL_PUSH_PATH = Path(os.getenv("PUSH_SUBS_PATH", "/tmp/radar_push_subs.json"))
+_PUSH_LOCK = threading.Lock()
+
+
+def _firestore_push_doc_url() -> str:
+    proj = settings.firebase_project_id
+    db = settings.firestore_database_id
+    return f"https://firestore.googleapis.com/v1/projects/{proj}/databases/{db}/documents/system_auto_state/push_subscriptions"
+
+
+def _read_push_subs_unlocked() -> List[Dict[str, Any]]:
+    tok = _get_gcp_metadata_token()
+    if tok and requests is not None:
+        try:
+            resp = requests.get(_firestore_push_doc_url(), headers={"Authorization": f"Bearer {tok}"}, timeout=6)
+            if resp.status_code == 404:
+                return []
+            if resp.ok:
+                raw = ((resp.json().get("fields") or {}).get("subscriptions_json") or {}).get("stringValue")
+                if raw:
+                    parsed = json.loads(raw)
+                    if isinstance(parsed, list):
+                        return parsed
+        except Exception as exc:
+            logger.warning("Firestore push subs read error: %s", exc)
+    if _LOCAL_PUSH_PATH.exists():
+        try:
+            parsed = json.loads(_LOCAL_PUSH_PATH.read_text(encoding="utf-8"))
+            if isinstance(parsed, list):
+                return parsed
+        except Exception:
+            pass
+    return []
+
+
+def _write_push_subs_unlocked(subs: List[Dict[str, Any]]) -> None:
+    subs = subs[:25]
+    try:
+        _LOCAL_PUSH_PATH.parent.mkdir(parents=True, exist_ok=True)
+        _LOCAL_PUSH_PATH.write_text(json.dumps(subs, ensure_ascii=False), encoding="utf-8")
+    except Exception:
+        pass
+    tok = _get_gcp_metadata_token()
+    if tok and requests is not None:
+        try:
+            now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            body = {
+                "fields": {
+                    "subscriptions_json": {"stringValue": json.dumps(subs, ensure_ascii=False)},
+                    "updated_at_utc": {"stringValue": now_iso},
+                }
+            }
+            requests.patch(
+                _firestore_push_doc_url(),
+                headers={"Authorization": f"Bearer {tok}", "Content-Type": "application/json"},
+                json=body,
+                timeout=8,
+            )
+        except Exception as exc:
+            logger.warning("Firestore push subs write error: %s", exc)
+
+
+def get_push_subscriptions() -> List[Dict[str, Any]]:
+    with _PUSH_LOCK:
+        return _read_push_subs_unlocked()
+
+
+def upsert_push_subscription(subscription: Dict[str, Any], user_email: Optional[str] = None) -> int:
+    ep = str(subscription.get("endpoint") or "").strip()
+    keys = subscription.get("keys") or {}
+    if not ep or not keys.get("p256dh") or not keys.get("auth"):
+        raise ValueError("Data langganan Web Push tidak lengkap.")
+    now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    with _PUSH_LOCK:
+        subs = [s for s in _read_push_subs_unlocked() if str(s.get("endpoint") or "").strip() != ep]
+        subs.insert(
+            0,
+            {
+                "endpoint": ep,
+                "keys": {"p256dh": str(keys["p256dh"]), "auth": str(keys["auth"])},
+                "user_email": user_email or "",
+                "user_agent": str(subscription.get("user_agent") or "")[:180],
+                "subscribed_at_utc": now_iso,
+            },
+        )
+        _write_push_subs_unlocked(subs[:25])
+        return len(subs[:25])
+
+
+def remove_push_subscription(endpoint: str) -> int:
+    ep = str(endpoint or "").strip()
+    with _PUSH_LOCK:
+        subs = [s for s in _read_push_subs_unlocked() if str(s.get("endpoint") or "").strip() != ep]
+        _write_push_subs_unlocked(subs)
+        return len(subs)
+
+
+def prune_push_subscriptions(expired_endpoints: List[str]) -> int:
+    if not expired_endpoints:
+        return 0
+    exp_set = {str(e).strip() for e in expired_endpoints if e}
+    with _PUSH_LOCK:
+        subs = _read_push_subs_unlocked()
+        kept = [s for s in subs if str(s.get("endpoint") or "").strip() not in exp_set]
+        if len(kept) != len(subs):
+            _write_push_subs_unlocked(kept)
+        return len(subs) - len(kept)

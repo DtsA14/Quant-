@@ -283,7 +283,13 @@ export async function runQuarantineCrossCheck(
 }
 
 export async function addCustomBeiTicker(
-  payload: { ticker: string; name?: string; reason?: string; source_url?: string | null },
+  payload: {
+    ticker: string;
+    category?: "AUTO" | "INDONESIA" | "GLOBAL" | "COMMODITIES" | "CRYPTO";
+    name?: string;
+    reason?: string;
+    source_url?: string | null;
+  },
   idToken?: string
 ): Promise<{ status: string; custom_universe_count: number }> {
   const headers: Record<string, string> = { "Content-Type": "application/json" };
@@ -295,7 +301,7 @@ export async function addCustomBeiTicker(
   });
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: `HTTP ${res.status}` }));
-    throw new Error(err.detail || `Gagal menambahkan ticker BEI (${res.status})`);
+    throw new Error(err.detail || `Gagal menambahkan aset (${res.status})`);
   }
   return res.json();
 }
@@ -312,7 +318,7 @@ export async function removeCustomBeiTicker(
   });
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: `HTTP ${res.status}` }));
-    throw new Error(err.detail || `Gagal menghapus custom ticker BEI (${res.status})`);
+    throw new Error(err.detail || `Gagal menghapus aset custom (${res.status})`);
   }
   return res.json();
 }
@@ -329,7 +335,65 @@ export async function dismissBeiSuggestion(
   });
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: `HTTP ${res.status}` }));
-    throw new Error(err.detail || `Gagal dismiss saran ticker BEI (${res.status})`);
+    throw new Error(err.detail || `Gagal mengabaikan saran aset (${res.status})`);
+  }
+  return res.json();
+}
+
+export async function fetchVapidPublicKey(): Promise<{ configured: boolean; public_key: string }> {
+  const res = await fetch(`${API_BASE}/api/v1/push/vapid-key`, { cache: "no-store" });
+  if (!res.ok) return { configured: false, public_key: "" };
+  return res.json();
+}
+
+export async function subscribeWebPush(
+  payload: { endpoint: string; keys: { p256dh: string; auth: string }; user_agent?: string },
+  idToken?: string
+): Promise<{ status: string; active_devices: number }> {
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (idToken) headers.Authorization = `Bearer ${idToken}`;
+  const res = await fetch(`${API_BASE}/api/v1/push/subscribe`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: `HTTP ${res.status}` }));
+    throw new Error(err.detail || `Gagal mendaftarkan Push Notifikasi (${res.status})`);
+  }
+  return res.json();
+}
+
+export async function unsubscribeWebPush(
+  endpoint: string,
+  idToken?: string
+): Promise<{ status: string; active_devices: number }> {
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (idToken) headers.Authorization = `Bearer ${idToken}`;
+  const res = await fetch(`${API_BASE}/api/v1/push/subscribe`, {
+    method: "DELETE",
+    headers,
+    body: JSON.stringify({ endpoint }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: `HTTP ${res.status}` }));
+    throw new Error(err.detail || `Gagal menonaktifkan Push Notifikasi (${res.status})`);
+  }
+  return res.json();
+}
+
+export async function sendTestWebPush(
+  idToken?: string
+): Promise<{ status: string; sent: number; failed: number; active_devices: number }> {
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (idToken) headers.Authorization = `Bearer ${idToken}`;
+  const res = await fetch(`${API_BASE}/api/v1/push/test`, {
+    method: "POST",
+    headers,
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: `HTTP ${res.status}` }));
+    throw new Error(err.detail || `Gagal mengirim tes notifikasi (${res.status})`);
   }
   return res.json();
 }

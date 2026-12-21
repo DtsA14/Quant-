@@ -41,8 +41,11 @@ import {
   calculateBondMath,
   fetchHistory,
   fetchSnapshot,
+  fetchVapidPublicKey,
+  sendTestWebPush,
   submitFlowOverride,
   submitFundFlowEntry,
+  subscribeWebPush,
   WS_URL,
 } from "@/lib/api";
 import {
@@ -151,13 +154,13 @@ const DRAWER_GROUPS: { title: string; items: NavDef[] }[] = [
     items: [
       { id: "rss", label: "Berita Pasar (RSS)", shortLabel: "Berita RSS", desc: "Feed berita finansial global, RI, & komoditas", icon: Rss },
       { id: "news", label: "Pusat Berita & Validasi", shortLabel: "Validasi AI", desc: "Verifikasi otomatis 3 lapis & ekstraktor manual", icon: ShieldCheck },
-      { id: "watchlist", label: "Watchlist & Saran BEI", shortLabel: "Watchlist", desc: "Saham BEI kustom (maks. 10) & saran AI", icon: Star },
+      { id: "watchlist", label: "Watchlist & Saran Aset", shortLabel: "Watchlist", desc: "Aset kustom lintas kategori (maks. 12) & saran AI", icon: Star },
     ],
   },
   {
     title: "Disiplin Investor",
     items: [
-      { id: "checklist", label: "Checklist & Riwayat", shortLabel: "Checklist", desc: "Rutinitas harian/mingguan & riwayat data", icon: CheckSquare },
+      { id: "checklist", label: "Checklist & Riwayat", shortLabel: "Checklist", desc: "Evaluasi otomatis harian/mingguan & riwayat data", icon: CheckSquare },
     ],
   },
 ];
@@ -172,11 +175,23 @@ const ALL_VIEW_META: Record<ViewId, { label: string; desc: string }> = {
   calendar: { label: "Kalender & Risiko BEI", desc: "Jadwal indeks/Bank Indonesia & 14 daftar konsentrasi tinggi" },
   rss: { label: "Berita Pasar (RSS)", desc: "Feed berita finansial global, Indonesia, komoditas, & kripto" },
   news: { label: "Pusat Berita & Validasi", desc: "Verifikasi 3 lapis, antrean tinjauan, & riset manual AI" },
-  watchlist: { label: "Watchlist & Saran BEI", desc: "Kelola emiten BEI kustom & rekomendasi likuid dari AI" },
-  checklist: { label: "Checklist & Riwayat", desc: "Daftar pantauan rutin investor & riwayat pembaruan" },
+  watchlist: { label: "Watchlist & Saran Aset", desc: "Kelola aset kustom lintas kategori (maks. 12) & saran AI" },
+  checklist: { label: "Checklist & Riwayat", desc: "Evaluasi otomatis 12 indikator rutin & riwayat pembaruan" },
   alerts: { label: "Peringatan Aktif", desc: "Instrumen mendekati area beli pullback atau batas stop" },
   settings: { label: "Pengaturan & Akun", desc: "Akun Google, mata uang, notifikasi, koneksi AI, & CSV BEI" },
 };
+
+function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuffer> {
+  const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
+  const base64 = (base64String + padding).replace(/-/g, "+").replace(/_/g, "/");
+  const rawData = window.atob(base64);
+  const buffer = new ArrayBuffer(rawData.length);
+  const outputArray = new Uint8Array(buffer);
+  for (let i = 0; i < rawData.length; ++i) {
+    outputArray[i] = rawData.charCodeAt(i);
+  }
+  return outputArray;
+}
 
 const CHECKLIST_ITEMS = {
   daily: [
@@ -277,6 +292,9 @@ export default function HomePage() {
   // Monitoring checklist & Firebase Auth / Firestore state
   const [checkedMap, setCheckedMap] = useState<Record<string, boolean>>({});
   const [notifStatus, setNotifStatus] = useState<string>("OFF");
+  const [pushSubscribed, setPushSubscribed] = useState<boolean>(false);
+  const [pushBusy, setPushBusy] = useState<boolean>(false);
+  const [pushMsg, setPushMsg] = useState<string | null>(null);
   const [user, setUser] = useState<User | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
   const [isEmbedded, setIsEmbedded] = useState<boolean>(false);
@@ -293,6 +311,14 @@ export default function HomePage() {
     if (typeof window !== "undefined") {
       if ("Notification" in window) {
         setNotifStatus(Notification.permission.toUpperCase());
+      }
+      if ("serviceWorker" in navigator && "PushManager" in window) {
+        navigator.serviceWorker.ready
+          .then((reg) => reg.pushManager.getSubscription())
+          .then((sub) => {
+            if (sub) setPushSubscribed(true);
+          })
+          .catch(() => null);
       }
       try {
         setIsEmbedded(window.self !== window.top);
@@ -559,17 +585,108 @@ export default function HomePage() {
     }
   };
 
+  const applyAutoChecklist = () => {
+    const autoList = snapshot?.checklist_auto || [];
+    if (!autoList.length) return;
+    const next: Record<string, boolean> = { ...checkedMap };
+    for (const item of autoList) {
+      if (item.auto_checked) next[item.id] = true;
+    }
+    setCheckedMap(next);
+    try {
+      localStorage.setItem(CHECKLIST_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // ignore
+    }
+    if (user) {
+      const checkedIds = Object.keys(next).filter((k) => next[k]);
+      saveChecklistToFirestore(user.uid, checkedIds).catch(() => null);
+    }
+  };
+
   const requestPushNotif = async () => {
+    setPushMsg(null);
     if (typeof window === "undefined" || !("Notification" in window)) {
       setNotifStatus("UNSUPPORTED");
+      setPushMsg("Browser ini belum mendukung Web Push. Di iPhone, tambahkan dulu ke Home Screen (PWA).");
       return;
     }
-    const perm = await Notification.requestPermission();
-    setNotifStatus(perm.toUpperCase());
-    if (perm === "granted" && snapshot?.alert_triggers?.length) {
-      new Notification("Money Flow Radar", {
-        body: `${snapshot.alert_triggers.length} peringatan kedekatan level aktif terdeteksi.`,
-      });
+    setPushBusy(true);
+    try {
+      const perm = await Notification.requestPermission();
+      setNotifStatus(perm.toUpperCase());
+      if (perm !== "granted") {
+        setPushMsg("Izin notifikasi ditolak di browser. Aktifkan izin notifikasi di pengaturan perangkat.");
+        return;
+      }
+
+      if (!("serviceWorker" in navigator) || !("PushManager" in window)) {
+        setPushMsg("Izin notifikasi lokal aktif, namun Push latar belakang butuh instalasi PWA (Add to Home Screen).");
+        return;
+      }
+
+      const authCtx = await ensureAuthContext();
+      if (!authCtx) {
+        setPushMsg("Masuk dengan akun Google terlebih dahulu untuk mendaftarkan perangkat ke Push Server.");
+        return;
+      }
+
+      const vapid = await fetchVapidPublicKey();
+      if (!vapid.configured || !vapid.public_key) {
+        setPushMsg("Server Web Push VAPID belum aktif.");
+        return;
+      }
+
+      const reg = await navigator.serviceWorker.ready;
+      let sub = await reg.pushManager.getSubscription();
+      if (!sub) {
+        sub = await reg.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: urlBase64ToUint8Array(vapid.public_key),
+        });
+      }
+
+      const jsonSub = sub.toJSON();
+      if (!jsonSub.endpoint || !jsonSub.keys?.p256dh || !jsonSub.keys?.auth) {
+        throw new Error("Gagal membaca kunci langganan Push dari browser.");
+      }
+
+      const res = await subscribeWebPush(
+        {
+          endpoint: jsonSub.endpoint,
+          keys: { p256dh: jsonSub.keys.p256dh, auth: jsonSub.keys.auth },
+          user_agent: navigator.userAgent.slice(0, 180),
+        },
+        authCtx.idToken
+      );
+      setPushSubscribed(true);
+      setPushMsg(`Perangkat terdaftar untuk Push Pagi 08:00 WIB (${res.active_devices} perangkat aktif).`);
+    } catch (err) {
+      setPushMsg(err instanceof Error ? err.message : "Gagal mendaftarkan Push Notifikasi.");
+    } finally {
+      setPushBusy(false);
+    }
+  };
+
+  const handleSendTestPush = async () => {
+    setPushMsg(null);
+    setPushBusy(true);
+    try {
+      const authCtx = await ensureAuthContext();
+      if (!authCtx) {
+        setPushMsg("Masuk dengan akun Google untuk mengirim tes notifikasi.");
+        return;
+      }
+      const res = await sendTestWebPush(authCtx.idToken);
+      setPushMsg(
+        res.sent > 0
+          ? `Tes notifikasi berhasil dikirim ke ${res.sent} perangkat!`
+          : "Gagal mengirim ke perangkat. Coba klik Aktifkan Push ulang."
+      );
+    } catch (err) {
+      setPushMsg(err instanceof Error ? err.message : "Gagal mengirim tes notifikasi.");
+    } finally {
+      setPushBusy(false);
     }
   };
 
@@ -2471,65 +2588,122 @@ export default function HomePage() {
           {activeView === "watchlist" && <AIWatchlistSection ai={ai} />}
 
           {/* ==================== VIEW 10: CHECKLIST & RIWAYAT (Drawer Module) ==================== */}
-          {activeView === "checklist" && (
-            <section className="space-y-5">
-              <div className="surface-card rounded-2xl p-4 sm:p-6 space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div>
-                    <h2 className="text-base font-bold text-white flex items-center gap-2">
-                      <CheckSquare className="w-4 h-4 text-sky-400" />
-                      Daftar Pantauan Rutin Investor
-                    </h2>
-                    <p className="text-xs text-slate-400 mt-0.5">Tersimpan otomatis di perangkat &amp; akun Google Anda.</p>
-                  </div>
-                  <div className="flex items-center gap-3 text-xs">
-                    <span className="font-mono font-semibold text-emerald-400 tabular-nums">
-                      {doneChecklistCount} / {totalChecklistCount} selesai
-                    </span>
-                    <button
-                      type="button"
-                      onClick={resetChecklist}
-                      className="px-3 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 font-medium transition"
-                    >
-                      Atur Ulang
-                    </button>
-                  </div>
-                </div>
+          {activeView === "checklist" && (() => {
+            const autoMap = Object.fromEntries((snapshot?.checklist_auto || []).map((c) => [c.id, c]));
+            const autoList = snapshot?.checklist_auto || [];
+            const okCount = autoList.filter((c) => c.status === "OK").length;
+            const watchCount = autoList.filter((c) => c.status === "WATCH").length;
+            const actionCount = autoList.filter((c) => c.status === "ACTION").length;
 
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
-                  {(
-                    [
-                      { title: "Harian", color: "text-sky-300", items: CHECKLIST_ITEMS.daily },
-                      { title: "Mingguan", color: "text-amber-300", items: CHECKLIST_ITEMS.weekly },
-                      { title: "Bulanan", color: "text-emerald-400", items: CHECKLIST_ITEMS.monthly },
-                    ] as const
-                  ).map((group) => (
-                    <div key={group.title} className="space-y-2">
-                      <h3 className={`text-xs font-semibold uppercase tracking-wider ${group.color}`}>{group.title}</h3>
-                      {group.items.map((item) => (
-                        <label
-                          key={item.id}
-                          className="flex items-start gap-2.5 p-3 rounded-xl bg-slate-900/70 border border-slate-800/80 cursor-pointer hover:border-slate-700 transition"
-                        >
-                          <input
-                            type="checkbox"
-                            checked={!!checkedMap[item.id]}
-                            onChange={() => toggleChecklist(item.id)}
-                            className="mt-0.5 accent-emerald-500"
-                          />
-                          <span
-                            className={`leading-relaxed ${
-                              checkedMap[item.id] ? "line-through text-slate-500" : "text-slate-200"
-                            }`}
-                          >
-                            {item.text}
-                          </span>
-                        </label>
-                      ))}
+            const badgeMeta = (st?: "OK" | "WATCH" | "ACTION") => {
+              if (st === "OK") return { label: "Aman", cls: "bg-emerald-500/15 text-emerald-300 border-emerald-500/30" };
+              if (st === "ACTION") return { label: "Perlu Cek", cls: "bg-rose-500/15 text-rose-300 border-rose-500/30" };
+              return { label: "Waspada", cls: "bg-amber-500/15 text-amber-300 border-amber-500/30" };
+            };
+
+            return (
+              <section className="space-y-5">
+                <div className="surface-card rounded-2xl p-4 sm:p-6 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <h2 className="text-base font-bold text-white flex items-center gap-2">
+                        <CheckSquare className="w-4 h-4 text-sky-400" />
+                        Daftar Pantauan Rutin Investor (Auto-Evaluasi)
+                      </h2>
+                      <p className="text-xs text-slate-400 mt-0.5">
+                        Dievaluasi otomatis dari data resmi (0 token AI) · ringkasan dikirim tiap pagi 08:00 WIB.
+                      </p>
                     </div>
-                  ))}
+                    <div className="flex flex-wrap items-center gap-2 text-xs">
+                      {autoList.length > 0 && (
+                        <div className="flex items-center gap-1.5 mr-1">
+                          <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 font-semibold tabular-nums">
+                            {okCount} Aman
+                          </span>
+                          <span className="px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30 font-semibold tabular-nums">
+                            {watchCount} Waspada
+                          </span>
+                          {actionCount > 0 && (
+                            <span className="px-2 py-0.5 rounded-full bg-rose-500/15 text-rose-300 border border-rose-500/30 font-semibold tabular-nums">
+                              {actionCount} Perlu Cek
+                            </span>
+                          )}
+                        </div>
+                      )}
+                      <span className="font-mono font-semibold text-emerald-400 tabular-nums">
+                        {doneChecklistCount}/{totalChecklistCount} diceklis
+                      </span>
+                      {autoList.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={applyAutoChecklist}
+                          className="px-3 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 font-semibold transition"
+                        >
+                          Terapkan Cek Otomatis
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={resetChecklist}
+                        className="px-3 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 font-medium transition"
+                      >
+                        Atur Ulang
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
+                    {(
+                      [
+                        { title: "Harian", color: "text-sky-300", items: CHECKLIST_ITEMS.daily },
+                        { title: "Mingguan", color: "text-amber-300", items: CHECKLIST_ITEMS.weekly },
+                        { title: "Bulanan", color: "text-emerald-400", items: CHECKLIST_ITEMS.monthly },
+                      ] as const
+                    ).map((group) => (
+                      <div key={group.title} className="space-y-2.5">
+                        <h3 className={`text-xs font-semibold uppercase tracking-wider ${group.color}`}>{group.title}</h3>
+                        {group.items.map((item) => {
+                          const auto = autoMap[item.id];
+                          const b = auto ? badgeMeta(auto.status) : null;
+                          return (
+                            <label
+                              key={item.id}
+                              className="flex items-start gap-2.5 p-3 rounded-xl bg-slate-900/70 border border-slate-800/80 cursor-pointer hover:border-slate-700 transition"
+                            >
+                              <input
+                                type="checkbox"
+                                checked={!!checkedMap[item.id]}
+                                onChange={() => toggleChecklist(item.id)}
+                                className="mt-0.5 accent-emerald-500 shrink-0"
+                              />
+                              <div className="min-w-0 flex-1 space-y-1.5">
+                                <div className="flex flex-wrap items-center justify-between gap-1.5">
+                                  <span
+                                    className={`leading-relaxed font-medium ${
+                                      checkedMap[item.id] ? "line-through text-slate-500" : "text-slate-100"
+                                    }`}
+                                  >
+                                    {item.text}
+                                  </span>
+                                  {b && (
+                                    <span className={`px-1.5 py-0.5 rounded-md text-[10px] font-semibold border shrink-0 ${b.cls}`}>
+                                      {b.label}
+                                    </span>
+                                  )}
+                                </div>
+                                {auto?.summary && (
+                                  <p className="text-[11px] text-slate-400 leading-relaxed bg-slate-950/60 border border-slate-800/70 rounded-lg px-2.5 py-1.5">
+                                    {auto.summary}
+                                  </p>
+                                )}
+                              </div>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    ))}
+                  </div>
                 </div>
-              </div>
 
               {history.length > 0 && (
                 <div className="surface-card rounded-2xl p-4 sm:p-5 space-y-3">
@@ -2546,8 +2720,9 @@ export default function HomePage() {
                   </div>
                 </div>
               )}
-            </section>
-          )}
+              </section>
+            );
+          })()}
 
           {/* ==================== VIEW 11: PERINGATAN AKTIF (Top Bar Bell) ==================== */}
           {activeView === "alerts" && (
@@ -2723,18 +2898,42 @@ export default function HomePage() {
                   </div>
                 </div>
 
-                <div className="flex flex-wrap items-center justify-between gap-3 pt-3.5 border-t border-slate-800/80 text-xs">
-                  <div>
-                    <p className="font-medium text-slate-100">Notifikasi Push Peringatan</p>
-                    <p className="text-slate-400 mt-0.5">Kirim notifikasi browser bila instrumen mendekati area beli atau batas stop.</p>
+                <div className="space-y-2.5 pt-3.5 border-t border-slate-800/80 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="min-w-0 flex-1">
+                      <p className="font-medium text-slate-100">Notifikasi Push Pagi &amp; Peringatan (PWA)</p>
+                      <p className="text-slate-400 mt-0.5">
+                        Kirim ringkasan AI Brief 08:00 WIB, skor Auto-Checklist, peringatan stop/pullback, &amp; saran aset baru. Di iPhone, tambahkan dulu ke Home Screen (PWA).
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        disabled={pushBusy}
+                        onClick={requestPushNotif}
+                        className="px-3.5 py-2 rounded-xl text-xs font-semibold bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/35 transition disabled:opacity-50"
+                      >
+                        {pushBusy
+                          ? "Memproses..."
+                          : pushSubscribed
+                            ? "Push Aktif · Perbarui"
+                            : formatNotifLabel(notifStatus)}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={pushBusy}
+                        onClick={handleSendTestPush}
+                        className="px-3 py-2 rounded-xl text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition disabled:opacity-50"
+                      >
+                        Tes Kirim Notif
+                      </button>
+                    </div>
                   </div>
-                  <button
-                    type="button"
-                    onClick={requestPushNotif}
-                    className="px-3.5 py-2 rounded-xl text-xs font-semibold bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/35 transition"
-                  >
-                    {formatNotifLabel(notifStatus)}
-                  </button>
+                  {pushMsg && (
+                    <div className="px-3 py-2 rounded-lg bg-slate-900/90 border border-slate-800 text-emerald-300 text-xs">
+                      {pushMsg}
+                    </div>
+                  )}
                 </div>
               </div>
 

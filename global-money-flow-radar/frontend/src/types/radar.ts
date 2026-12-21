@@ -232,6 +232,14 @@ export interface AlertTrigger {
   message: string;
 }
 
+export interface ChecklistAutoItem {
+  id: string;
+  cadence: "daily" | "weekly" | "monthly";
+  status: "OK" | "WATCH" | "ACTION";
+  auto_checked: boolean;
+  summary: string;
+}
+
 export interface SnapshotHistoryItem {
   id: number;
   generated_at_utc: string;
@@ -266,6 +274,7 @@ export interface RadarSnapshot {
   matrix_4d?: Matrix4DRow[];
   indonesia_deep_dive?: IndonesiaDeepDive;
   alert_triggers?: AlertTrigger[];
+  checklist_auto?: ChecklistAutoItem[];
   fixed_income_sbn: SbnBondResult[];
   instruments: InstrumentItem[];
 }
@@ -316,17 +325,23 @@ export interface ExtractedFundFlow extends FlowReconciliationItem {
   validation?: DeterministicValidation;
 }
 
+export type AssetDiscoveryCategory = "AUTO" | "INDONESIA" | "GLOBAL" | "COMMODITIES" | "CRYPTO";
+
 export interface SuggestedBeiTicker {
   ticker: string;
   name: string;
+  category?: "INDONESIA" | "GLOBAL" | "COMMODITIES" | "CRYPTO";
+  currency?: "IDR" | "USD";
   signal_direction: string;
   reason: string;
   evidence_quote?: string;
   source_url?: string | null;
   source_tier?: string;
+  last_price?: number | null;
   last_price_idr?: number | null;
   ret_20d_pct?: number | null;
   median_turnover_idr_b?: number | null;
+  median_turnover_usd_m?: number | null;
   history_days?: number;
   discovered_at_utc?: string;
 }
@@ -334,6 +349,7 @@ export interface SuggestedBeiTicker {
 export interface CustomBeiInstrument {
   ticker: string;
   name: string;
+  category?: "INDONESIA" | "GLOBAL" | "COMMODITIES" | "CRYPTO";
   bucket: string;
   currency: string;
   benchmark: string;

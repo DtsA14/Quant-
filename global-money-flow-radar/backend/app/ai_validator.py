@@ -902,6 +902,18 @@ def run_layer_c_crosscheck(
 
 
 _BEI_TICKER_RE = re.compile(r"^[A-Z]{4}\.JK$")
+_CRYPTO_TICKER_RE = re.compile(r"^[A-Z0-9]{2,10}-USD$")
+_GLOBAL_TICKER_RE = re.compile(r"^[A-Z]{1,5}(\.[A-Z]{1,2})?$")
+
+
+def normalize_asset_ticker(raw: str, category_hint: str = "AUTO") -> str:
+    tk = str(raw or "").upper().strip().lstrip("$")
+    hint = str(category_hint or "AUTO").upper().strip()
+    if hint == "INDONESIA" and re.fullmatch(r"[A-Z]{4}", tk):
+        return f"{tk}.JK"
+    if hint == "CRYPTO" and re.fullmatch(r"[A-Z0-9]{2,10}", tk):
+        return f"{tk}-USD"
+    return tk
 
 
 def normalize_bei_ticker(raw: str) -> str:
@@ -911,85 +923,159 @@ def normalize_bei_ticker(raw: str) -> str:
     return tk
 
 
-def validate_bei_ticker_candidate(
+def _infer_asset_category(ticker: str, category_hint: str = "AUTO") -> str:
+    hint = str(category_hint or "AUTO").upper().strip()
+    if ticker.endswith(".JK"):
+        return "INDONESIA"
+    if ticker.endswith("-USD"):
+        return "CRYPTO"
+    if hint in ("GLOBAL", "COMMODITIES"):
+        return hint
+    return "GLOBAL"
+
+
+def validate_asset_ticker_candidate(
     cand: Dict[str, Any],
     existing_tickers: Optional[set] = None,
     dismissed_tickers: Optional[set] = None,
     verify_live_price: bool = True,
     min_history_days: int = 60,
     min_daily_turnover_idr: float = 5_000_000_000.0,
+    min_daily_turnover_usd_global: float = 10_000_000.0,
+    min_daily_turnover_usd_crypto: float = 20_000_000.0,
 ) -> Dict[str, Any]:
     """
-    Validasi kandidat Saran Ticker BEI Baru (KHUSUS XXXX.JK):
-    1. Format XXXX.JK wajib.
-    2. Dilarang keras jika masuk 14 HSC Blacklist (FTSE/S&P DJI).
-    3. Tidak duplikat dengan 24 universe inti, custom universe aktif, atau daftar dismissed.
-    4. Opsional: cek harga & likuiditas live di Yahoo Finance (>=60 hari perdagangan & median nilai transaksi >= Rp 5M/hari).
+    Validasi kandidat Aset Baru Lintas Kategori (BEI .JK, Global/Komoditas US ETF/Saham, Kripto -USD):
+    1. Format ticker Yahoo Finance valid (XXXX.JK, XXX-USD, atau saham/ETF global).
+    2. Blokir otomatis 14 HSC Blacklist BEI.
+    3. Tidak duplikat dengan 31 universe inti, custom universe aktif, atau daftar dismissed.
+    4. Cek harga & likuiditas live di Yahoo Finance (>=60 hari perdagangan + batas likuiditas per kelas aset).
     """
-    ticker = normalize_bei_ticker(cand.get("ticker", ""))
-    if not _BEI_TICKER_RE.match(ticker):
-        return {"valid": False, "ticker": ticker, "reason": f"Format '{ticker}' bukan kode saham BEI (wajib XXXX.JK)."}
-    if ticker in HSC_BLACKLIST_SET:
-        return {"valid": False, "ticker": ticker, "reason": f"{ticker} masuk daftar 14 HSC Blacklist — diblokir otomatis."}
-    if existing_tickers and ticker in existing_tickers:
+    hint = str(cand.get("category") or "AUTO").upper().strip()
+    ticker = normalize_asset_ticker(cand.get("ticker", ""), category_hint=hint)
+    if not ticker:
+        return {"valid": False, "ticker": "", "reason": "Kode ticker wajib diisi."}
+
+    # Cek blokir HSC Blacklist baik dengan atau tanpa akhiran .JK
+    if ticker in HSC_BLACKLIST_SET or (re.fullmatch(r"[A-Z]{4}", ticker) and f"{ticker}.JK" in HSC_BLACKLIST_SET):
+        blk = ticker if ticker.endswith(".JK") else f"{ticker}.JK"
+        return {"valid": False, "ticker": blk, "reason": f"{blk} masuk daftar 14 HSC Blacklist — diblokir otomatis."}
+
+    if not (_BEI_TICKER_RE.match(ticker) or _CRYPTO_TICKER_RE.match(ticker) or _GLOBAL_TICKER_RE.match(ticker)):
+        return {
+            "valid": False,
+            "ticker": ticker,
+            "reason": f"Format '{ticker}' tidak dikenali (gunakan contoh: TLKM.JK, NVDA, GDX, atau AVAX-USD).",
+        }
+
+    # Jika AUTO dan input 4 huruf polos, cek apakah sudah ada di universe sebagai .JK atau polos
+    if existing_tickers and (ticker in existing_tickers or (hint == "AUTO" and f"{ticker}.JK" in existing_tickers)):
         return {"valid": False, "ticker": ticker, "reason": f"{ticker} sudah ada di universe Radar."}
     if dismissed_tickers and ticker in dismissed_tickers:
         return {"valid": False, "ticker": ticker, "reason": f"{ticker} sudah pernah di-dismiss."}
 
-    last_price_idr: Optional[float] = None
+    last_price: Optional[float] = None
     ret_20d_pct: Optional[float] = None
     median_turnover_idr_b: Optional[float] = None
+    median_turnover_usd_m: Optional[float] = None
     history_days: int = 0
+    resolved_ticker = ticker
 
     if verify_live_price:
         try:
             import yfinance as yf  # local import agar tetap jalan di offline unit test
 
-            df = yf.Ticker(ticker).history(period="6mo", auto_adjust=True)
+            df = yf.Ticker(resolved_ticker).history(period="6mo", auto_adjust=True)
+            # Auto-fallback untuk input 4 huruf BEI tanpa .JK (mis. "TLKM" -> "TLKM.JK")
+            if (df is None or df.empty or len(df.dropna(subset=["Close", "Volume"])) < min_history_days) and hint == "AUTO" and re.fullmatch(r"[A-Z]{4}", resolved_ticker):
+                alt_tk = f"{resolved_ticker}.JK"
+                if alt_tk in HSC_BLACKLIST_SET:
+                    return {"valid": False, "ticker": alt_tk, "reason": f"{alt_tk} masuk daftar 14 HSC Blacklist — diblokir otomatis."}
+                if existing_tickers and alt_tk in existing_tickers:
+                    return {"valid": False, "ticker": alt_tk, "reason": f"{alt_tk} sudah ada di universe Radar."}
+                alt_df = yf.Ticker(alt_tk).history(period="6mo", auto_adjust=True)
+                if alt_df is not None and not alt_df.empty:
+                    resolved_ticker = alt_tk
+                    df = alt_df
+
             if df is None or df.empty:
-                return {"valid": False, "ticker": ticker, "reason": f"{ticker} tidak memiliki data harga aktif di Yahoo Finance."}
+                return {"valid": False, "ticker": resolved_ticker, "reason": f"{resolved_ticker} tidak memiliki data harga aktif di Yahoo Finance."}
             df = df.dropna(subset=["Close", "Volume"])
             history_days = int(len(df))
             if history_days < min_history_days:
                 return {
                     "valid": False,
-                    "ticker": ticker,
-                    "reason": f"Riwayat harga {ticker} terlalu pendek ({history_days} hari < minimal {min_history_days} hari).",
+                    "ticker": resolved_ticker,
+                    "reason": f"Riwayat harga {resolved_ticker} terlalu pendek ({history_days} hari < minimal {min_history_days} hari).",
                 }
-            last_price_idr = round(float(df["Close"].iloc[-1]), 2)
+            last_price = round(float(df["Close"].iloc[-1]), 4 if float(df["Close"].iloc[-1]) < 10 else 2)
             if len(df) >= 21:
                 p20 = float(df["Close"].iloc[-21])
                 if p20 > 0:
-                    ret_20d_pct = round(((last_price_idr / p20) - 1.0) * 100.0, 2)
+                    ret_20d_pct = round(((float(df["Close"].iloc[-1]) / p20) - 1.0) * 100.0, 2)
+
             turnover_series = (df["Close"] * df["Volume"]).tail(20)
             med_turnover = float(turnover_series.median()) if len(turnover_series) > 0 else 0.0
-            median_turnover_idr_b = round(med_turnover / 1e9, 2)
-            if med_turnover < min_daily_turnover_idr:
-                return {
-                    "valid": False,
-                    "ticker": ticker,
-                    "reason": f"Likuiditas {ticker} terlalu tipis (median Rp {median_turnover_idr_b}M/hari < batas Rp {round(min_daily_turnover_idr / 1e9, 1)}M/hari).",
-                }
+            cat_check = _infer_asset_category(resolved_ticker, hint)
+            if cat_check == "INDONESIA":
+                median_turnover_idr_b = round(med_turnover / 1e9, 2)
+                if med_turnover < min_daily_turnover_idr:
+                    return {
+                        "valid": False,
+                        "ticker": resolved_ticker,
+                        "reason": f"Likuiditas {resolved_ticker} terlalu tipis (median Rp {median_turnover_idr_b}M/hari < batas Rp {round(min_daily_turnover_idr / 1e9, 1)}M/hari).",
+                    }
+            elif cat_check == "CRYPTO":
+                median_turnover_usd_m = round(med_turnover / 1e6, 2)
+                if med_turnover < min_daily_turnover_usd_crypto:
+                    return {
+                        "valid": False,
+                        "ticker": resolved_ticker,
+                        "reason": f"Likuiditas kripto {resolved_ticker} terlalu tipis (median ${median_turnover_usd_m}M/hari < batas ${round(min_daily_turnover_usd_crypto / 1e6, 0):.0f}M/hari).",
+                    }
+            else:
+                median_turnover_usd_m = round(med_turnover / 1e6, 2)
+                if med_turnover < min_daily_turnover_usd_global:
+                    return {
+                        "valid": False,
+                        "ticker": resolved_ticker,
+                        "reason": f"Likuiditas {resolved_ticker} terlalu tipis (median ${median_turnover_usd_m}M/hari < batas ${round(min_daily_turnover_usd_global / 1e6, 0):.0f}M/hari).",
+                    }
         except Exception as exc:
-            return {"valid": False, "ticker": ticker, "reason": f"Gagal memverifikasi data pasar {ticker}: {str(exc)[:100]}"}
+            return {"valid": False, "ticker": resolved_ticker, "reason": f"Gagal memverifikasi data pasar {resolved_ticker}: {str(exc)[:100]}"}
 
+    category = _infer_asset_category(resolved_ticker, hint)
+    currency = "IDR" if category == "INDONESIA" else "USD"
     src_url = cand.get("source_url")
     tier = classify_source_tier(src_url, str(cand.get("reason") or ""))
+    default_name = (
+        f"Emiten BEI {resolved_ticker.replace('.JK', '')}"
+        if category == "INDONESIA"
+        else resolved_ticker
+    )
     return {
         "valid": True,
-        "ticker": ticker,
-        "name": str(cand.get("name") or f"Emiten BEI {ticker.replace('.JK', '')}")[:80],
+        "ticker": resolved_ticker,
+        "name": str(cand.get("name") or default_name)[:80],
+        "category": category,
+        "currency": currency,
         "signal_direction": str(cand.get("signal_direction") or "INFLOW").upper(),
-        "reason": str(cand.get("reason") or "Terdeteksi arus dana / katalis kuat dari berita BEI")[:220],
+        "reason": str(cand.get("reason") or "Terdeteksi arus dana / katalis kuat dari berita pasar")[:220],
         "evidence_quote": str(cand.get("evidence_quote") or "")[:240],
         "source_url": str(src_url)[:300] if src_url else None,
         "source_tier": tier,
-        "last_price_idr": last_price_idr,
+        "last_price": last_price,
+        "last_price_idr": last_price if currency == "IDR" else None,
         "ret_20d_pct": ret_20d_pct,
         "median_turnover_idr_b": median_turnover_idr_b,
+        "median_turnover_usd_m": median_turnover_usd_m,
         "history_days": history_days,
         "discovered_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
     }
+
+
+# Backward-compatible alias
+validate_bei_ticker_candidate = validate_asset_ticker_candidate
 
 
 def run_validated_auto_pipeline(
@@ -1006,8 +1092,8 @@ def run_validated_auto_pipeline(
     dismissed_tickers: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     """
-    Menjalankan pipeline otomatis 3 lapis:
-    1. Collector + AI Extractor (BEI Foreign Flow &/atau Global EPFR/Lipper/ICI + Saran Ticker BEI Baru)
+    Menjalankan pipeline otomatis 3 lapis (jadwal pagi 08:00 WIB):
+    1. Collector + AI Extractor (BEI Foreign Flow, Global/Commodity/Crypto Pulse, &/atau Weekly EPFR/Lipper/ICI + Saran Aset Baru)
     2. Multi-Layer Validator (Lapisan A Deterministic Rule Guard + Lapisan B AI Critic)
     3. Lapisan C Autonomous Cross-Check Verifier (auto-triage + verifikasi silang domain independen)
     4. Routing (PASS -> Auto-Apply, QUARANTINE -> Pending Queue, REJECT -> Audit Log) + Auto Executive Brief.
@@ -1020,7 +1106,14 @@ def run_validated_auto_pipeline(
             (
                 "BEI Foreign Flow & Indonesia Macro",
                 "flow_override",
-                f'("BBCA" OR "BMRI" OR "BBRI" OR "ADRO" OR "INCO" OR "IHSG") ("net buy" OR "net sell" OR "asing") "{month_id}"',
+                f'("BBCA" OR "BMRI" OR "BBRI" OR "BBNI" OR "ADRO" OR "INCO" OR "ANTM" OR "IHSG") ("net buy" OR "net sell" OR "asing") "{month_id}"',
+            )
+        )
+        tasks.append(
+            (
+                "Global, Commodity & Crypto Flow Pulse",
+                "flow_override",
+                f'("gold ETF" OR "silver ETF" OR "copper" OR "QQQ" OR "TLT" OR "Bitcoin ETF" OR "Solana ETF") ("inflow" OR "outflow" OR "flows") "{month_en}"',
             )
         )
     if mode in ("weekly", "full"):
@@ -1036,7 +1129,7 @@ def run_validated_auto_pipeline(
     quarantine_items: List[Dict[str, Any]] = []
     rejected_items: List[Dict[str, Any]] = []
     task_summaries: List[Dict[str, Any]] = []
-    raw_bei_suggestions: List[Dict[str, Any]] = []
+    raw_asset_suggestions: List[Dict[str, Any]] = []
 
     active_valid_tickers = set(VALID_UNIVERSE_SET) | {str(t).upper().strip() for t in (extra_universe_tickers or []) if t}
     dismissed_set = {str(t).upper().strip() for t in (dismissed_tickers or []) if t}
@@ -1060,7 +1153,7 @@ def run_validated_auto_pipeline(
         ovs = ext.get("flow_overrides") or []
         ffs = ext.get("fund_flows") or []
         for sg in ext.get("suggested_bei_tickers") or []:
-            raw_bei_suggestions.append(sg)
+            raw_asset_suggestions.append(sg)
 
         critic_map = run_ai_critic_audit(
             provider=provider,
@@ -1145,25 +1238,25 @@ def run_validated_auto_pipeline(
             }
         )
 
-    # Validasi live (HSC Blacklist + yfinance >=60d + likuiditas >=Rp 5M/hari) untuk Saran Ticker BEI Baru
-    verified_bei_suggestions: List[Dict[str, Any]] = []
+    # Validasi live lintas kategori (HSC Blacklist + yfinance >=60d + likuiditas per kelas aset; maks 3 saran/run)
+    verified_asset_suggestions: List[Dict[str, Any]] = []
     seen_sg = set()
-    for sg in raw_bei_suggestions:
-        tk = normalize_bei_ticker(sg.get("ticker", ""))
+    for sg in raw_asset_suggestions:
+        tk = normalize_asset_ticker(sg.get("ticker", ""), str(sg.get("category") or "AUTO"))
         if not tk or tk in seen_sg:
             continue
         seen_sg.add(tk)
         if not _evidence_has_number(str(sg.get("evidence_quote") or "")):
             continue
-        check = validate_bei_ticker_candidate(
+        check = validate_asset_ticker_candidate(
             sg,
             existing_tickers=active_valid_tickers,
             dismissed_tickers=dismissed_set,
             verify_live_price=True,
         )
         if check.get("valid"):
-            verified_bei_suggestions.append(check)
-        if len(verified_bei_suggestions) >= 3:
+            verified_asset_suggestions.append(check)
+        if len(verified_asset_suggestions) >= 3:
             break
 
     # Lapisan C: Autonomous Cross-Check Verifier untuk zona abu-abu (Rule QUARANTINE + Critic PASS)
@@ -1192,7 +1285,7 @@ def run_validated_auto_pipeline(
         api_key=api_key,
         model=model,
         snapshot=fresh_snapshot,
-        focus_note="Ringkas regime global & Indonesia hari ini, soroti perubahan dari auto-pipeline tervalidasi, dan prioritaskan disiplin risiko.",
+        focus_note="Ringkas regime global & Indonesia hari ini, soroti perubahan dari auto-pipeline tervalidasi serta poin waspada di checklist, dan prioritaskan disiplin risiko.",
     )
 
     return {
@@ -1209,12 +1302,13 @@ def run_validated_auto_pipeline(
             "layer_c_checked": layer_c_stats.get("checked", 0),
             "layer_c_promoted": layer_c_stats.get("promoted", 0),
             "layer_c_rejected": layer_c_stats.get("auto_rejected", 0),
-            "suggested_bei_count": len(verified_bei_suggestions),
+            "suggested_bei_count": len(verified_asset_suggestions),
         },
         "task_summaries": task_summaries,
         "auto_applied": auto_applied,
         "quarantine_items": quarantine_items,
         "rejected_items": rejected_items,
-        "suggested_bei_tickers": verified_bei_suggestions,
+        "suggested_bei_tickers": verified_asset_suggestions,
         "latest_brief": brief,
+        "fresh_snapshot": fresh_snapshot,
     }

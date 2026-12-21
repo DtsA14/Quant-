@@ -30,6 +30,9 @@ class Settings:
     enable_binance_ws: bool = os.getenv("ENABLE_BINANCE_WS", "true").lower() in ("1", "true", "yes")
     cors_origins: str = os.getenv("CORS_ORIGINS", "*")
     refresh_interval_minutes: int = int(os.getenv("REFRESH_INTERVAL_MINUTES", "15"))
+    vapid_public_key: str = os.getenv("VAPID_PUBLIC_KEY", "")
+    vapid_private_key: str = os.getenv("VAPID_PRIVATE_KEY", "")
+    vapid_subject: str = os.getenv("VAPID_SUBJECT", "mailto:admin@money-flow-radar.cloud.run")
 
 
 settings = Settings()

@@ -12,10 +12,10 @@ from app.ai_assistant import fetch_public_news_feed, run_ai_executive_brief, run
 from app.ai_validator import (
     VALID_UNIVERSE_SET,
     _has_hard_integrity_error,
-    normalize_bei_ticker,
+    normalize_asset_ticker,
     run_layer_c_crosscheck,
     run_validated_auto_pipeline,
-    validate_bei_ticker_candidate,
+    validate_asset_ticker_candidate,
     validate_flow_override_deterministic,
     validate_fund_flow_deterministic,
 )
@@ -40,10 +40,19 @@ from app.firestore_state import (
     dismiss_suggested_bei_ticker,
     get_custom_universe,
     get_dismissed_bei_tickers,
+    get_push_subscriptions,
     load_auto_state,
+    prune_push_subscriptions,
     record_auto_pipeline_run,
     remove_custom_bei_ticker,
+    remove_push_subscription,
     resolve_quarantine_entry,
+    upsert_push_subscription,
+)
+from app.push_service import (
+    build_daily_push_payload,
+    is_push_configured,
+    send_web_push_broadcast,
 )
 from app.radar_engine import build_default_flow_reconciliation, calculate_sbn_bond_math
 from app.scheduler import refresh_and_cache, scheduler, start_scheduler, stop_scheduler
@@ -56,6 +65,8 @@ from app.schemas import (
     FlowOverrideRequest,
     FundFlowEntryRequest,
     HealthResponse,
+    PushSubscriptionRequest,
+    PushUnsubscribeRequest,
     QuarantineCrossCheckRequest,
     QuarantineResolveRequest,
 )
@@ -310,7 +321,7 @@ def ai_extract_news(
             ff["validation"] = validate_fund_flow_deterministic(ff, cits)
         verified_sugg: List[Dict[str, Any]] = []
         for sg in res.get("suggested_bei_tickers") or []:
-            chk = validate_bei_ticker_candidate(
+            chk = validate_asset_ticker_candidate(
                 sg,
                 existing_tickers=existing_set,
                 dismissed_tickers=dismissed_set,
@@ -354,7 +365,7 @@ def ai_executive_brief(
 
 @app.get("/api/v1/ai/auto-status", tags=["AI & News"])
 def get_ai_auto_status() -> Dict[str, Any]:
-    """Mengembalikan Auto Executive Brief terbaru, Quarantine Queue, Custom BEI Universe, & Saran Ticker BEI dari Firestore."""
+    """Mengembalikan Auto Executive Brief terbaru, Quarantine Queue, Custom Universe, & Saran Aset dari Firestore."""
     return load_auto_state(force_remote=False)
 
 
@@ -365,9 +376,9 @@ def trigger_ai_auto_pipeline(
     _caller: Optional[Dict[str, Any]] = Depends(verify_mutation_auth),
 ) -> Dict[str, Any]:
     """
-    Endpoint pipeline otomatis (dipicu GitHub Actions OIDC cron atau tombol manual pemilik):
+    Endpoint pipeline otomatis (dipicu GitHub Actions OIDC cron 08:00 WIB atau tombol manual pemilik):
     1. Collector + AI Extractor -> 2. Multi-Layer Validator (Deterministic + AI Critic)
-    -> 3. Lapisan C Cross-Check Verifier -> 4. Auto Executive Brief -> simpan ke Firestore.
+    -> 3. Lapisan C Cross-Check Verifier -> 4. Auto Executive Brief -> 5. Web Push Pagi PWA.
     """
     if not x_ai_api_key:
         raise HTTPException(
@@ -406,7 +417,28 @@ def trigger_ai_auto_pipeline(
             extra_universe_tickers=custom_tickers,
             dismissed_tickers=dismissed_tickers,
         )
+        fresh_snapshot = run_res.pop("fresh_snapshot", None) or {}
         persisted = record_auto_pipeline_run(run_res)
+
+        push_delivery: Dict[str, Any] = {"configured": is_push_configured(), "sent": 0, "failed": 0}
+        if is_push_configured():
+            subs = get_push_subscriptions()
+            if subs:
+                push_msg = build_daily_push_payload(
+                    brief=persisted.get("latest_brief") or {},
+                    snapshot=fresh_snapshot,
+                    stats=run_res.get("stats") or {},
+                )
+                push_delivery = send_web_push_broadcast(
+                    subscriptions=subs,
+                    title=push_msg["title"],
+                    body=push_msg["body"],
+                    url=push_msg["url"],
+                    tag=push_msg["tag"],
+                )
+                if push_delivery.get("expired_endpoints"):
+                    prune_push_subscriptions(push_delivery["expired_endpoints"])
+
         return {
             "status": "completed",
             "storage_backend": persisted.get("storage_backend"),
@@ -416,6 +448,11 @@ def trigger_ai_auto_pipeline(
             "auto_applied_count": len(run_res.get("auto_applied") or []),
             "rejected_count": len(run_res.get("rejected_items") or []),
             "suggested_bei_count": len(persisted.get("suggested_bei_tickers") or []),
+            "push_delivery": {
+                "configured": push_delivery.get("configured", False),
+                "sent": push_delivery.get("sent", 0),
+                "failed": push_delivery.get("failed", 0),
+            },
         }
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
@@ -538,17 +575,17 @@ def add_custom_bei_instrument(
     _caller: Optional[Dict[str, Any]] = Depends(verify_mutation_auth),
 ) -> Dict[str, Any]:
     """
-    Menambahkan saham BEI (XXXX.JK) baru ke custom_universe Radar setelah validasi ketat:
-    - Wajib format saham BEI (.JK)
-    - Blokir 14 HSC Blacklist
-    - Validasi harga aktif >=60 hari & likuiditas >= Rp 5M/hari di Yahoo Finance
-    - Maksimal +10 ticker custom agar radar tetap fokus & cepat.
+    Menambahkan aset baru lintas kategori (BEI .JK, Global/Komoditas US ETF/Saham, Kripto -USD) ke Radar:
+    - Blokir otomatis 14 HSC Blacklist BEI
+    - Validasi harga aktif >=60 hari & batas likuiditas per kelas aset di Yahoo Finance
+    - Maksimal +12 aset custom agar radar tetap fokus & cepat.
     """
     custom_tickers = {str(c.get("ticker", "")).upper() for c in get_custom_universe() if c.get("ticker")}
     existing_set = set(VALID_UNIVERSE_SET) | custom_tickers
-    check = validate_bei_ticker_candidate(
+    check = validate_asset_ticker_candidate(
         {
             "ticker": req.ticker,
+            "category": req.category,
             "name": req.name,
             "reason": req.reason,
             "source_url": req.source_url,
@@ -558,10 +595,10 @@ def add_custom_bei_instrument(
         verify_live_price=True,
     )
     if not check.get("valid"):
-        raise HTTPException(status_code=400, detail=check.get("reason") or "Ticker BEI tidak lolos validasi.")
+        raise HTTPException(status_code=400, detail=check.get("reason") or "Aset tidak lolos validasi.")
 
     try:
-        meta, updated = add_custom_bei_ticker(check, max_custom=10)
+        meta, updated = add_custom_bei_ticker(check, max_custom=12)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
@@ -570,9 +607,13 @@ def add_custom_bei_instrument(
         "status": "added",
         "instrument": meta,
         "market_check": {
+            "category": check.get("category"),
+            "currency": check.get("currency"),
+            "last_price": check.get("last_price"),
             "last_price_idr": check.get("last_price_idr"),
             "ret_20d_pct": check.get("ret_20d_pct"),
             "median_turnover_idr_b": check.get("median_turnover_idr_b"),
+            "median_turnover_usd_m": check.get("median_turnover_usd_m"),
         },
         "custom_universe_count": len(updated.get("custom_universe") or []),
     }
@@ -583,8 +624,8 @@ def delete_custom_bei_instrument(
     ticker: str,
     _caller: Optional[Dict[str, Any]] = Depends(verify_mutation_auth),
 ) -> Dict[str, Any]:
-    """Menghapus saham BEI custom dari Radar (24 universe inti tetap utuh)."""
-    tk = normalize_bei_ticker(ticker)
+    """Menghapus aset custom dari Radar (31 universe inti tetap utuh)."""
+    tk = normalize_asset_ticker(ticker, "AUTO")
     removed, updated = remove_custom_bei_ticker(tk)
     if not removed:
         raise HTTPException(status_code=404, detail=f"Custom ticker '{tk}' tidak ditemukan.")
@@ -601,13 +642,86 @@ def dismiss_bei_suggestion(
     ticker: str,
     _caller: Optional[Dict[str, Any]] = Depends(verify_mutation_auth),
 ) -> Dict[str, Any]:
-    """Menolak (dismiss) saran ticker BEI agar tidak disarankan ulang."""
-    tk = normalize_bei_ticker(ticker)
+    """Menolak (dismiss) saran aset baru agar tidak disarankan ulang."""
+    tk = normalize_asset_ticker(ticker, "AUTO")
     _removed, updated = dismiss_suggested_bei_ticker(tk)
     return {
         "status": "dismissed",
         "ticker": tk,
         "suggestions_remaining": len(updated.get("suggested_bei_tickers") or []),
+    }
+
+
+@app.get("/api/v1/push/vapid-key", tags=["Notifications"])
+def get_push_vapid_public_key() -> Dict[str, Any]:
+    """Mengembalikan VAPID public key untuk pendaftaran Web Push PWA (tidak mengandung secret)."""
+    return {
+        "configured": is_push_configured(),
+        "public_key": settings.vapid_public_key.strip() if is_push_configured() else "",
+    }
+
+
+@app.post("/api/v1/push/subscribe", tags=["Notifications"])
+def register_push_subscription(
+    req: PushSubscriptionRequest,
+    caller: Optional[Dict[str, Any]] = Depends(verify_mutation_auth),
+) -> Dict[str, Any]:
+    """Menyimpan langganan Web Push perangkat PWA pengguna secara aman di Firestore."""
+    if not is_push_configured():
+        raise HTTPException(status_code=503, detail="Web Push VAPID belum dikonfigurasi di server.")
+    try:
+        count = upsert_push_subscription(
+            {
+                "endpoint": req.endpoint,
+                "keys": {"p256dh": req.keys.p256dh, "auth": req.keys.auth},
+                "user_agent": req.user_agent,
+            },
+            user_email=(caller or {}).get("email"),
+        )
+        return {"status": "subscribed", "active_devices": count}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.delete("/api/v1/push/subscribe", tags=["Notifications"])
+def unregister_push_subscription(
+    req: PushUnsubscribeRequest,
+    _caller: Optional[Dict[str, Any]] = Depends(verify_mutation_auth),
+) -> Dict[str, Any]:
+    """Menghapus langganan Web Push perangkat PWA pengguna."""
+    count = remove_push_subscription(req.endpoint)
+    return {"status": "unsubscribed", "active_devices": count}
+
+
+@app.post("/api/v1/push/test", tags=["Notifications"])
+def send_test_push_notification(
+    _caller: Optional[Dict[str, Any]] = Depends(verify_mutation_auth),
+) -> Dict[str, Any]:
+    """Mengirim notifikasi Web Push uji coba berisi skor Auto-Checklist saat ini ke seluruh perangkat terdaftar."""
+    if not is_push_configured():
+        raise HTTPException(status_code=503, detail="Web Push VAPID belum dikonfigurasi di server.")
+    subs = get_push_subscriptions()
+    if not subs:
+        raise HTTPException(status_code=400, detail="Belum ada perangkat yang mengaktifkan Push Notif. Klik Aktifkan dulu.")
+    snap = get_snapshot(base_currency=settings.default_base_currency, force_refresh=False)
+    checklist = snap.get("checklist_auto") or []
+    ok_cnt = sum(1 for c in checklist if c.get("status") == "OK")
+    warn_cnt = sum(1 for c in checklist if c.get("status") in ("WATCH", "ACTION"))
+    alerts_cnt = len(snap.get("alert_triggers") or [])
+    res = send_web_push_broadcast(
+        subscriptions=subs,
+        title="Global Money Flow Radar · Tes Notifikasi",
+        body=f"Push aktif! Checklist saat ini: {ok_cnt}/{len(checklist)} aman ({warn_cnt} waspada) • {alerts_cnt} alert harga aktif. Jadwal rutin: 08:00 WIB.",
+        url="/",
+        tag="radar-test",
+    )
+    if res.get("expired_endpoints"):
+        prune_push_subscriptions(res["expired_endpoints"])
+    return {
+        "status": "sent" if res.get("sent", 0) > 0 else "failed",
+        "sent": res.get("sent", 0),
+        "failed": res.get("failed", 0),
+        "active_devices": len(get_push_subscriptions()),
     }
 
 

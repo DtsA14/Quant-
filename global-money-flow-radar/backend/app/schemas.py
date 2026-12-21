@@ -76,10 +76,26 @@ class QuarantineCrossCheckRequest(BaseModel):
 
 
 class CustomBeiTickerRequest(BaseModel):
-    ticker: str = Field(..., min_length=4, max_length=16, description="Kode saham BEI (mis. TLKM.JK atau TLKM)")
+    ticker: str = Field(..., min_length=1, max_length=16, description="Kode aset Yahoo Finance (mis. TLKM.JK, NVDA, GDX, AVAX-USD)")
+    category: Literal["AUTO", "INDONESIA", "GLOBAL", "COMMODITIES", "CRYPTO"] = Field(default="AUTO")
     name: Optional[str] = Field(None, max_length=80)
     reason: Optional[str] = Field(None, max_length=240)
     source_url: Optional[str] = Field(None, max_length=300)
+
+
+class PushSubscriptionKeys(BaseModel):
+    p256dh: str = Field(..., min_length=10, max_length=256)
+    auth: str = Field(..., min_length=10, max_length=128)
+
+
+class PushSubscriptionRequest(BaseModel):
+    endpoint: str = Field(..., min_length=15, max_length=1024)
+    keys: PushSubscriptionKeys
+    user_agent: Optional[str] = Field(None, max_length=200)
+
+
+class PushUnsubscribeRequest(BaseModel):
+    endpoint: str = Field(..., min_length=15, max_length=1024)
 
 
 class HealthResponse(BaseModel):

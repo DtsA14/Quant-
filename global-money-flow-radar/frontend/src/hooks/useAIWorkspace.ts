@@ -80,6 +80,7 @@ export function useAIWorkspace({
   const [newsTopic, setNewsTopic] = useState<"all" | "global" | "indonesia" | "commodities" | "crypto">("all");
   const [newsItems, setNewsItems] = useState<NewsFeedItem[]>([]);
   const [newsLoading, setNewsLoading] = useState(false);
+  const [newsUpdatedAt, setNewsUpdatedAt] = useState<string | null>(null);
 
   const [focusNote, setFocusNote] = useState("");
   const [briefResult, setBriefResult] = useState<AIBriefResponse | null>(null);
@@ -99,6 +100,7 @@ export function useAIWorkspace({
   const [approveMsg, setApproveMsg] = useState<string | null>(null);
 
   const [manualBeiTicker, setManualBeiTicker] = useState("");
+  const [manualCategory, setManualCategory] = useState<"AUTO" | "INDONESIA" | "GLOBAL" | "COMMODITIES" | "CRYPTO">("AUTO");
   const [beiBusy, setBeiBusy] = useState<string | null>(null);
   const [beiMsg, setBeiMsg] = useState<string | null>(null);
 
@@ -142,6 +144,7 @@ export function useAIWorkspace({
     try {
       const res = await fetchNewsFeed(topic);
       setNewsItems(res.items || []);
+      setNewsUpdatedAt(new Date().toISOString());
     } catch {
       setNewsItems([]);
     } finally {
@@ -155,6 +158,7 @@ export function useAIWorkspace({
 
   const handleAddBeiTicker = async (cand: {
     ticker: string;
+    category?: "AUTO" | "INDONESIA" | "GLOBAL" | "COMMODITIES" | "CRYPTO";
     name?: string;
     reason?: string;
     source_url?: string | null;
@@ -166,12 +170,13 @@ export function useAIWorkspace({
     try {
       const authCtx = await onEnsureAuth();
       if (!authCtx) {
-        setBeiMsg("Masuk dengan akun Google untuk menambahkan saham BEI ke Radar.");
+        setBeiMsg("Masuk dengan akun Google untuk menambahkan aset ke Radar.");
         return;
       }
       await addCustomBeiTicker(
         {
           ticker: cleanTk,
+          category: cand.category || manualCategory,
           name: cand.name,
           reason: cand.reason,
           source_url: cand.source_url,
@@ -195,13 +200,13 @@ export function useAIWorkspace({
     try {
       const authCtx = await onEnsureAuth();
       if (!authCtx) {
-        setBeiMsg("Masuk dengan akun Google untuk menghapus saham watchlist.");
+        setBeiMsg("Masuk dengan akun Google untuk menghapus aset watchlist.");
         return;
       }
       await removeCustomBeiTicker(ticker, authCtx.idToken);
       await loadAutoState();
       if (onRefreshSnapshot) await onRefreshSnapshot();
-      setBeiMsg(`${ticker.replace(".JK", "")} telah dihapus dari Watchlist BEI.`);
+      setBeiMsg(`${ticker.replace(".JK", "")} telah dihapus dari Watchlist.`);
     } catch (err) {
       setBeiMsg(err instanceof Error ? err.message : `Gagal menghapus ${ticker}`);
     } finally {
@@ -215,7 +220,7 @@ export function useAIWorkspace({
     try {
       const authCtx = await onEnsureAuth();
       if (!authCtx) {
-        setBeiMsg("Masuk dengan akun Google untuk mengabaikan saran saham.");
+        setBeiMsg("Masuk dengan akun Google untuk mengabaikan saran aset.");
         return;
       }
       await dismissBeiSuggestion(ticker, authCtx.idToken);
@@ -478,6 +483,7 @@ export function useAIWorkspace({
     setNewsTopic,
     newsItems,
     newsLoading,
+    newsUpdatedAt,
     loadNews,
     focusNote,
     setFocusNote,
@@ -505,6 +511,8 @@ export function useAIWorkspace({
     handleApproveFundClick,
     manualBeiTicker,
     setManualBeiTicker,
+    manualCategory,
+    setManualCategory,
     beiBusy,
     beiMsg,
     handleAddBeiTicker,
