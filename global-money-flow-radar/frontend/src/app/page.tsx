@@ -1005,7 +1005,7 @@ export default function HomePage() {
       {/* ==================== MAIN SHELL COLUMN ==================== */}
       <div className="flex-1 min-w-0 flex flex-col">
         {/* SLIM TOP BAR (56px — ZERO overflow on 360px/390px Mobile & clean on Desktop!) */}
-        <header className="sticky top-0 z-30 h-14 border-b border-slate-800/80 bg-[#070b14]/92 backdrop-blur-md">
+        <header className="sticky top-0 z-30 h-14 border-b border-slate-800/80 glass-header">
           <div className="max-w-6xl mx-auto h-full px-3 sm:px-5 flex items-center justify-between gap-2">
             {/* Left: Mobile Drawer Trigger + Active Section Title */}
             <div className="flex items-center gap-2.5 min-w-0">
@@ -1128,7 +1128,7 @@ export default function HomePage() {
         )}
 
         {/* ==================== MAIN VIEWPORT CONTENT ==================== */}
-        <main className="max-w-6xl w-full mx-auto px-3 sm:px-5 py-4 sm:py-6 pb-24 lg:pb-8 space-y-5 flex-1">
+        <main className="max-w-6xl w-full mx-auto px-3 sm:px-5 py-4 sm:py-6 pb-32 lg:pb-8 space-y-5 flex-1">
           {error && (
             <div className="surface-card rounded-2xl p-4 border-rose-500/35 flex items-start gap-3 text-sm text-rose-200">
               <AlertTriangle className="w-5 h-5 text-rose-400 shrink-0 mt-0.5" />
@@ -1244,7 +1244,7 @@ export default function HomePage() {
                       type="text"
                       value={searchQuery}
                       onChange={(e) => setSearchQuery(e.target.value)}
-                      placeholder="Cari ticker atau nama (mis. BBCA, Gold)..."
+                      placeholder="Cari ticker / nama (BBCA, Gold)..."
                       aria-label="Cari instrumen"
                       className="w-full pl-9 pr-8 py-2 rounded-xl bg-slate-900/90 border border-slate-800 text-xs text-white placeholder:text-slate-500"
                     />
@@ -2810,32 +2810,34 @@ export default function HomePage() {
         </main>
       </div>
 
-      {/* ==================== MOBILE BOTTOM NAV BAR (< lg — STRICTLY 4 DAILY TABS) ==================== */}
-      <nav
-        aria-label="Navigasi harian"
-        className="lg:hidden fixed bottom-0 inset-x-0 z-30 border-t border-slate-800/90 bg-[#080d18]/95 backdrop-blur-md px-1.5 pt-1.5 pb-safe grid grid-cols-4 gap-1"
-      >
-        {PRIMARY_NAV.map((item) => {
-          const Icon = item.icon;
-          const active = activeView === item.id;
-          return (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => navigateTo(item.id)}
-              aria-current={active ? "page" : undefined}
-              className={`flex flex-col items-center justify-center gap-0.5 py-1.5 rounded-xl transition ${
-                active
-                  ? "text-emerald-300 bg-emerald-500/12 font-semibold"
-                  : "text-slate-400 hover:text-slate-100 font-medium"
-              }`}
-            >
-              <Icon className={`w-4 h-4 ${active ? "text-emerald-400" : "text-slate-400"}`} />
-              <span className="text-[11px] leading-tight truncate max-w-full">{item.shortLabel}</span>
-            </button>
-          );
-        })}
-      </nav>
+      {/* ==================== MOBILE FLOATING FROSTED-GLASS BOTTOM DOCK (< lg) ==================== */}
+      <div className="lg:hidden fixed inset-x-0 bottom-0 z-30 pointer-events-none px-4 floating-dock-offset">
+        <nav
+          aria-label="Navigasi harian"
+          className="pointer-events-auto max-w-md mx-auto floating-dock rounded-2xl p-1.5 grid grid-cols-4 gap-1"
+        >
+          {PRIMARY_NAV.map((item) => {
+            const Icon = item.icon;
+            const active = activeView === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => navigateTo(item.id)}
+                aria-current={active ? "page" : undefined}
+                className={`flex flex-col items-center justify-center gap-1 py-2.5 px-1.5 rounded-xl border transition ${
+                  active
+                    ? "text-emerald-300 bg-emerald-500/18 border-emerald-400/25 font-semibold"
+                    : "text-slate-300/80 border-transparent hover:text-white hover:bg-white/5 font-medium"
+                }`}
+              >
+                <Icon className={`w-5 h-5 ${active ? "text-emerald-400" : "text-slate-300/80"}`} />
+                <span className="text-xs leading-tight truncate max-w-full">{item.shortLabel}</span>
+              </button>
+            );
+          })}
+        </nav>
+      </div>
 
       {/* ==================== MOBILE SLIDE-OVER SIDE DRAWER (ZERO DUPLICATION WITH BOTTOM BAR!) ==================== */}
       {drawerOpen && (
