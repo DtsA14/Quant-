@@ -1,11 +1,9 @@
 {
-  "name": "Global Money Flow & Capital Rotation Radar",
-  "short_name": "MacroRadar",
-  "description": "Terminal intelijen arus modal lintas aset & rotasi kapital deterministik.",
+  "name": "Money Flow Radar",
+  "short_name": "MoneyFlow",
+  "description": "Pantauan arus modal global, saham Indonesia, obligasi SBN, dan ringkasan harian untuk investor.",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#050911",
-  "theme_color": "#050911",
   "orientation": "portrait-primary",
   "icons": [
     {

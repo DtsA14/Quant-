@@ -21,11 +21,12 @@ import {
   Menu,
   Monitor,
   Moon,
-  Newspaper,
   RefreshCw,
+  Rss,
   Search,
   Settings,
   Shield,
+  ShieldCheck,
   Sliders,
   Sparkles,
   Star,
@@ -88,6 +89,7 @@ import {
   AIBriefSection,
   AIConnectionSettingsCard,
   AINewsSection,
+  AIRssFeedSection,
   AIWatchlistSection,
 } from "@/components/AISections";
 import { FlowReconciliationChart, RadarScoresChart } from "@/components/RadarCharts";
@@ -111,6 +113,7 @@ type ViewId =
   | "macro"
   | "crypto"
   | "calendar"
+  | "rss"
   | "news"
   | "watchlist"
   | "checklist"
@@ -146,7 +149,8 @@ const DRAWER_GROUPS: { title: string; items: NavDef[] }[] = [
   {
     title: "Kurasi Berita & Saham",
     items: [
-      { id: "news", label: "Pusat Berita & Validasi", shortLabel: "Berita AI", desc: "Validasi otomatis 3 lapis, riset manual, & RSS", icon: Newspaper },
+      { id: "rss", label: "Berita Pasar (RSS)", shortLabel: "Berita RSS", desc: "Feed berita finansial global, RI, & komoditas", icon: Rss },
+      { id: "news", label: "Pusat Berita & Validasi", shortLabel: "Validasi AI", desc: "Verifikasi otomatis 3 lapis & ekstraktor manual", icon: ShieldCheck },
       { id: "watchlist", label: "Watchlist & Saran BEI", shortLabel: "Watchlist", desc: "Saham BEI kustom (maks. 10) & saran AI", icon: Star },
     ],
   },
@@ -166,7 +170,8 @@ const ALL_VIEW_META: Record<ViewId, { label: string; desc: string }> = {
   macro: { label: "Makro & CFTC COT", desc: "Matriks 4 dimensi, posisi institusi, & sumber resmi" },
   crypto: { label: "Kripto & Derivatif", desc: "Pantauan real-time 24 jam, funding rate, & open interest" },
   calendar: { label: "Kalender & Risiko BEI", desc: "Jadwal indeks/Bank Indonesia & 14 daftar konsentrasi tinggi" },
-  news: { label: "Pusat Berita & Validasi", desc: "Verifikasi 3 lapis, antrean tinjauan, riset manual & RSS" },
+  rss: { label: "Berita Pasar (RSS)", desc: "Feed berita finansial global, Indonesia, komoditas, & kripto" },
+  news: { label: "Pusat Berita & Validasi", desc: "Verifikasi 3 lapis, antrean tinjauan, & riset manual AI" },
   watchlist: { label: "Watchlist & Saran BEI", desc: "Kelola emiten BEI kustom & rekomendasi likuid dari AI" },
   checklist: { label: "Checklist & Riwayat", desc: "Daftar pantauan rutin investor & riwayat pembaruan" },
   alerts: { label: "Peringatan Aktif", desc: "Instrumen mendekati area beli pullback atau batas stop" },
@@ -200,6 +205,7 @@ export default function HomePage() {
   const { preference: themePreference, systemTheme, resolvedTheme, setThemePreference } = useThemePreference();
   const [baseCurrency, setBaseCurrency] = useState<BaseCurrency>("IDR");
   const [activeView, setActiveView] = useState<ViewId>("brief");
+  const [newsInitialSubTab, setNewsInitialSubTab] = useState<"pipeline" | "manual">("pipeline");
   const [drawerOpen, setDrawerOpen] = useState<boolean>(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(false);
 
@@ -2440,9 +2446,25 @@ export default function HomePage() {
             </section>
           )}
 
-          {/* ==================== VIEW 8: PUSAT BERITA & VALIDASI AI (Drawer Module) ==================== */}
+          {/* ==================== VIEW 8A: BERITA PASAR TERBARU (RSS — Drawer Module) ==================== */}
+          {activeView === "rss" && (
+            <AIRssFeedSection
+              ai={ai}
+              onLoadToExtractor={() => {
+                setNewsInitialSubTab("manual");
+                navigateTo("news");
+              }}
+            />
+          )}
+
+          {/* ==================== VIEW 8B: PUSAT BERITA & VALIDASI AI (Drawer Module) ==================== */}
           {activeView === "news" && (
-            <AINewsSection ai={ai} onOpenSettings={() => navigateTo("settings")} />
+            <AINewsSection
+              ai={ai}
+              initialSubTab={newsInitialSubTab}
+              onOpenSettings={() => navigateTo("settings")}
+              onOpenRss={() => navigateTo("rss")}
+            />
           )}
 
           {/* ==================== VIEW 9: WATCHLIST & SARAN BEI (Drawer Module) ==================== */}

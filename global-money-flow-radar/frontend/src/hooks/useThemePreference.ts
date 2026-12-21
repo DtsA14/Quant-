@@ -43,21 +43,13 @@ function syncDocumentColorScheme(pref: ThemePreference, resolved: ResolvedTheme)
     }
   }
 
-  // Keep a single clean <meta name="theme-color"> without conflicting media queries so iOS status bar repaints reliably
-  const colorHex = resolved === "dark" ? "#070b14" : "#f4f6fa";
-  const themeMetas = Array.from(document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]'));
-  if (themeMetas.length === 0) {
-    const tm = document.createElement("meta");
-    tm.name = "theme-color";
-    tm.content = colorHex;
-    document.head.appendChild(tm);
-  } else {
-    themeMetas[0].removeAttribute("media");
-    themeMetas[0].setAttribute("content", colorHex);
-    for (let i = 1; i < themeMetas.length; i++) {
-      themeMetas[i].remove();
-    }
-  }
+  // Remove and re-append <meta name="theme-color"> so iOS Safari/PWA WebKit immediately repaints the status bar
+  const colorHex = resolved === "dark" ? "#070b14" : "#ffffff";
+  document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]').forEach((el) => el.remove());
+  const tm = document.createElement("meta");
+  tm.name = "theme-color";
+  tm.content = colorHex;
+  document.head.appendChild(tm);
 }
 
 export function useThemePreference() {

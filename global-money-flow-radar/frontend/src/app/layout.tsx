@@ -29,7 +29,7 @@ export const viewport: Viewport = {
   initialScale: 1,
 };
 
-// Minimal FOUC-prevention script placed immediately after color-scheme & theme-color metas
+// Minimal FOUC-prevention script: syncs color-scheme & creates matching theme-color before first paint
 const COLOR_SCHEME_INIT_SCRIPT = `
 try {
   var saved = localStorage.getItem("color-scheme");
@@ -37,8 +37,12 @@ try {
   var cs = document.querySelector('meta[name="color-scheme"]');
   if (cs) cs.setAttribute("content", val);
   var isDark = val === "dark" || (val === "light dark" && window.matchMedia("(prefers-color-scheme: dark)").matches);
-  var tc = document.querySelector('meta[name="theme-color"]');
-  if (tc) tc.setAttribute("content", isDark ? "#070b14" : "#f4f6fa");
+  var existing = document.querySelectorAll('meta[name="theme-color"]');
+  for (var i = 0; i < existing.length; i++) existing[i].remove();
+  var tc = document.createElement("meta");
+  tc.name = "theme-color";
+  tc.content = isDark ? "#070b14" : "#ffffff";
+  document.head.appendChild(tc);
 } catch (e) {}
 `.trim();
 
@@ -47,7 +51,6 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
     <html lang="id" suppressHydrationWarning className={`${jakarta.variable} ${jetbrainsMono.variable}`}>
       <head>
         <meta name="color-scheme" content="light dark" />
-        <meta name="theme-color" content="#070b14" />
         <meta name="mobile-web-app-capable" content="yes" />
         <meta name="apple-mobile-web-app-capable" content="yes" />
         <meta name="apple-mobile-web-app-title" content="MoneyFlow" />

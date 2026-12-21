@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import {
   AlertTriangle,
   ArrowRight,
@@ -264,17 +264,25 @@ export function AIBriefSection({
 }
 
 /* =========================================================================
- * 2. PUSAT BERITA & VALIDASI AI (Drawer Module — Pipeline + Manual + RSS)
+ * 2. PUSAT BERITA & VALIDASI AI (Drawer Module — Pipeline + Riset Manual)
  * ========================================================================= */
 export function AINewsSection({
   ai,
+  initialSubTab = "pipeline",
   onOpenSettings,
+  onOpenRss,
 }: {
   ai: AIWorkspaceState;
+  initialSubTab?: "pipeline" | "manual";
   onOpenSettings: () => void;
+  onOpenRss?: () => void;
 }) {
-  const [subTab, setSubTab] = useState<"pipeline" | "manual">("pipeline");
+  const [subTab, setSubTab] = useState<"pipeline" | "manual">(initialSubTab);
   const [auditTab, setAuditTab] = useState<"passed" | "rejected">("passed");
+
+  useEffect(() => {
+    setSubTab(initialSubTab);
+  }, [initialSubTab]);
 
   const quarantineList = ai.autoStatus?.quarantine_queue || [];
   const passedList = ai.autoStatus?.auto_applied_log || [];
@@ -304,19 +312,30 @@ export function AINewsSection({
               subTab === "manual" ? "bg-sky-500/20 text-sky-300 font-semibold" : "text-slate-400 hover:text-white"
             }`}
           >
-            Riset Manual &amp; RSS
+            Riset Manual AI
           </button>
         </div>
 
-        {!ai.apiKey.trim() && (
-          <button
-            type="button"
-            onClick={onOpenSettings}
-            className="text-xs text-amber-300 hover:underline flex items-center gap-1"
-          >
-            <KeyRound className="w-3.5 h-3.5" /> Atur API Key AI di Pengaturan
-          </button>
-        )}
+        <div className="flex flex-wrap items-center gap-3 text-xs">
+          {onOpenRss && (
+            <button
+              type="button"
+              onClick={onOpenRss}
+              className="text-sky-300 hover:underline flex items-center gap-1 font-medium"
+            >
+              <Newspaper className="w-3.5 h-3.5" /> Buka Berita Pasar (RSS) →
+            </button>
+          )}
+          {!ai.apiKey.trim() && (
+            <button
+              type="button"
+              onClick={onOpenSettings}
+              className="text-amber-300 hover:underline flex items-center gap-1"
+            >
+              <KeyRound className="w-3.5 h-3.5" /> Atur API Key AI
+            </button>
+          )}
+        </div>
       </div>
 
       {subTab === "pipeline" ? (
@@ -562,241 +581,269 @@ export function AINewsSection({
           </details>
         </div>
       ) : (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-          {/* Manual News Extractor */}
-          <div className="lg:col-span-7 surface-card rounded-2xl p-4 sm:p-5 space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 className="text-sm font-semibold text-white flex items-center gap-2">
-                <Search className="w-4 h-4 text-sky-400" /> Ekstrak Data dari Berita / Riset
-              </h3>
-              <div className="flex flex-wrap gap-1.5 text-xs">
-                <button
-                  type="button"
-                  onClick={() => {
-                    ai.setQuery("Arus dana asing BBCA BMRI BBRI ADRO INCO");
-                    ai.setTargetType("flow_override");
-                    ai.setEnableWebSearch(true);
-                  }}
-                  className="px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 font-medium"
-                >
-                  Preset BEI
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    ai.setQuery("Aliran dana mingguan LSEG Lipper BofA EPFR global");
-                    ai.setTargetType("fund_flow");
-                    ai.setEnableWebSearch(true);
-                  }}
-                  className="px-2.5 py-1 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 border border-sky-500/30 font-medium"
-                >
-                  Preset Global
-                </button>
-              </div>
+        <div className="surface-card rounded-2xl p-4 sm:p-6 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-sm sm:text-base font-bold text-white flex items-center gap-2">
+              <Search className="w-4 h-4 text-sky-400" /> Ekstrak Data dari Berita / Riset
+            </h3>
+            <div className="flex flex-wrap gap-1.5 text-xs">
+              <button
+                type="button"
+                onClick={() => {
+                  ai.setQuery("Arus dana asing BBCA BMRI BBRI ADRO INCO");
+                  ai.setTargetType("flow_override");
+                  ai.setEnableWebSearch(true);
+                }}
+                className="px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 font-medium"
+              >
+                Preset BEI
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  ai.setQuery("Aliran dana mingguan LSEG Lipper BofA EPFR global");
+                  ai.setTargetType("fund_flow");
+                  ai.setEnableWebSearch(true);
+                }}
+                className="px-2.5 py-1 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 border border-sky-500/30 font-medium"
+              >
+                Preset Global
+              </button>
             </div>
+          </div>
 
-            <form onSubmit={ai.handleRunExtract} className="space-y-3 text-xs">
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <label className="sm:col-span-2 block">
-                  <span className="text-slate-300 block mb-1">Topik Pencarian Berita</span>
-                  <input
-                    value={ai.query}
-                    onChange={(e) => ai.setQuery(e.target.value)}
-                    className="w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-white"
-                  />
-                </label>
-                <label className="block">
-                  <span className="text-slate-300 block mb-1">Fokus Data</span>
-                  <select
-                    value={ai.targetType}
-                    onChange={(e) => ai.setTargetType(e.target.value as "both" | "flow_override" | "fund_flow")}
-                    className="w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-white"
-                  >
-                    <option value="both">Semua (BEI + Global)</option>
-                    <option value="flow_override">Arus Saham BEI</option>
-                    <option value="fund_flow">Arus Dana Global</option>
-                  </select>
-                </label>
-              </div>
-
-              <label className="block">
-                <span className="text-slate-300 block mb-1">Tautan Artikel (opsional, maks. 3 URL)</span>
+          <form onSubmit={ai.handleRunExtract} className="space-y-3 text-xs">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <label className="sm:col-span-2 block">
+                <span className="text-slate-300 block mb-1">Topik Pencarian Berita</span>
                 <input
-                  value={ai.urlInput}
-                  onChange={(e) => ai.setUrlInput(e.target.value)}
-                  placeholder="https://..."
-                  className="w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-white font-mono"
-                />
-              </label>
-
-              <label className="block">
-                <span className="text-slate-300 block mb-1">Atau Tempel Kutipan Berita / Riset</span>
-                <textarea
-                  rows={3}
-                  value={ai.pasteText}
-                  onChange={(e) => ai.setPasteText(e.target.value)}
-                  placeholder="Tempel kutipan berita atau laporan riset di sini..."
+                  value={ai.query}
+                  onChange={(e) => ai.setQuery(e.target.value)}
                   className="w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-white"
                 />
               </label>
-
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <label className="inline-flex items-center gap-2 text-slate-300 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={ai.enableWebSearch}
-                    onChange={(e) => ai.setEnableWebSearch(e.target.checked)}
-                    className="accent-emerald-500"
-                  />
-                  <Globe className="w-3.5 h-3.5 text-sky-400" />
-                  Cari berita terbaru di web secara otomatis
-                </label>
-
-                <button
-                  type="submit"
-                  disabled={ai.extractLoading}
-                  className="px-4 py-2 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold transition disabled:opacity-50"
+              <label className="block">
+                <span className="text-slate-300 block mb-1">Fokus Data</span>
+                <select
+                  value={ai.targetType}
+                  onChange={(e) => ai.setTargetType(e.target.value as "both" | "flow_override" | "fund_flow")}
+                  className="w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-white"
                 >
-                  {ai.extractLoading ? "Menganalisis..." : "Ekstrak Data"}
-                </button>
-              </div>
-            </form>
+                  <option value="both">Semua (BEI + Global)</option>
+                  <option value="flow_override">Arus Saham BEI</option>
+                  <option value="fund_flow">Arus Dana Global</option>
+                </select>
+              </label>
+            </div>
 
-            {ai.extractError && (
-              <div className="p-3 rounded-lg bg-rose-950/40 border border-rose-500/30 text-rose-200 text-xs">
-                {ai.extractError}
-              </div>
-            )}
-            {ai.approveMsg && (
-              <div className="p-3 rounded-lg bg-emerald-950/30 border border-emerald-500/30 text-emerald-200 text-xs">
-                {ai.approveMsg}
-              </div>
-            )}
+            <label className="block">
+              <span className="text-slate-300 block mb-1">Tautan Artikel (opsional, maks. 3 URL)</span>
+              <input
+                value={ai.urlInput}
+                onChange={(e) => ai.setUrlInput(e.target.value)}
+                placeholder="https://..."
+                className="w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-white font-mono"
+              />
+            </label>
 
-            {ai.extractResult && (
-              <div className="space-y-3 pt-3 border-t border-slate-800 text-xs">
-                <p className="text-slate-200 leading-relaxed">{ai.extractResult.summary}</p>
-                {ai.extractResult.flow_overrides.map((ov, idx) => (
-                  <div
-                    key={`${ov.ticker}-${idx}`}
-                    className="p-3 rounded-xl bg-slate-900/80 border border-slate-800 flex flex-wrap items-center justify-between gap-2"
-                  >
-                    <div className="space-y-0.5 flex-1 min-w-[180px]">
-                      <p className="font-mono font-bold text-white">
-                        {cleanTicker(ov.ticker)} · Skor {ov.flow_score} ({formatFlowStatusLabel(ov.flow_20d_status)})
-                      </p>
-                      <p className="text-slate-300">{ov.note}</p>
-                    </div>
-                    <button
-                      type="button"
-                      disabled={!!ai.savedKeys[`ov-${idx}`]}
-                      onClick={() => ai.handleApproveOverrideClick(ov, idx)}
-                      className="px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs disabled:opacity-50"
-                    >
-                      {ai.savedKeys[`ov-${idx}`] ? "Tersimpan" : "Simpan"}
-                    </button>
-                  </div>
-                ))}
-                {ai.extractResult.fund_flows.map((ff, idx) => (
-                  <div
-                    key={`${ff.provider}-${idx}`}
-                    className="p-3 rounded-xl bg-slate-900/80 border border-slate-800 flex flex-wrap items-center justify-between gap-2"
-                  >
-                    <div className="space-y-0.5 flex-1 min-w-[180px]">
-                      <p className="font-semibold text-white">
-                        {ff.provider} · {ff.asset_class}{" "}
-                        <span className={`font-mono ${ff.net_flow_usd_b >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
-                          {formatUsdBillions(ff.net_flow_usd_b)}
-                        </span>
-                      </p>
-                      <p className="text-slate-300">{ff.interpretation}</p>
-                    </div>
-                    <button
-                      type="button"
-                      disabled={!!ai.savedKeys[`ff-${idx}`]}
-                      onClick={() => ai.handleApproveFundClick(ff, idx)}
-                      className="px-3 py-1.5 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold text-xs disabled:opacity-50"
-                    >
-                      {ai.savedKeys[`ff-${idx}`] ? "Tersimpan" : "Simpan"}
-                    </button>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
+            <label className="block">
+              <span className="text-slate-300 block mb-1">Atau Tempel Kutipan Berita / Riset</span>
+              <textarea
+                rows={4}
+                value={ai.pasteText}
+                onChange={(e) => ai.setPasteText(e.target.value)}
+                placeholder="Tempel kutipan berita atau laporan riset di sini..."
+                className="w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-white"
+              />
+            </label>
 
-          {/* Live Public RSS Feed */}
-          <div className="lg:col-span-5 surface-card rounded-2xl p-4 sm:p-5 space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <h3 className="text-sm font-semibold text-white flex items-center gap-2">
-                <Newspaper className="w-4 h-4 text-amber-300" /> Berita Pasar Terbaru (RSS)
-              </h3>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <label className="inline-flex items-center gap-2 text-slate-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={ai.enableWebSearch}
+                  onChange={(e) => ai.setEnableWebSearch(e.target.checked)}
+                  className="accent-emerald-500"
+                />
+                <Globe className="w-3.5 h-3.5 text-sky-400" />
+                Cari berita terbaru di web secara otomatis
+              </label>
+
               <button
-                type="button"
-                onClick={() => ai.loadNews(ai.newsTopic)}
-                disabled={ai.newsLoading}
-                className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300"
-                aria-label="Muat ulang berita"
+                type="submit"
+                disabled={ai.extractLoading}
+                className="px-4 py-2 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold transition disabled:opacity-50"
               >
-                <RefreshCw className={`w-3.5 h-3.5 ${ai.newsLoading ? "animate-spin" : ""}`} />
+                {ai.extractLoading ? "Menganalisis..." : "Ekstrak Data"}
               </button>
             </div>
+          </form>
 
-            <div className="flex flex-wrap gap-1.5 text-xs">
-              {NEWS_TOPICS.map((t) => (
-                <button
-                  key={t.id}
-                  type="button"
-                  onClick={() => ai.setNewsTopic(t.id)}
-                  className={`px-2.5 py-1 rounded-lg border font-medium transition ${
-                    ai.newsTopic === t.id
-                      ? "bg-amber-500/15 text-amber-300 border-amber-500/35"
-                      : "bg-slate-900 text-slate-400 border-slate-800 hover:text-slate-200"
-                  }`}
-                >
-                  {t.label}
-                </button>
-              ))}
+          {ai.extractError && (
+            <div className="p-3 rounded-lg bg-rose-950/40 border border-rose-500/30 text-rose-200 text-xs">
+              {ai.extractError}
             </div>
+          )}
+          {ai.approveMsg && (
+            <div className="p-3 rounded-lg bg-emerald-950/30 border border-emerald-500/30 text-emerald-200 text-xs">
+              {ai.approveMsg}
+            </div>
+          )}
 
-            <div className="space-y-2 max-h-[420px] overflow-y-auto slim-scroll pr-1 text-xs">
-              {ai.newsItems.length === 0 && !ai.newsLoading && (
-                <p className="text-slate-400">Belum ada berita untuk kategori ini.</p>
-              )}
-              {ai.newsItems.map((it, idx) => (
-                <div key={idx} className="p-3 rounded-xl bg-slate-900/75 border border-slate-800/80 space-y-1.5">
-                  <div className="flex justify-between items-center text-xs text-slate-400">
-                    <span className="text-sky-300 font-medium">{it.source}</span>
-                    <span>{formatWibTime(it.published)}</span>
+          {ai.extractResult && (
+            <div className="space-y-3 pt-3 border-t border-slate-800 text-xs">
+              <p className="text-slate-200 leading-relaxed">{ai.extractResult.summary}</p>
+              {ai.extractResult.flow_overrides.map((ov, idx) => (
+                <div
+                  key={`${ov.ticker}-${idx}`}
+                  className="p-3 rounded-xl bg-slate-900/80 border border-slate-800 flex flex-wrap items-center justify-between gap-2"
+                >
+                  <div className="space-y-0.5 flex-1 min-w-[180px]">
+                    <p className="font-mono font-bold text-white">
+                      {cleanTicker(ov.ticker)} · Skor {ov.flow_score} ({formatFlowStatusLabel(ov.flow_20d_status)})
+                    </p>
+                    <p className="text-slate-300">{ov.note}</p>
                   </div>
-                  <p className="font-medium text-slate-100 leading-snug">{it.title}</p>
-                  <div className="flex items-center justify-between pt-1">
-                    <a
-                      href={it.link}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="inline-flex items-center gap-1 text-xs text-slate-400 hover:text-sky-300"
-                    >
-                      Buka Artikel <ArrowUpRight className="w-3 h-3" />
-                    </a>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        ai.setQuery(it.title.slice(0, 120));
-                        ai.setUrlInput(it.link);
-                        ai.setPasteText(`${it.title}\n${it.snippet}`);
-                      }}
-                      className="px-2.5 py-1 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 text-xs font-medium"
-                    >
-                      Muat ke Ekstraktor
-                    </button>
+                  <button
+                    type="button"
+                    disabled={!!ai.savedKeys[`ov-${idx}`]}
+                    onClick={() => ai.handleApproveOverrideClick(ov, idx)}
+                    className="px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs disabled:opacity-50"
+                  >
+                    {ai.savedKeys[`ov-${idx}`] ? "Tersimpan" : "Simpan"}
+                  </button>
+                </div>
+              ))}
+              {ai.extractResult.fund_flows.map((ff, idx) => (
+                <div
+                  key={`${ff.provider}-${idx}`}
+                  className="p-3 rounded-xl bg-slate-900/80 border border-slate-800 flex flex-wrap items-center justify-between gap-2"
+                >
+                  <div className="space-y-0.5 flex-1 min-w-[180px]">
+                    <p className="font-semibold text-white">
+                      {ff.provider} · {ff.asset_class}{" "}
+                      <span className={`font-mono ${ff.net_flow_usd_b >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
+                        {formatUsdBillions(ff.net_flow_usd_b)}
+                      </span>
+                    </p>
+                    <p className="text-slate-300">{ff.interpretation}</p>
                   </div>
+                  <button
+                    type="button"
+                    disabled={!!ai.savedKeys[`ff-${idx}`]}
+                    onClick={() => ai.handleApproveFundClick(ff, idx)}
+                    className="px-3 py-1.5 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold text-xs disabled:opacity-50"
+                  >
+                    {ai.savedKeys[`ff-${idx}`] ? "Tersimpan" : "Simpan"}
+                  </button>
                 </div>
               ))}
             </div>
-          </div>
+          )}
         </div>
       )}
+    </div>
+  );
+}
+
+/* =========================================================================
+ * 2B. BERITA PASAR TERBARU (RSS) — Dedicated Side Drawer Module
+ * ========================================================================= */
+export function AIRssFeedSection({
+  ai,
+  onLoadToExtractor,
+}: {
+  ai: AIWorkspaceState;
+  onLoadToExtractor: () => void;
+}) {
+  return (
+    <div className="space-y-4">
+      <div className="surface-card rounded-2xl p-4 sm:p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-base font-bold text-white flex items-center gap-2">
+              <Newspaper className="w-4 h-4 text-amber-300" />
+              Berita Pasar Terbaru (RSS)
+            </h2>
+            <p className="text-xs text-slate-400 mt-0.5">
+              Pantau berita finansial global &amp; Indonesia secara langsung, atau muat ke Ekstraktor AI untuk dianalisis.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => ai.loadNews(ai.newsTopic)}
+            disabled={ai.newsLoading}
+            className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium inline-flex items-center gap-1.5 transition disabled:opacity-50"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${ai.newsLoading ? "animate-spin" : ""}`} />
+            {ai.newsLoading ? "Memuat..." : "Segarkan"}
+          </button>
+        </div>
+
+        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5 text-xs">
+          {NEWS_TOPICS.map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => ai.setNewsTopic(t.id)}
+              className={`shrink-0 px-3 py-1.5 rounded-lg border font-medium transition ${
+                ai.newsTopic === t.id
+                  ? "bg-amber-500/15 text-amber-300 border-amber-500/35 font-semibold"
+                  : "bg-slate-900 text-slate-400 border-slate-800 hover:text-slate-200"
+              }`}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
+
+        {ai.newsItems.length === 0 && !ai.newsLoading ? (
+          <p className="text-xs text-slate-400 py-6 text-center">Belum ada berita untuk kategori ini.</p>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+            {ai.newsItems.map((it, idx) => (
+              <div
+                key={idx}
+                className="p-4 rounded-xl bg-slate-900/75 border border-slate-800/80 flex flex-col justify-between gap-3"
+              >
+                <div className="space-y-1.5">
+                  <div className="flex justify-between items-center gap-2 text-xs text-slate-400">
+                    <span className="text-sky-300 font-semibold truncate">{it.source}</span>
+                    <span className="shrink-0">{formatWibTime(it.published)}</span>
+                  </div>
+                  <p className="font-semibold text-sm text-slate-100 leading-snug">{it.title}</p>
+                  {it.snippet && (
+                    <p className="text-xs text-slate-400 line-clamp-2 leading-relaxed">{it.snippet}</p>
+                  )}
+                </div>
+
+                <div className="flex items-center justify-between pt-2.5 border-t border-slate-800/70">
+                  <a
+                    href={it.link}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 text-xs text-slate-400 hover:text-sky-300 font-medium"
+                  >
+                    Buka Artikel <ArrowUpRight className="w-3.5 h-3.5" />
+                  </a>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      ai.setQuery(it.title.slice(0, 120));
+                      ai.setUrlInput(it.link);
+                      ai.setPasteText(`${it.title}\n${it.snippet}`);
+                      onLoadToExtractor();
+                    }}
+                    className="px-2.5 py-1 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 text-xs font-semibold transition"
+                  >
+                    Muat ke Ekstraktor
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
     </div>
   );
 }
