@@ -109,7 +109,12 @@ export function useAIWorkspace({
       const st = await fetchAutoPipelineStatus();
       setAutoStatus(st);
       if (st.latest_brief) {
-        setBriefResult((prev) => prev || st.latest_brief);
+        setBriefResult((prev) => {
+          if (!prev) return st.latest_brief;
+          const prevTs = Date.parse(prev.generated_at_utc || "") || 0;
+          const nextTs = Date.parse(st.latest_brief?.generated_at_utc || "") || 0;
+          return nextTs >= prevTs ? st.latest_brief : prev;
+        });
       }
     } catch {
       // ignore offline error

@@ -232,6 +232,7 @@ export default function HomePage() {
 
   // Monotonic sequence guard preventing rapid IDR <-> USD race conditions
   const fetchSeqRef = useRef<number>(0);
+  const lastLoadedAtRef = useRef<number>(0);
 
   // Live WebSocket state (exponential backoff)
   const [wsConnected, setWsConnected] = useState<boolean>(false);
@@ -419,10 +420,12 @@ export default function HomePage() {
   };
 
   const loadData = useCallback(
-    async (force = false) => {
+    async (force = false, silent = false) => {
       const seq = ++fetchSeqRef.current;
-      setLoading(true);
-      setError(null);
+      if (!silent) {
+        setLoading(true);
+        setError(null);
+      }
       try {
         const [snap, hist] = await Promise.all([
           fetchSnapshot(baseCurrency, force),
@@ -432,14 +435,17 @@ export default function HomePage() {
         if (seq !== fetchSeqRef.current) return;
         setSnapshot(snap);
         setHistory(hist);
+        lastLoadedAtRef.current = Date.now();
         if (snap.fixed_income_sbn?.length > 0) {
           setBondResult((prev) => prev || snap.fixed_income_sbn[0]);
         }
       } catch (err) {
         if (seq !== fetchSeqRef.current) return;
-        setError(err instanceof Error ? err.message : "Gagal terhubung ke server data");
+        if (!silent) {
+          setError(err instanceof Error ? err.message : "Gagal terhubung ke server data");
+        }
       } finally {
-        if (seq === fetchSeqRef.current) {
+        if (!silent && seq === fetchSeqRef.current) {
           setLoading(false);
         }
       }
@@ -448,7 +454,7 @@ export default function HomePage() {
   );
 
   useEffect(() => {
-    loadData(false);
+    loadData(false, false);
   }, [baseCurrency, loadData]);
 
   // WebSocket Live Crypto Connection with Exponential Backoff
@@ -549,6 +555,43 @@ export default function HomePage() {
     onApproveFundFlow: handleApproveExtractedFundFlow,
     onRefreshSnapshot: () => loadData(true),
   });
+
+  const { loadAutoState } = ai;
+
+  // Silent auto-refresh halaman inti:
+  // 1) Saat PWA dibuka kembali dari background (>2 menit sejak refresh terakhir) — ideal setelah tap push notif 08:00 WIB
+  // 2) Polling santai tiap 5 menit hanya ketika layar sedang aktif (otomatis pause saat minimize / layar mati)
+  useEffect(() => {
+    const refreshIfStale = () => {
+      if (document.visibilityState !== "visible") return;
+      const ageMs = Date.now() - lastLoadedAtRef.current;
+      if (ageMs >= 2 * 60 * 1000) {
+        loadData(false, true);
+        loadAutoState();
+      }
+    };
+
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") refreshIfStale();
+    };
+    const onFocus = () => refreshIfStale();
+
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("focus", onFocus);
+
+    const intervalId = window.setInterval(() => {
+      if (document.visibilityState === "visible") {
+        loadData(false, true);
+        loadAutoState();
+      }
+    }, 5 * 60 * 1000);
+
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("focus", onFocus);
+      window.clearInterval(intervalId);
+    };
+  }, [loadData, loadAutoState]);
 
   const navigateTo = (view: ViewId) => {
     setActiveView(view);
@@ -2900,10 +2943,10 @@ export default function HomePage() {
                 </div>
 
                 <div className="space-y-2.5 pt-3.5 border-t border-slate-800/80 text-xs">
-                  <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
                     <div className="min-w-0 flex-1">
                       <p className="font-medium text-slate-100">Notifikasi Push Pagi &amp; Peringatan (PWA)</p>
-                      <p className="text-slate-400 mt-0.5">
+                      <p className="text-slate-400 mt-0.5 leading-relaxed">
                         Kirim ringkasan AI Brief 08:00 WIB, skor Auto-Checklist, peringatan stop/pullback, &amp; saran aset baru. Di iPhone, tambahkan dulu ke Home Screen (PWA).
                       </p>
                     </div>
