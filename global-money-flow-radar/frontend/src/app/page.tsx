@@ -98,6 +98,7 @@ import {
   AIWatchlistSection,
 } from "@/components/AISections";
 import { FlowReconciliationChart, RadarScoresChart } from "@/components/RadarCharts";
+import { PullToRefresh } from "@/components/PullToRefresh";
 import type {
   BaseCurrency,
   ExtractedFlowOverride,
@@ -557,7 +558,18 @@ export default function HomePage() {
     onRefreshSnapshot: () => loadData(true),
   });
 
-  const { loadAutoState } = ai;
+  const { loadAutoState, loadNews, newsTopic } = ai;
+
+  const handlePullRefresh = useCallback(async () => {
+    const tasks: Promise<unknown>[] = [
+      loadData(true, true),
+      loadAutoState(),
+    ];
+    if (activeView === "rss") {
+      tasks.push(loadNews(newsTopic));
+    }
+    await Promise.allSettled(tasks);
+  }, [loadData, loadAutoState, activeView, loadNews, newsTopic]);
 
   // Silent auto-refresh halaman inti:
   // 1) Saat PWA dibuka kembali dari background (>2 menit sejak refresh terakhir) — ideal setelah tap push notif 08:00 WIB
@@ -1299,6 +1311,9 @@ export default function HomePage() {
             </div>
           </div>
         )}
+
+        {/* Native-feeling Pull-to-Refresh for iOS & Android Home Screen PWA */}
+        <PullToRefresh onRefresh={handlePullRefresh} disabled={drawerOpen || Boolean(selectedInst)} />
 
         {/* ==================== MAIN VIEWPORT CONTENT ==================== */}
         <main className="max-w-6xl w-full mx-auto px-3 sm:px-5 py-4 sm:py-6 pb-28 lg:pb-10 space-y-5 flex-1">
