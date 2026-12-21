@@ -125,20 +125,64 @@ export function useAIWorkspace({
     loadAutoState();
   }, [loadAutoState]);
 
+  // Muat provider terakhir dari localStorage saat mount
   useEffect(() => {
     try {
-      const saved = sessionStorage.getItem(`${SESSION_KEY_PREFIX}${provider}`) || "";
-      setApiKey(saved);
+      const savedProv = localStorage.getItem(`${SESSION_KEY_PREFIX}provider`);
+      if (savedProv === "deepseek" || savedProv === "openrouter") {
+        setProvider(savedProv);
+      }
     } catch {
       // ignore
     }
-    setModel(PROVIDER_MODELS[provider][0].value);
+  }, []);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(`${SESSION_KEY_PREFIX}provider`, provider);
+      const localKey = localStorage.getItem(`${SESSION_KEY_PREFIX}${provider}`);
+      const legacySessionKey = sessionStorage.getItem(`${SESSION_KEY_PREFIX}${provider}`);
+      const resolvedKey = localKey || legacySessionKey || "";
+      if (!localKey && legacySessionKey) {
+        localStorage.setItem(`${SESSION_KEY_PREFIX}${provider}`, legacySessionKey);
+      }
+      setApiKey(resolvedKey);
+
+      const savedModel = localStorage.getItem(`${SESSION_KEY_PREFIX}model_${provider}`);
+      setModel(savedModel || PROVIDER_MODELS[provider][0].value);
+    } catch {
+      setModel(PROVIDER_MODELS[provider][0].value);
+    }
   }, [provider]);
+
+  const handleModelChange = (val: string) => {
+    setModel(val);
+    try {
+      localStorage.setItem(`${SESSION_KEY_PREFIX}model_${provider}`, val);
+    } catch {
+      // ignore
+    }
+  };
 
   const handleApiKeyChange = (val: string) => {
     setApiKey(val);
     try {
-      sessionStorage.setItem(`${SESSION_KEY_PREFIX}${provider}`, val);
+      if (val.trim()) {
+        localStorage.setItem(`${SESSION_KEY_PREFIX}${provider}`, val);
+      } else {
+        localStorage.removeItem(`${SESSION_KEY_PREFIX}${provider}`);
+      }
+      sessionStorage.removeItem(`${SESSION_KEY_PREFIX}${provider}`);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleClearApiKey = () => {
+    setApiKey("");
+    try {
+      localStorage.removeItem(`${SESSION_KEY_PREFIX}${provider}`);
+      sessionStorage.removeItem(`${SESSION_KEY_PREFIX}${provider}`);
     } catch {
       // ignore
     }
@@ -477,8 +521,9 @@ export function useAIWorkspace({
     setProvider,
     apiKey,
     handleApiKeyChange,
+    handleClearApiKey,
     model,
-    setModel,
+    setModel: handleModelChange,
     autoStatus,
     autoRunning,
     autoMsg,

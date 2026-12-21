@@ -1109,7 +1109,7 @@ export function AIConnectionSettingsCard({
             Koneksi &amp; Model AI
           </h3>
           <p className="text-xs text-slate-400 mt-0.5">
-            API Key disimpan sementara hanya di sesi browser Anda untuk menjalankan Brief &amp; Riset Berita secara manual.
+            API Key disimpan lokal di perangkat ini saja (tidak pernah disimpan di server) — cukup masukkan sekali per perangkat.
           </p>
         </div>
 
@@ -1136,18 +1136,35 @@ export function AIConnectionSettingsCard({
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-12 gap-3 text-xs">
-        <label className="md:col-span-5 block">
-          <span className="text-slate-300 block mb-1">
-            {ai.provider === "deepseek" ? "DeepSeek API Key" : "OpenRouter API Key"}
-          </span>
-          <input
-            type="password"
-            value={ai.apiKey}
-            onChange={(e) => ai.handleApiKeyChange(e.target.value)}
-            placeholder={ai.provider === "deepseek" ? "sk-..." : "sk-or-v1-..."}
-            className="w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-white font-mono"
-          />
-        </label>
+        <div className="md:col-span-5 space-y-1">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-slate-300">
+              {ai.provider === "deepseek" ? "DeepSeek API Key" : "OpenRouter API Key"}
+            </span>
+            {ai.apiKey.trim() && (
+              <span className="text-[11px] font-medium text-emerald-400">Tersimpan di perangkat</span>
+            )}
+          </div>
+          <div className="flex items-center gap-2">
+            <input
+              type="password"
+              value={ai.apiKey}
+              onChange={(e) => ai.handleApiKeyChange(e.target.value)}
+              placeholder={ai.provider === "deepseek" ? "sk-..." : "sk-or-v1-..."}
+              className="flex-1 min-w-0 px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-white font-mono"
+            />
+            {ai.apiKey.trim() && (
+              <button
+                type="button"
+                onClick={ai.handleClearApiKey}
+                title="Hapus API Key dari perangkat ini"
+                className="px-2.5 py-2 rounded-lg bg-slate-800 hover:bg-rose-500/20 text-slate-300 hover:text-rose-300 border border-slate-700 text-xs font-medium shrink-0 transition"
+              >
+                Hapus
+              </button>
+            )}
+          </div>
+        </div>
         <label className="md:col-span-4 block">
           <span className="text-slate-300 block mb-1">Pilihan Model</span>
           <select
