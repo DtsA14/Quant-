@@ -24,27 +24,22 @@ export const metadata: Metadata = {
   },
   appleWebApp: {
     capable: true,
-    statusBarStyle: "default",
     title: "MoneyFlow",
   },
 };
 
 export const viewport: Viewport = {
-  themeColor: [
-    { media: "(prefers-color-scheme: light)", color: "#f4f6fa" },
-    { media: "(prefers-color-scheme: dark)", color: "#070b14" },
-  ],
   width: "device-width",
   initialScale: 1,
 };
 
-// Minimal FOUC-prevention script placed immediately after <meta name="color-scheme">
+// Minimal FOUC-prevention script placed immediately after color-scheme & theme-color metas
 const COLOR_SCHEME_INIT_SCRIPT = `
 try {
   var saved = localStorage.getItem("color-scheme");
   var val = saved === "light" || saved === "dark" ? saved : "light dark";
-  var meta = document.querySelector('meta[name="color-scheme"]');
-  if (meta) meta.setAttribute("content", val);
+  var cs = document.querySelector('meta[name="color-scheme"]');
+  if (cs) cs.setAttribute("content", val);
   var isDark = val === "dark" || (val === "light dark" && window.matchMedia("(prefers-color-scheme: dark)").matches);
   var tc = document.querySelector('meta[name="theme-color"]');
   if (tc) tc.setAttribute("content", isDark ? "#070b14" : "#f4f6fa");
@@ -56,6 +51,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
     <html lang="id" suppressHydrationWarning className={`${jakarta.variable} ${jetbrainsMono.variable}`}>
       <head>
         <meta name="color-scheme" content="light dark" />
+        <meta name="theme-color" content="#070b14" />
         <script dangerouslySetInnerHTML={{ __html: COLOR_SCHEME_INIT_SCRIPT }} />
       </head>
       <body className="min-h-screen font-sans antialiased selection:bg-emerald-500/25">

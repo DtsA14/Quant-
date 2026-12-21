@@ -28,22 +28,35 @@ function getSystemTheme(): ResolvedTheme {
 function syncDocumentColorScheme(pref: ThemePreference, resolved: ResolvedTheme) {
   if (typeof document === "undefined") return;
   const content = pref === "system" ? "light dark" : pref;
-  let meta = document.querySelector<HTMLMetaElement>('meta[name="color-scheme"]');
-  if (!meta) {
-    meta = document.createElement("meta");
-    meta.name = "color-scheme";
-    document.head.appendChild(meta);
-  }
-  meta.setAttribute("content", content);
 
-  const themeMetas = document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]');
+  // Keep a single clean <meta name="color-scheme"> element in <head>
+  const csMetas = Array.from(document.querySelectorAll<HTMLMetaElement>('meta[name="color-scheme"]'));
+  if (csMetas.length === 0) {
+    const m = document.createElement("meta");
+    m.name = "color-scheme";
+    m.content = content;
+    document.head.appendChild(m);
+  } else {
+    csMetas[0].setAttribute("content", content);
+    for (let i = 1; i < csMetas.length; i++) {
+      csMetas[i].remove();
+    }
+  }
+
+  // Keep a single clean <meta name="theme-color"> without conflicting media queries so iOS status bar repaints reliably
   const colorHex = resolved === "dark" ? "#070b14" : "#f4f6fa";
-  if (themeMetas.length > 0) {
-    themeMetas.forEach((m) => {
-      if (!m.media || (pref !== "system")) {
-        m.setAttribute("content", colorHex);
-      }
-    });
+  const themeMetas = Array.from(document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]'));
+  if (themeMetas.length === 0) {
+    const tm = document.createElement("meta");
+    tm.name = "theme-color";
+    tm.content = colorHex;
+    document.head.appendChild(tm);
+  } else {
+    themeMetas[0].removeAttribute("media");
+    themeMetas[0].setAttribute("content", colorHex);
+    for (let i = 1; i < themeMetas.length; i++) {
+      themeMetas[i].remove();
+    }
   }
 }
 
@@ -85,23 +98,20 @@ export function useThemePreference() {
     };
   }, []);
 
-  const setThemePreference = useCallback(
-    (next: ThemePreference) => {
-      setPreferenceState(next);
-      try {
-        if (next === "system") {
-          localStorage.removeItem(STORAGE_KEY);
-        } else {
-          localStorage.setItem(STORAGE_KEY, next);
-        }
-      } catch {
-        // still apply visually even if storage is blocked
+  const setThemePreference = useCallback((next: ThemePreference) => {
+    setPreferenceState(next);
+    try {
+      if (next === "system") {
+        localStorage.removeItem(STORAGE_KEY);
+      } else {
+        localStorage.setItem(STORAGE_KEY, next);
       }
-      const nextResolved: ResolvedTheme = next === "system" ? getSystemTheme() : next;
-      syncDocumentColorScheme(next, nextResolved);
-    },
-    []
-  );
+    } catch {
+      // still apply visually even if storage is blocked
+    }
+    const nextResolved: ResolvedTheme = next === "system" ? getSystemTheme() : next;
+    syncDocumentColorScheme(next, nextResolved);
+  }, []);
 
   return {
     preference,

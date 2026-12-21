@@ -141,6 +141,7 @@
 html,
 body {
   overflow-x: clip;
+  background-color: var(--surface-canvas);
 }
 
 body {
