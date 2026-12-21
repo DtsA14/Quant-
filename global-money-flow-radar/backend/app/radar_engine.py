@@ -2016,8 +2016,8 @@ def evaluate_monitoring_checklist(
 
     # m3: Arus asing harian BEI (bank besar & komoditas)
     id_kpis = (indonesia_deep_dive or {}).get("macro_kpis") or {}
-    f1d = id_kpis.get("idx_net_foreign_1d_idr_b")
-    fytd = id_kpis.get("idx_net_foreign_ytd_idr_t")
+    f1d = id_kpis.get("net_foreign_1d_idr_b", id_kpis.get("idx_net_foreign_1d_idr_b"))
+    fytd = id_kpis.get("net_foreign_ytd_idr_t", id_kpis.get("idx_net_foreign_ytd_idr_t"))
     idx_insts = [x for x in instruments if x.get("currency") == "IDR" and x.get("ticker", "").endswith(".JK")]
     idx_pos = sum(1 for x in idx_insts if x.get("flow_and_positioning", {}).get("flow_20d_status") == "POSITIVE")
     idx_neg = sum(1 for x in idx_insts if x.get("flow_and_positioning", {}).get("flow_20d_status") == "NEGATIVE")
@@ -2049,9 +2049,10 @@ def evaluate_monitoring_checklist(
     else:
         items.append({"id": "m4", "cadence": "daily", "status": "WATCH", "auto_checked": False, "summary": "Kurs USD/IDR belum termuat."})
 
-    # m5: Dana Pasar Uang AS (ICI) — saldo vs arus mingguan
+    # m5: Dana Pasar Uang AS (ICI / Lipper / EPFR MMF) — saldo vs arus mingguan
     ici_m = macro_plumbing.get("us_mmf_ici") if isinstance(macro_plumbing.get("us_mmf_ici"), dict) else None
     ici_ff = next((f for f in (flow_reconciliation or []) if "ici" in str(f.get("provider", "")).lower()), None)
+    mmf_ff = next((f for f in (flow_reconciliation or []) if "money market" in str(f.get("asset_class", "")).lower()), None)
     if ici_m and ici_m.get("value") is not None:
         stock_t = float(ici_m["value"]) / 1000.0
         wk_b = ici_m.get("weekly_flow")
@@ -2059,6 +2060,8 @@ def evaluate_monitoring_checklist(
         items.append({"id": "m5", "cadence": "weekly", "status": "OK", "auto_checked": True, "summary": f"Saldo MMF AS (ICI) ${stock_t:.2f}T{wk_txt} (per {ici_m.get('observation_date', '-')})."})
     elif ici_ff:
         items.append({"id": "m5", "cadence": "weekly", "status": "OK", "auto_checked": True, "summary": f"ICI ({ici_ff.get('period', '-')}) arus bersih {float(ici_ff.get('net_flow_usd_b', 0)):+.2f}B USD."})
+    elif mmf_ff:
+        items.append({"id": "m5", "cadence": "weekly", "status": "OK", "auto_checked": True, "summary": f"Arus MMF ({mmf_ff.get('provider', '-')}, {mmf_ff.get('period', '-')}): {float(mmf_ff.get('net_flow_usd_b', 0)):+.2f}B USD."})
     else:
         items.append({"id": "m5", "cadence": "weekly", "status": "WATCH", "auto_checked": False, "summary": "Data MMF AS (ICI) mingguan menunggu pembaruan Kamis."})
 
@@ -2112,7 +2115,7 @@ def evaluate_monitoring_checklist(
     sbn0 = (fixed_income_sbn or [None])[0]
     if isinstance(sbn0, dict):
         specs = sbn0.get("bond_specs") or {}
-        flow_sbn = sbn0.get("foreign_flow_context") or {}
+        flow_sbn = sbn0.get("ownership_stock") or sbn0.get("foreign_flow_context") or {}
         hold = flow_sbn.get("foreign_holding_idr_t")
         mom = flow_sbn.get("foreign_mom_change_idr_t")
         ytm = specs.get("ytm_gross_pct")
