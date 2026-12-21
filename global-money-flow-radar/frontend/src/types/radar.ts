@@ -381,6 +381,8 @@ export interface AIBriefResponse {
   regime_label: string;
   headline: string;
   macro_pulse: string[];
+  news_sentiment_catalysts?: string[];
+  rss_headlines_used?: number;
   top_actionable_setups: { ticker: string; verdict: string; rationale: string }[];
   risks_and_red_flags: string[];
   daily_action_checklist: string[];

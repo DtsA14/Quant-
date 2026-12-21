@@ -69,7 +69,7 @@ export function AIBriefSection({
 }: {
   ai: AIWorkspaceState;
   baseCurrency: BaseCurrency;
-  onNavigate: (view: "news" | "watchlist" | "settings" | "radar") => void;
+  onNavigate: (view: "news" | "watchlist" | "settings" | "radar" | "rss") => void;
 }) {
   const { briefResult, briefLoading, briefError, focusNote, setFocusNote, handleGenerateBrief, autoStatus } = ai;
   const passedCount = autoStatus?.auto_applied_log?.length || 0;
@@ -93,7 +93,7 @@ export function AIBriefSection({
               )}
             </div>
             <p className="text-xs sm:text-sm text-slate-400">
-              Intisari rezim makro, risiko utama, dan peluang alokasi berbasis {baseCurrency}.
+              Intisari rezim makro, sentimen berita RSS, risiko utama, dan peluang alokasi berbasis {baseCurrency}.
               {briefResult?.snapshot_generated_at && (
                 <span className="text-slate-300"> · {formatWibTime(briefResult.snapshot_generated_at)}</span>
               )}
@@ -153,6 +153,32 @@ export function AIBriefSection({
                 </ul>
               </div>
             </div>
+
+            {briefResult.news_sentiment_catalysts && briefResult.news_sentiment_catalysts.length > 0 && (
+              <div className="p-4 rounded-xl bg-slate-900/65 border border-slate-800/80 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-xs font-semibold uppercase tracking-wider text-amber-300 flex items-center gap-1.5">
+                    <Newspaper className="w-3.5 h-3.5" />
+                    Sentimen &amp; Katalis Berita Terbaru (RSS)
+                  </h3>
+                  <button
+                    type="button"
+                    onClick={() => onNavigate("rss")}
+                    className="text-xs text-sky-300 hover:underline font-medium"
+                  >
+                    Buka Berita RSS →
+                  </button>
+                </div>
+                <ul className="space-y-1.5 text-xs sm:text-sm text-slate-200 leading-relaxed list-disc pl-4 marker:text-amber-400">
+                  {briefResult.news_sentiment_catalysts.map((item, i) => (
+                    <li key={i}>{cleanAiBriefText(item)}</li>
+                  ))}
+                </ul>
+                <p className="text-[11px] text-slate-400 pt-1">
+                  Konteks sentimen dari {briefResult.rss_headlines_used || briefResult.news_sentiment_catalysts.length} headline RSS terbaru · tidak mengubah Verdict deterministik Radar.
+                </p>
+              </div>
+            )}
 
             {briefResult.top_actionable_setups.length > 0 && (
               <div className="space-y-2.5">
@@ -777,7 +803,7 @@ export function AIRssFeedSection({
               Berita Pasar Terbaru (RSS)
             </h2>
             <p className="text-xs text-slate-400 mt-0.5">
-              Urut terbaru dulu · mencakup Global, Indonesia/BEI, Komoditas, &amp; Kripto · auto-segarkan tiap 5 menit.
+              Urut terbaru dulu · otomatis ikut dianalisis AI Brief (sentimen) &amp; disaring ke Extractor 08:00 WIB (data berangka) · segarkan tiap 5 menit.
               {ai.newsUpdatedAt && (
                 <span className="text-slate-300"> · Diperbarui {formatWibTime(ai.newsUpdatedAt)}</span>
               )}

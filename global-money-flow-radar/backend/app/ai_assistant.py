@@ -233,6 +233,110 @@ def fetch_public_news_feed(topic: str = "all", query: Optional[str] = None, limi
     return out
 
 
+_RSS_NUMERIC_RE = re.compile(r"\d")
+_RSS_FLOW_KEYWORDS = (
+    "net buy",
+    "net sell",
+    "inflow",
+    "outflow",
+    "fund flow",
+    "flows",
+    "asing",
+    "etf",
+    "epfr",
+    "lipper",
+    "ici",
+    "cftc",
+    "sbn",
+    "fr0103",
+    "yield",
+    "treasury",
+    "bi rate",
+    "bi-rate",
+    "federal reserve",
+    "fomc",
+    "triliun",
+    "miliar",
+    "billion",
+    "million",
+    "ihsg",
+    "bbca",
+    "bmri",
+    "bbri",
+    "bbni",
+    "adro",
+    "inco",
+    "antm",
+    "ptba",
+    "tins",
+    "mdka",
+    "medc",
+    "gold",
+    "silver",
+    "copper",
+    "oil",
+    "nickel",
+    "coal",
+    "bitcoin",
+    "ethereum",
+    "solana",
+    "stablecoin",
+)
+
+
+def select_numeric_rss_for_extractor(limit: int = 10, topic: str = "all") -> List[Dict[str, str]]:
+    """
+    Pre-filter deterministik (0 token AI) untuk menyaring berita dari Berita Pasar (RSS)
+    yang memuat angka + kata kunci arus dana / katalis terukur agar pasti ikut diproses Extractor 08:00 WIB.
+    """
+    try:
+        items = fetch_public_news_feed(topic=topic, limit_per_feed=5)
+    except Exception:
+        return []
+    picked: List[Dict[str, str]] = []
+    for it in items:
+        blob = f"{it.get('title', '')} {it.get('snippet', '')}"
+        low = blob.lower()
+        if not _RSS_NUMERIC_RE.search(blob):
+            continue
+        if any(kw in low for kw in _RSS_FLOW_KEYWORDS):
+            picked.append(it)
+            if len(picked) >= limit:
+                break
+    return picked
+
+
+def select_rss_context_for_brief(per_topic: int = 3, max_total: int = 12) -> List[Dict[str, str]]:
+    """
+    Pre-filter deterministik (0 token AI) untuk AI Executive Brief:
+    mengambil maks. 3 headline terbaru per kategori (Global, Indonesia, Komoditas, Kripto; maks 12 total)
+    sebagai konteks sentimen, isu makro, & katalis pasar (~750 token).
+    """
+    try:
+        items = fetch_public_news_feed(topic="all", limit_per_feed=4)
+    except Exception:
+        return []
+    counts: Dict[str, int] = {}
+    selected: List[Dict[str, str]] = []
+    for it in items:
+        t = str(it.get("topic") or "global").lower()
+        if counts.get(t, 0) >= per_topic:
+            continue
+        counts[t] = counts.get(t, 0) + 1
+        selected.append(
+            {
+                "topic": t,
+                "source": str(it.get("source") or "RSS")[:40],
+                "published": str(it.get("published") or "")[:28],
+                "title": str(it.get("title") or "")[:140],
+                "snippet": str(it.get("snippet") or "")[:140],
+            }
+        )
+        if len(selected) >= max_total:
+            break
+    return selected
+
+
 def fetch_public_url_text(url: str, max_chars: int = 6000) -> Dict[str, str]:
     """Mengambil konten teks bersih dari URL publik (dilengkapi SSRF guard)."""
     if requests is None:
@@ -467,11 +571,12 @@ def run_ai_extract(
     urls: Optional[List[str]] = None,
     enable_web_search: bool = False,
     extra_universe_tickers: Optional[List[str]] = None,
+    extra_rss_items: Optional[List[Dict[str, str]]] = None,
 ) -> Dict[str, Any]:
     """
     AI News & Research Extractor:
-    Mengumpulkan konteks dari teks/URL/RSS search/native web search, lalu mengekstrak angka arus dana
-    terstruktur dengan kutipan bukti (evidence_quote) + saran ticker BEI baru untuk preview human-in-the-loop.
+    Mengumpulkan konteks dari teks/URL/RSS search/curated numeric RSS/native web search, lalu mengekstrak angka arus dana
+    terstruktur dengan kutipan bukti (evidence_quote) + saran aset baru lintas kategori.
     """
     active_universe_tickers = list(dict.fromkeys(list(UNIVERSE_TICKERS) + [str(t).upper().strip() for t in (extra_universe_tickers or []) if t]))
     hsc_blacklist_tickers = {x["ticker"].upper() for x in IDX_HSC_BLACKLIST}
@@ -533,6 +638,24 @@ def run_ai_extract(
                     citations.append({"title": h["title"], "url": h["link"], "published": h["published"], "authority": -1})
                     seen_urls.add(h["link"])
             gathered_blocks.append(f"[LIVE PUBLIC NEWS RSS FOR: {query.strip()}]\n" + "\n".join(lines))
+
+    # 3. Berita RSS berangka pilihan dari menu Berita Pasar (RSS) agar berita penting tidak terlewat
+    if extra_rss_items:
+        curated_lines = []
+        seen_urls = {c["url"] for c in citations}
+        for h in extra_rss_items[:8]:
+            link = str(h.get("link") or "")
+            title = str(h.get("title") or "")
+            if not title or not link:
+                continue
+            curated_lines.append(
+                f"- ({h.get('published', '')}) [{h.get('source', 'RSS')}] {title} | {h.get('snippet', '')} | URL: {link}"
+            )
+            if link not in seen_urls:
+                citations.append({"title": title, "url": link, "published": str(h.get("published", "")), "authority": -1})
+                seen_urls.add(link)
+        if curated_lines:
+            gathered_blocks.append("[CURATED NUMERIC RSS FEED FROM MARKET NEWS]\n" + "\n".join(curated_lines))
 
     if not gathered_blocks and not enable_web_search:
         raise ValueError("Masukkan teks berita/riset, URL publik, atau topik pencarian terlebih dahulu.")
@@ -821,24 +944,30 @@ def run_ai_executive_brief(
     model: str,
     snapshot: Dict[str, Any],
     focus_note: Optional[str] = None,
+    rss_headlines: Optional[List[Dict[str, str]]] = None,
 ) -> Dict[str, Any]:
     """
     AI Executive Brief:
-    Membaca seluruh snapshot deterministik radar dan menyusun memo keputusan harian terstruktur.
+    Membaca seluruh snapshot deterministik radar + headline sentimen/katalis terbaru dari Berita Pasar (RSS),
+    lalu menyusun memo keputusan harian terstruktur.
     Guardrail PRD v1.1: AI DILARANG mengubah Gatekeeper Verdict atau mengarang angka baru.
     """
     compact = _compact_snapshot_for_brief(snapshot)
+    rss_ctx = rss_headlines if rss_headlines is not None else select_rss_context_for_brief(per_topic=3, max_total=12)
     system_prompt = (
         "Kamu adalah Chief Investment Strategist untuk Global Money Flow & Capital Rotation Radar (berbasis Indonesia).\n"
         "ATURAN WAJIB (ZERO BLACK-BOX MATH):\n"
         "1. Gunakan HANYA angka dan Gatekeeper Verdict dari JSON snapshot deterministik yang diberikan.\n"
         "2. DILARANG mengubah verdict: jika instrumen berstatus WAIT, jangan pernah rekomendasikan BUY.\n"
         "3. Jelaskan implikasi praktis untuk investor berbasis IDR/USD (perhatikan FX carry, durasi SBN, & daftar 14 HSC Blacklist).\n"
-        "4. Balas HANYA dalam JSON valid dengan struktur:\n"
+        "4. KONTEKS SENTIMEN & KATALIS BERITA (RSS): Jika diberikan daftar headline RSS terbaru, pilih HANYA 3-5 berita yang paling relevan dengan aset Radar / makro RI-Global dan rangkum sentimen/katalisnya di field `news_sentiment_catalysts` sambil menyebut sumber singkatnya (mis. `[Kontan]`, `[CoinDesk]`, `[Federal Reserve]`). "
+        "Berita RSS HANYA boleh dipakai sebagai konteks sentimen/katalis — DILARANG dipakai untuk mengubah Gatekeeper Verdict atau mengarang angka yang tidak ada di snapshot maupun kutipan RSS.\n"
+        "5. Balas HANYA dalam JSON valid dengan struktur:\n"
         "{\n"
         '  "regime_label": "RISK-ON | MIXED / ROTATIONAL | DEFENSIVE / RISK-OFF",\n'
         '  "headline": "Judul singkat 1 kalimat tajam dalam Bahasa Indonesia",\n'
         '  "macro_pulse": ["Poin makro 1 dengan angka eksak", "Poin makro 2", "Poin makro 3"],\n'
+        '  "news_sentiment_catalysts": ["[Sumber] Ringkasan isu/sentimen terbaru & kaitannya ke aset Radar (1 kalimat)"],\n'
         '  "top_actionable_setups": [\n'
         '    {"ticker": "SGOV", "verdict": "BUY CANDIDATE...", "rationale": "Alasan singkat berbasis skor & level"}\n'
         "  ],\n"
@@ -847,9 +976,15 @@ def run_ai_executive_brief(
         "}"
     )
 
+    rss_block = (
+        f"\n\nSENTIMEN & KATALIS BERITA PASAR TERBARU (RSS — konteks saja, bukan pengubah verdict):\n{json.dumps(rss_ctx, ensure_ascii=False)}"
+        if rss_ctx
+        else ""
+    )
     user_prompt = (
-        f"Fokus tambahan dari user: {focus_note or 'Ringkas regime global, peluang rotasi terbaik, dan risiko utama Indonesia hari ini.'}\n\n"
+        f"Fokus tambahan dari user: {focus_note or 'Ringkas regime global, peluang rotasi terbaik, sentimen berita terbaru, dan risiko utama Indonesia hari ini.'}\n\n"
         f"SNAPSHOT RADAR DETERMINISTIK:\n{json.dumps(compact, ensure_ascii=False)}"
+        + rss_block
     )
 
     llm_res = _call_llm_provider(
@@ -871,6 +1006,12 @@ def run_ai_executive_brief(
         "regime_label": str(parsed.get("regime_label") or "MIXED / ROTATIONAL"),
         "headline": str(parsed.get("headline") or parsed.get("raw_text") or "Executive Brief selesai dibuat."),
         "macro_pulse": parsed.get("macro_pulse") if isinstance(parsed.get("macro_pulse"), list) else [],
+        "news_sentiment_catalysts": (
+            [str(x) for x in parsed.get("news_sentiment_catalysts") if x]
+            if isinstance(parsed.get("news_sentiment_catalysts"), list)
+            else []
+        ),
+        "rss_headlines_used": len(rss_ctx),
         "top_actionable_setups": parsed.get("top_actionable_setups") if isinstance(parsed.get("top_actionable_setups"), list) else [],
         "risks_and_red_flags": parsed.get("risks_and_red_flags") if isinstance(parsed.get("risks_and_red_flags"), list) else [],
         "daily_action_checklist": parsed.get("daily_action_checklist") if isinstance(parsed.get("daily_action_checklist"), list) else [],

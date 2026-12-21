@@ -17,6 +17,8 @@ from app.ai_assistant import (
     fetch_public_news_feed,
     run_ai_executive_brief,
     run_ai_extract,
+    select_numeric_rss_for_extractor,
+    select_rss_context_for_brief,
 )
 from app.radar_engine import IDX_HSC_BLACKLIST
 
@@ -1134,7 +1136,13 @@ def run_validated_auto_pipeline(
     active_valid_tickers = set(VALID_UNIVERSE_SET) | {str(t).upper().strip() for t in (extra_universe_tickers or []) if t}
     dismissed_set = {str(t).upper().strip() for t in (dismissed_tickers or []) if t}
 
+    # Pre-filter deterministik (0 token AI): berita berangka dari Berita Pasar (RSS) agar tidak terlewat
+    curated_numeric_rss = select_numeric_rss_for_extractor(limit=10, topic="all")
+    id_curated_rss = [x for x in curated_numeric_rss if x.get("topic") == "indonesia"][:5]
+    global_curated_rss = [x for x in curated_numeric_rss if x.get("topic") != "indonesia"][:5]
+
     for label, target_type, query in tasks:
+        task_rss = id_curated_rss if "BEI" in label or "Indonesia" in label else global_curated_rss
         try:
             ext = run_ai_extract(
                 provider=provider,
@@ -1144,6 +1152,7 @@ def run_validated_auto_pipeline(
                 query=query,
                 enable_web_search=enable_web_search,
                 extra_universe_tickers=extra_universe_tickers,
+                extra_rss_items=task_rss,
             )
         except Exception as exc:
             task_summaries.append({"task": label, "status": "ERROR", "summary": str(exc)})
@@ -1280,12 +1289,14 @@ def run_validated_auto_pipeline(
 
     # Tahap 4: Rebuild snapshot deterministik terbaru (termasuk yang PASS + Layer C Promoted) & buat Executive Brief
     fresh_snapshot = snapshot_builder(base_currency=base_currency)
+    brief_rss_ctx = select_rss_context_for_brief(per_topic=3, max_total=12)
     brief = run_ai_executive_brief(
         provider=provider,
         api_key=api_key,
         model=model,
         snapshot=fresh_snapshot,
-        focus_note="Ringkas regime global & Indonesia hari ini, soroti perubahan dari auto-pipeline tervalidasi serta poin waspada di checklist, dan prioritaskan disiplin risiko.",
+        focus_note="Ringkas regime global & Indonesia hari ini, soroti perubahan dari auto-pipeline tervalidasi, sentimen/katalis berita RSS terbaru, serta poin waspada di checklist, dan prioritaskan disiplin risiko.",
+        rss_headlines=brief_rss_ctx,
     )
 
     return {
