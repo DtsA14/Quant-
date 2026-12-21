@@ -22,10 +22,6 @@ export const metadata: Metadata = {
   icons: {
     icon: "/icon.svg",
   },
-  appleWebApp: {
-    capable: true,
-    title: "MoneyFlow",
-  },
 };
 
 export const viewport: Viewport = {
@@ -52,6 +48,9 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
       <head>
         <meta name="color-scheme" content="light dark" />
         <meta name="theme-color" content="#070b14" />
+        <meta name="mobile-web-app-capable" content="yes" />
+        <meta name="apple-mobile-web-app-capable" content="yes" />
+        <meta name="apple-mobile-web-app-title" content="MoneyFlow" />
         <script dangerouslySetInnerHTML={{ __html: COLOR_SCHEME_INIT_SCRIPT }} />
       </head>
       <body className="min-h-screen font-sans antialiased selection:bg-emerald-500/25">
