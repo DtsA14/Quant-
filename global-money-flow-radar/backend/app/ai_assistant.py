@@ -444,6 +444,8 @@ def _call_llm_provider(
         }
         # Resmi DeepSeek Docs: deepseek-flash menggunakan tool `deepseek_web_search` & `deepseek_read_url`
         # pada endpoint https://api.deepseek.com/responses (server-side, tanpa biaya per-call!).
+        web_research_notes = ""
+        used_responses_web = False
         if enable_web_search:
             try:
                 tools = (
@@ -460,34 +462,64 @@ def _call_llm_provider(
                         "input": user_prompt,
                         "tools": tools,
                     },
-                    timeout=60,
+                    timeout=75,
                 )
                 if r_resp.ok:
                     data = r_resp.json()
-                    text_parts: List[str] = []
-                    if isinstance(data.get("output_text"), str):
-                        text_parts.append(data["output_text"])
+                    used_responses_web = True
+                    msg_parts: List[str] = []
+                    all_parts: List[str] = []
+                    if isinstance(data.get("output_text"), str) and data["output_text"].strip():
+                        msg_parts.append(data["output_text"].strip())
                     for item in data.get("output") or []:
+                        item_type = str(item.get("type") or "").lower()
                         for c in item.get("content") or []:
                             if isinstance(c, dict) and c.get("text"):
-                                text_parts.append(c["text"])
-                    combined = "\n".join(text_parts).strip()
-                    if combined:
-                        return {
-                            "provider": "deepseek",
-                            "model": chosen_model,
-                            "used_native_web_search": True,
-                            "content": combined,
-                            "usage": data.get("usage"),
-                        }
+                                txt = str(c["text"]).strip()
+                                if not txt:
+                                    continue
+                                all_parts.append(txt)
+                                if item_type == "message" or item_type == "":
+                                    msg_parts.append(txt)
+                    candidate = "\n".join(msg_parts).strip() or "\n".join(all_parts).strip()
+                    if candidate:
+                        if not expect_json:
+                            return {
+                                "provider": "deepseek",
+                                "model": chosen_model,
+                                "used_native_web_search": True,
+                                "content": candidate,
+                                "usage": data.get("usage"),
+                            }
+                        parsed_check = _extract_json_block(candidate)
+                        if isinstance(parsed_check, dict) and "raw_text" not in parsed_check:
+                            return {
+                                "provider": "deepseek",
+                                "model": chosen_model,
+                                "used_native_web_search": True,
+                                "content": candidate,
+                                "usage": data.get("usage"),
+                            }
+                        # Tool loop stopped early (e.g. narration/thinking without JSON):
+                        # preserve all gathered notes for guaranteed 1-turn JSON finalization below!
+                        web_research_notes = ("\n".join(all_parts).strip() or candidate)[:7500]
             except Exception:
                 pass
+
+        final_user_prompt = user_prompt
+        if web_research_notes:
+            final_user_prompt = (
+                f"{user_prompt}\n\n"
+                "[CATATAN RISET WEB YANG SUDAH TERKUMPUL — JANGAN MELAKUKAN PENCARIAN LAGI; "
+                "LANGSUNG RANGKUM FAKTA BERANGKA DI ATAS DAN DI BAWAH KE JSON FINAL YANG VALID]\n"
+                f"{web_research_notes}"
+            )
 
         payload: Dict[str, Any] = {
             "model": chosen_model,
             "messages": [
                 {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_prompt},
+                {"role": "user", "content": final_user_prompt},
             ],
             "temperature": 0.15,
         }
@@ -498,7 +530,7 @@ def _call_llm_provider(
             "https://api.deepseek.com/v1/chat/completions",
             headers=headers,
             json=payload,
-            timeout=50,
+            timeout=55,
         )
         if not resp.ok:
             err_body = resp.text[:400]
@@ -508,7 +540,7 @@ def _call_llm_provider(
         return {
             "provider": "deepseek",
             "model": data.get("model", chosen_model),
-            "used_native_web_search": False,
+            "used_native_web_search": used_responses_web,
             "content": content,
             "usage": data.get("usage"),
         }
@@ -676,7 +708,8 @@ def run_ai_extract(
         "Sertakan field `category` (`INDONESIA`, `GLOBAL`, `COMMODITIES`, atau `CRYPTO`). DILARANG KERAS menyarankan 14 saham HSC Blacklist: "
         + ", ".join(sorted(hsc_blacklist_tickers))
         + ".\n"
-        "8. Balas HANYA dalam JSON valid sesuai skema berikut:\n"
+        "8. EFISIENSI RISET: Jika data pada konteks di bawah sudah cukup, langsung ekstrak tanpa membuka terlalu banyak halaman. Jika butuh pencarian web tambahan, batasi maksimal 2-3 pencarian/baca URL lalu segera tutup dengan JSON final tanpa narasi pembuka atau kalimat rencana.\n"
+        "9. Balas HANYA dalam JSON valid sesuai skema berikut:\n"
         "{\n"
         '  "summary": "Ringkasan faktual 2-3 kalimat bahasa Indonesia",\n'
         '  "flow_overrides": [\n'
