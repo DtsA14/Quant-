@@ -1024,7 +1024,8 @@ export default function HomePage() {
     CHECKLIST_ITEMS.daily.length + CHECKLIST_ITEMS.weekly.length + CHECKLIST_ITEMS.monthly.length;
   const doneChecklistCount = Object.values(checkedMap).filter(Boolean).length;
 
-  const alertCount = snapshot?.alert_triggers?.length || 0;
+  const dataHealthWarnings = snapshot?.data_health?.warnings || [];
+  const alertCount = (snapshot?.alert_triggers?.length || 0) + dataHealthWarnings.length;
   const quarantineCount = ai.autoStatus?.quarantine_queue?.length || 0;
   const suggestedCount = ai.autoStatus?.suggested_bei_tickers?.length || 0;
   const drawerHasAttention = quarantineCount > 0 || suggestedCount > 0;
@@ -2808,6 +2809,20 @@ export default function HomePage() {
                     Atur Notifikasi Push <ArrowRight className="w-3.5 h-3.5" />
                   </button>
                 </div>
+
+                {dataHealthWarnings.length > 0 && (
+                  <div className="p-4 rounded-xl bg-amber-950/25 border border-amber-500/35 space-y-2 text-xs">
+                    <div className="flex items-center gap-2 text-amber-300 font-semibold">
+                      <AlertTriangle className="w-4 h-4 shrink-0" />
+                      <span>Audit Kualitas Data ({dataHealthWarnings.length} temuan)</span>
+                    </div>
+                    <ul className="space-y-1.5 text-slate-200 list-disc pl-4 marker:text-amber-400 leading-relaxed">
+                      {dataHealthWarnings.map((w, idx) => (
+                        <li key={`${w.source}-${w.target}-${idx}`}>{w.message}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
 
                 {snapshot?.alert_triggers && snapshot.alert_triggers.length > 0 ? (
                   <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5 text-xs">

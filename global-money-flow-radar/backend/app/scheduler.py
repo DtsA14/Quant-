@@ -14,6 +14,7 @@ from app.radar_engine import (
     INSTRUMENT_UNIVERSE,
     analyze_instrument,
     build_alert_triggers,
+    build_data_health_audit,
     build_default_flow_reconciliation,
     build_indonesia_deep_dive,
     build_matrix_4d,
@@ -162,6 +163,9 @@ def build_radar_snapshot(base_currency: str = "IDR") -> Dict[str, Any]:
     matrix_4d = build_matrix_4d(macro_plumbing, cot, analyzed, [sbn_fr0103])
     indonesia_deep_dive = build_indonesia_deep_dive(analyzed, db_overrides, usdidr_rate=usdidr_rate, jkse_df=ohlcv.get("^JKSE"))
     alert_triggers = build_alert_triggers(analyzed)
+    data_health = build_data_health_audit(
+        macro_plumbing, cot, tff, indonesia_deep_dive, analyzed, ohlcv=ohlcv
+    )
     checklist_auto = evaluate_monitoring_checklist(
         macro_plumbing, cot, flow_reconciliation, indonesia_deep_dive, [sbn_fr0103], analyzed
     )
@@ -182,6 +186,7 @@ def build_radar_snapshot(base_currency: str = "IDR") -> Dict[str, Any]:
         "matrix_4d": matrix_4d,
         "indonesia_deep_dive": indonesia_deep_dive,
         "alert_triggers": alert_triggers,
+        "data_health": data_health,
         "checklist_auto": checklist_auto,
         "fixed_income_sbn": [sbn_fr0103],
         "instruments": analyzed,

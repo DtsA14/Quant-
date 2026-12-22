@@ -917,6 +917,7 @@ def _compact_snapshot_for_brief(snapshot: Dict[str, Any]) -> Dict[str, Any]:
                 "unit": m.get("unit"),
                 "wk_chg": m.get("weekly_flow"),
                 "date": m.get("observation_date"),
+                "stale": bool(m.get("is_stale")),
                 "src": m.get("provider"),
             }
 
@@ -928,6 +929,7 @@ def _compact_snapshot_for_brief(snapshot: Dict[str, Any]) -> Dict[str, Any]:
                 "bucket": inst["bucket"],
                 "ccy": inst["currency"],
                 "close": inst.get("price_action", {}).get("last_close"),
+                "obs": inst.get("price_action", {}).get("observation_date"),
                 "stale": inst.get("price_action", {}).get("is_stale"),
                 "opp": inst.get("scores", {}).get("opportunity_score"),
                 "mom": inst.get("scores", {}).get("momentum_score"),
@@ -956,8 +958,14 @@ def _compact_snapshot_for_brief(snapshot: Dict[str, Any]) -> Dict[str, Any]:
         k: v for k, v in (snapshot.get("cftc_tff") or {}).items()
         if isinstance(v, dict) and not v.get("is_stale") and "error" not in v
     }
+    data_health_warnings = [
+        str(w.get("message") or "")
+        for w in ((snapshot.get("data_health") or {}).get("warnings") or [])
+        if isinstance(w, dict) and w.get("message")
+    ]
     return {
         "meta": snapshot.get("meta"),
+        "data_health_warnings": data_health_warnings,
         "macro_plumbing": macro,
         "cftc_cot": fresh_cot,
         "cftc_tff": fresh_tff,
@@ -1003,7 +1011,8 @@ def run_ai_executive_brief(
         "3. Jelaskan implikasi praktis untuk investor berbasis IDR/USD (perhatikan FX carry, durasi SBN, & daftar 14 HSC Blacklist).\n"
         "4. KONTEKS SENTIMEN & KATALIS BERITA (RSS): Jika diberikan daftar headline RSS terbaru, pilih HANYA 3-5 berita yang paling relevan dengan aset Radar / makro RI-Global dan rangkum sentimen/katalisnya di field `news_sentiment_catalysts` sambil menyebut sumber singkatnya (mis. `[Kontan]`, `[CoinDesk]`, `[Federal Reserve]`). "
         "Berita RSS HANYA boleh dipakai sebagai konteks sentimen/katalis — DILARANG dipakai untuk mengubah Gatekeeper Verdict atau mengarang angka yang tidak ada di snapshot maupun kutipan RSS.\n"
-        "5. Balas HANYA dalam JSON valid dengan struktur:\n"
+        "5. AUDIT KUALITAS DATA: Jika field `data_health_warnings` tidak kosong, WAJIB cantumkan ringkas di `risks_and_red_flags` dengan awalan `Kualitas Data:` agar investor langsung tahu bila ada feed/indeks/ETF yang tertinggal, basi, atau anomalik. Jika `data_health_warnings` kosong (`[]`), JANGAN membuat peringatan kualitas data buatan.\n"
+        "6. Balas HANYA dalam JSON valid dengan struktur:\n"
         "{\n"
         '  "regime_label": "RISK-ON | MIXED / ROTATIONAL | DEFENSIVE / RISK-OFF",\n'
         '  "headline": "Judul singkat 1 kalimat tajam dalam Bahasa Indonesia",\n'

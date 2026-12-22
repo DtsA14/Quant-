@@ -274,6 +274,18 @@ export interface RadarSnapshot {
   matrix_4d?: Matrix4DRow[];
   indonesia_deep_dive?: IndonesiaDeepDive;
   alert_triggers?: AlertTrigger[];
+  data_health?: {
+    status: "OK" | "WARN";
+    checked_at_utc: string;
+    warnings_count: number;
+    warnings: {
+      source: string;
+      target: string;
+      severity: "WARN" | "ERROR";
+      observation_date?: string | null;
+      message: string;
+    }[];
+  };
   checklist_auto?: ChecklistAutoItem[];
   fixed_income_sbn: SbnBondResult[];
   instruments: InstrumentItem[];

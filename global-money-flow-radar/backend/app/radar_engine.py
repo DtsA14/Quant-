@@ -934,10 +934,16 @@ def fetch_cftc_tff_financial() -> Dict[str, Any]:
             am_3y = pct_idx(am_nets, 156)
             lev_3y = pct_idx(lev_nets, 156)
             obs_date = rows[0]["report_date_as_yyyy_mm_dd"][:10]
+            try:
+                obs_dt = datetime.strptime(obs_date, "%Y-%m-%d").date()
+                is_stale = (date.today() - obs_dt).days > 21
+            except Exception:
+                is_stale = True
             out[code] = {
                 "dimension": "POSITIONING",
                 "provider": "CFTC_TFF_SOCRATA",
                 "observation_date": obs_date,
+                "is_stale": is_stale,
                 "asset_mgr_net": round(am_nets[0], 0),
                 "asset_mgr_52w_index": round(am_52w, 1),
                 "asset_mgr_3y_index": round(am_3y, 1),
@@ -948,7 +954,7 @@ def fetch_cftc_tff_financial() -> Dict[str, Any]:
                 "source_url": "https://publicreporting.cftc.gov/",
             }
         except Exception as exc:
-            out[code] = {"error": str(exc)}
+            out[code] = {"error": str(exc), "is_stale": True}
     return out
 
 
@@ -2001,6 +2007,229 @@ def build_alert_triggers(instruments: List[Dict[str, Any]]) -> List[Dict[str, An
     return alerts
 
 
+def build_data_health_audit(
+    macro_plumbing: Dict[str, Any],
+    cftc_cot: Dict[str, Any],
+    cftc_tff: Dict[str, Any],
+    indonesia_deep_dive: Dict[str, Any],
+    instruments: List[Dict[str, Any]],
+    ohlcv: Optional[Dict[str, pd.DataFrame]] = None,
+    ref_date: Optional[date] = None,
+) -> Dict[str, Any]:
+    """
+    Auditor Kualitas Data Deterministik (0 token LLM, 0 extra API calls):
+    Mendeteksi data basi, peer-date drift (mis. IHSG tertinggal dari saham .JK atau ETF AS tertinggal dari UST),
+    kegagalan/keterlambatan feed makro & CFTC COT/TFF, serta anomali lonjakan harga 1 hari (>=25% non-kripto).
+    """
+    ref = ref_date or date.today()
+    warnings: List[Dict[str, Any]] = []
+
+    def _parse_d(s: Optional[str]) -> Optional[date]:
+        if not s:
+            return None
+        try:
+            return datetime.strptime(str(s)[:10], "%Y-%m-%d").date()
+        except Exception:
+            return None
+
+    def _add(source: str, target: str, severity: str, obs_date: Optional[str], message: str) -> None:
+        warnings.append(
+            {
+                "source": source,
+                "target": target,
+                "severity": severity,
+                "observation_date": obs_date,
+                "message": message,
+            }
+        )
+
+    # 1. Cek harga & kesegaran seluruh instrumen + kumpulkan tanggal terbaru per bursa
+    jk_dates: List[Tuple[str, date]] = []
+    us_dates: List[Tuple[str, date]] = []
+    stale_tickers: List[str] = []
+
+    for inst in instruments:
+        tk = str(inst.get("ticker") or "")
+        if not tk or tk == "RDPU_IDR":
+            continue
+        pa = inst.get("price_action") or {}
+        close = pa.get("last_close")
+        obs_str = pa.get("observation_date")
+        obs_dt = _parse_d(obs_str)
+        if close is None or float(close) <= 0:
+            _add("PRICE_MISSING", tk, "ERROR", obs_str, f"Harga {tk} tidak tersedia atau <= 0.")
+            continue
+        if pa.get("is_stale"):
+            stale_tickers.append(f"{tk} ({obs_str or 'N/A'})")
+
+        if tk.endswith(".JK") and obs_dt:
+            jk_dates.append((tk, obs_dt))
+        elif tk.endswith("-USD") and obs_dt:
+            # Kripto buka 24/7: jika tertinggal >= 2 hari kalender, langsung tandai
+            if (ref - obs_dt).days >= 2:
+                _add("CRYPTO", tk, "WARN", obs_str, f"Harga kripto {tk} tertinggal ({obs_str}, {(ref - obs_dt).days} hari lalu).")
+        elif inst.get("currency") == "USD" and not tk.endswith(".L") and obs_dt:
+            us_dates.append((tk, obs_dt))
+
+    if stale_tickers:
+        label = ", ".join(stale_tickers[:6]) + (f" (+{len(stale_tickers) - 6} lainnya)" if len(stale_tickers) > 6 else "")
+        _add("PRICE_STALE", "INSTRUMENTS", "WARN", None, f"Harga instrumen tertinggal >=3 hari bursa: {label}.")
+
+    # 2. Peer-Date Drift: IHSG vs saham BEI (.JK)
+    id_kpis = (indonesia_deep_dive or {}).get("macro_kpis") or {}
+    ihsg_obs_str = id_kpis.get("ihsg_obs_date")
+    ihsg_dt = _parse_d(ihsg_obs_str)
+    if jk_dates:
+        max_jk_dt = max(d for _, d in jk_dates)
+        if ihsg_dt and ihsg_dt < max_jk_dt:
+            _add(
+                "IHSG_DRIFT",
+                "IHSG (^JKSE)",
+                "WARN",
+                ihsg_obs_str,
+                f"IHSG tertinggal ({ihsg_obs_str}) dibanding penutupan saham BEI ({max_jk_dt.isoformat()}).",
+            )
+        lagging_jk = [f"{tk} ({d.isoformat()})" for tk, d in jk_dates if d < max_jk_dt and (max_jk_dt - d).days >= 1]
+        if lagging_jk:
+            _add(
+                "BEI_DRIFT",
+                "BEI",
+                "WARN",
+                None,
+                f"Saham BEI tertinggal dibanding sesi BEI terbaru ({max_jk_dt.isoformat()}): {', '.join(lagging_jk[:5])}.",
+            )
+
+    # 3. Peer-Date Drift: ETF/Saham AS vs Yield US Treasury & sesama ETF AS
+    ust10 = macro_plumbing.get("ust_10y") if isinstance(macro_plumbing, dict) else None
+    ust10_dt = _parse_d(ust10.get("observation_date")) if isinstance(ust10, dict) else None
+    if us_dates:
+        max_us_dt = max(d for _, d in us_dates)
+        if ust10_dt and max_us_dt < ust10_dt:
+            _add(
+                "US_ETF_DRIFT",
+                "US_EQUITIES",
+                "WARN",
+                max_us_dt.isoformat(),
+                f"{len(us_dates)} ETF/saham AS masih di {max_us_dt.isoformat()}, tertinggal dari yield UST ({ust10_dt.isoformat()}).",
+            )
+        else:
+            lagging_us = [f"{tk} ({d.isoformat()})" for tk, d in us_dates if d < max_us_dt]
+            if lagging_us:
+                _add(
+                    "US_ETF_DRIFT",
+                    "US_EQUITIES",
+                    "WARN",
+                    None,
+                    f"ETF/saham AS tertinggal dibanding sesi Wall Street terbaru ({max_us_dt.isoformat()}): {', '.join(lagging_us[:5])}.",
+                )
+
+    # 4. Makro Plumbing (FRED, US Treasury, NY Fed, OFR FSI, FX, DefiLlama)
+    macro_sla_days = {
+        "dxy": 4,
+        "usdidr": 4,
+        "stablecoin_mcap": 4,
+        "ust_3m": 5,
+        "ust_2y": 5,
+        "ust_10y": 5,
+        "ust_30y": 5,
+        "curve_10y_2y": 5,
+        "on_rrp": 5,
+        "sofr": 6,
+        "effr": 6,
+        "sofr_effr_spread_bps": 6,
+        "sofr_iorb_spread_bps": 6,
+        "ofr_fsi": 7,
+        "ofr_credit": 7,
+        "ofr_funding": 7,
+        "ofr_volatility": 7,
+        "ofr_em": 7,
+        "us_mmf_ici": 14,
+    }
+    macro_issues: List[str] = []
+    seen_groups = set()
+    for k, max_age in macro_sla_days.items():
+        m = (macro_plumbing or {}).get(k)
+        if not isinstance(m, dict):
+            continue
+        group = "OFR FSI" if k.startswith("ofr_") else ("UST Yield" if k.startswith("ust_") else k.upper())
+        if "error" in m or m.get("value") is None:
+            if group not in seen_groups:
+                seen_groups.add(group)
+                macro_issues.append(f"{group} gagal dimuat")
+            continue
+        obs_str = m.get("observation_date")
+        obs_dt = _parse_d(obs_str)
+        if obs_dt is None or (ref - obs_dt).days > max_age:
+            if group not in seen_groups:
+                seen_groups.add(group)
+                macro_issues.append(f"{group} basi ({obs_str or 'N/A'})")
+    if macro_issues:
+        _add(
+            "MACRO_STALE",
+            "MACRO_PLUMBING",
+            "WARN",
+            None,
+            f"Data makro terlambat/error: {'; '.join(macro_issues[:5])}.",
+        )
+
+    # 5. CFTC COT & TFF (batas 21 hari kalender)
+    cot_issues: List[str] = []
+    for label_prefix, dataset in (("COT", cftc_cot or {}), ("TFF", cftc_tff or {})):
+        for code, entry in dataset.items():
+            if not isinstance(entry, dict):
+                continue
+            if "error" in entry:
+                cot_issues.append(f"{label_prefix} {code} error")
+            elif entry.get("is_stale"):
+                cot_issues.append(f"{label_prefix} {code} basi ({entry.get('observation_date') or 'N/A'})")
+            else:
+                dt = _parse_d(entry.get("observation_date"))
+                if dt and (ref - dt).days > 21:
+                    cot_issues.append(f"{label_prefix} {code} basi ({entry.get('observation_date')})")
+    if cot_issues:
+        _add(
+            "CFTC_STALE",
+            "CFTC",
+            "WARN",
+            None,
+            f"Posisi CFTC tertinggal/error (diabaikan dari skor): {', '.join(cot_issues[:6])}.",
+        )
+
+    # 6. Anomali Pergerakan Harga 1 Hari (>=25% pada non-kripto -> indikasi stock split / bad tick)
+    if ohlcv:
+        anomalies: List[str] = []
+        for tk, df in ohlcv.items():
+            if not tk or tk.endswith("-USD") or df is None or len(df) < 2:
+                continue
+            try:
+                closes = df["Close"].dropna()
+                if len(closes) < 2:
+                    continue
+                c_now = float(closes.iloc[-1])
+                c_prev = float(closes.iloc[-2])
+                if c_prev > 0 and c_now > 0:
+                    chg_pct = ((c_now / c_prev) - 1.0) * 100.0
+                    if abs(chg_pct) >= 25.0:
+                        anomalies.append(f"{tk} ({chg_pct:+.1f}%)")
+            except Exception:
+                continue
+        if anomalies:
+            _add(
+                "PRICE_ANOMALY",
+                "OHLCV",
+                "WARN",
+                None,
+                f"Pergerakan 1 hari ekstrem (cek potensi stock split / glitch data): {', '.join(anomalies[:5])}.",
+            )
+
+    return {
+        "status": "WARN" if warnings else "OK",
+        "checked_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "warnings_count": len(warnings),
+        "warnings": warnings,
+    }
+
+
 def evaluate_monitoring_checklist(
     macro_plumbing: Dict[str, Any],
     cftc_cot: Dict[str, Any],
@@ -2427,6 +2656,9 @@ def run_demo_mode(
     matrix_4d = build_matrix_4d(macro_plumbing, demo_cot, analyzed, [sbn_fr0103])
     indonesia_deep_dive = build_indonesia_deep_dive(analyzed, db_overrides or {}, usdidr_rate=usdidr_rate, jkse_df=ohlcv.get("^JKSE"))
     alert_triggers = build_alert_triggers(analyzed)
+    data_health = build_data_health_audit(
+        macro_plumbing, demo_cot, demo_tff, indonesia_deep_dive, analyzed, ohlcv=ohlcv, ref_date=ref_date
+    )
     checklist_auto = evaluate_monitoring_checklist(
         macro_plumbing, demo_cot, flow_reconciliation, indonesia_deep_dive, [sbn_fr0103], analyzed
     )
@@ -2447,6 +2679,7 @@ def run_demo_mode(
         "matrix_4d": matrix_4d,
         "indonesia_deep_dive": indonesia_deep_dive,
         "alert_triggers": alert_triggers,
+        "data_health": data_health,
         "checklist_auto": checklist_auto,
         "fixed_income_sbn": [sbn_fr0103],
         "instruments": analyzed,
