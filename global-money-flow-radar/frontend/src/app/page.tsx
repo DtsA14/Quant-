@@ -1787,7 +1787,17 @@ export default function HomePage() {
                         {formatPctId(snapshot.indonesia_deep_dive.macro_kpis.bi_rate_pct, false, 2)} /{" "}
                         {formatPctId(snapshot.indonesia_deep_dive.macro_kpis.sbn_10y_yield_pct, false, 2)}
                       </span>
-                      <span className="block text-[11px] text-slate-400 mt-0.5">Selisih +194 bps</span>
+                      <span className="block text-[11px] text-slate-400 mt-0.5 tabular-nums">
+                        Selisih{" "}
+                        {(() => {
+                          const bps = Math.round(
+                            (snapshot.indonesia_deep_dive.macro_kpis.sbn_10y_yield_pct -
+                              snapshot.indonesia_deep_dive.macro_kpis.bi_rate_pct) *
+                              100
+                          );
+                          return `${bps >= 0 ? "+" : ""}${bps} bps`;
+                        })()}
+                      </span>
                     </div>
 
                     <div className="surface-card rounded-xl p-3.5 sm:p-4">
@@ -1815,13 +1825,15 @@ export default function HomePage() {
                     </div>
                   </div>
 
-                  {/* BEI Foreign Flow — Mobile Card List + Desktop Table */}
+                  {/* BEI Foreign Flow — Mobile Card List + Desktop Table (100% live & sinkron AI Validator / CSV) */}
                   <div className="surface-card rounded-2xl p-4 sm:p-5 space-y-3.5">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div>
-                        <h2 className="text-sm sm:text-base font-bold text-white">Arus Dana Asing Emiten BEI</h2>
+                        <h2 className="text-sm sm:text-base font-bold text-white">
+                          Arus Dana Asing Emiten BEI ({snapshot.indonesia_deep_dive.idx_stocks.length})
+                        </h2>
                         <p className="text-xs text-slate-400 mt-0.5">
-                          1H / 5H / 20H dalam Miliar Rp · YTD dalam Triliun Rp
+                          Harga terkini, skor &amp; arah arus 20H, serta bukti aliran asing terbaru.
                         </p>
                       </div>
                       <div className="flex items-center gap-3 text-xs">
@@ -1844,54 +1856,67 @@ export default function HomePage() {
 
                     {/* Mobile Cards (< md) */}
                     <div className="md:hidden space-y-2.5">
-                      {snapshot.indonesia_deep_dive.idx_stocks.map((st) => (
-                        <div
-                          key={st.ticker}
-                          className="p-3.5 rounded-xl bg-slate-900/70 border border-slate-800/80 space-y-2.5"
-                        >
-                          <div className="flex items-center justify-between gap-2">
-                            <div className="flex items-center gap-1.5">
-                              <span className="font-mono font-bold text-sm text-white">{cleanTicker(st.ticker)}</span>
-                              {st.has_manual_override && (
-                                <span className="px-1.5 py-0.5 text-[10px] font-medium rounded bg-sky-500/15 text-sky-300">
-                                  Terbaru
-                                </span>
-                              )}
-                            </div>
-                            <span
-                              className={`px-2 py-0.5 rounded-full text-[11px] font-semibold border whitespace-nowrap ${verdictBadge(
-                                st.verdict
-                              )}`}
-                            >
-                              {formatVerdictLabel(st.verdict)}
-                            </span>
-                          </div>
-                          <div className="grid grid-cols-3 gap-2 pt-2 border-t border-slate-800/80 text-xs font-mono tabular-nums">
-                            <div>
-                              <span className="font-sans text-[11px] text-slate-400 block">1 Hari</span>
-                              <span className={(st.net_1d_idr_b ?? 0) >= 0 ? "text-emerald-400" : "text-rose-400"}>
-                                {formatIdrBillions(st.net_1d_idr_b, false)} M
-                              </span>
-                            </div>
-                            <div>
-                              <span className="font-sans text-[11px] text-slate-400 block">20 Hari</span>
+                      {snapshot.indonesia_deep_dive.idx_stocks.map((st) => {
+                        const matchedInst = snapshot.instruments.find((i) => i.ticker === st.ticker) || null;
+                        const flowTone =
+                          st.flow_20d_status === "POSITIVE"
+                            ? "text-emerald-400"
+                            : st.flow_20d_status === "NEGATIVE"
+                              ? "text-rose-400"
+                              : "text-slate-300";
+                        const cleanProof = st.has_manual_override
+                          ? cleanBackendNote(st.note)
+                          : "Belum ada pembaruan arus khusus (netral).";
+                        return (
+                          <button
+                            key={st.ticker}
+                            type="button"
+                            onClick={() => matchedInst && setSelectedInst(matchedInst)}
+                            className="w-full text-left p-3.5 rounded-xl bg-slate-900/70 border border-slate-800/80 hover:border-slate-700 transition space-y-2.5"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="flex items-center gap-1.5 min-w-0">
+                                <span className="font-mono font-bold text-sm text-white">{cleanTicker(st.ticker)}</span>
+                                {st.has_manual_override && (
+                                  <span className="px-1.5 py-0.5 text-[10px] font-medium rounded bg-sky-500/15 text-sky-300">
+                                    Terbaru
+                                  </span>
+                                )}
+                              </div>
                               <span
-                                className={`font-semibold ${
-                                  (st.net_20d_idr_b ?? 0) >= 0 ? "text-emerald-400" : "text-rose-400"
-                                }`}
+                                className={`px-2 py-0.5 rounded-full text-[11px] font-semibold border whitespace-nowrap ${verdictBadge(
+                                  st.verdict
+                                )}`}
                               >
-                                {formatIdrBillions(st.net_20d_idr_b, false)} M
+                                {formatVerdictLabel(st.verdict)}
                               </span>
                             </div>
-                            <div className="text-right">
-                              <span className="font-sans text-[11px] text-slate-400 block">YTD</span>
-                              <span className={(st.net_ytd_idr_t ?? 0) >= 0 ? "text-emerald-400" : "text-rose-400"}>
-                                {formatIdrTrillions(st.net_ytd_idr_t, false)}
-                              </span>
+                            <div className="grid grid-cols-3 gap-2 pt-2 border-t border-slate-800/80 text-xs tabular-nums">
+                              <div>
+                                <span className="text-[11px] text-slate-400 block">Harga</span>
+                                <span className="font-mono font-semibold text-slate-100">
+                                  {st.last_close ? formatPrice(st.last_close, "IDR") : "—"}
+                                </span>
+                              </div>
+                              <div>
+                                <span className="text-[11px] text-slate-400 block">Skor Arus</span>
+                                <span className={`font-mono font-semibold ${flowTone}`}>
+                                  {st.flow_score != null ? `${formatIdNumber(st.flow_score, 0)} / 100` : "—"}
+                                </span>
+                              </div>
+                              <div className="text-right">
+                                <span className="text-[11px] text-slate-400 block">Arah 20H</span>
+                                <span className={`font-semibold ${flowTone}`}>
+                                  {formatFlowStatusLabel(st.flow_20d_status)}
+                                </span>
+                              </div>
                             </div>
-                          </div>
-                        </div>
-                      ))}
+                            <p className="text-[11px] text-slate-400 leading-relaxed line-clamp-2 pt-1.5 border-t border-slate-800/60">
+                              {cleanProof}
+                            </p>
+                          </button>
+                        );
+                      })}
                     </div>
 
                     {/* Desktop Table (>= md) */}
@@ -1900,51 +1925,63 @@ export default function HomePage() {
                         <thead>
                           <tr className="border-b border-slate-800/90 text-slate-400 text-[11px] font-semibold">
                             <th className="py-2.5 px-2.5">Saham</th>
-                            <th className="py-2.5 px-2.5 text-right">1 Hari</th>
-                            <th className="py-2.5 px-2.5 text-right">5 Hari</th>
-                            <th className="py-2.5 px-2.5 text-right">20 Hari</th>
-                            <th className="py-2.5 px-2.5 text-right">YTD</th>
-                            <th className="py-2.5 px-2.5">Tren 20H</th>
+                            <th className="py-2.5 px-2.5 text-right">Harga</th>
+                            <th className="py-2.5 px-2.5 text-right">Skor Arus</th>
+                            <th className="py-2.5 px-2.5">Arah 20H</th>
+                            <th className="py-2.5 px-2.5">Bukti Arus Terbaru</th>
                             <th className="py-2.5 px-2.5 text-right">Rekomendasi</th>
                           </tr>
                         </thead>
-                        <tbody className="divide-y divide-slate-800/60 font-mono tabular-nums">
-                          {snapshot.indonesia_deep_dive.idx_stocks.map((st) => (
-                            <tr key={st.ticker} className="hover:bg-slate-900/60 transition">
-                              <td className="py-3 px-2.5 font-bold text-white">
-                                {cleanTicker(st.ticker)}
-                                {st.has_manual_override && (
-                                  <span className="ml-1.5 px-1.5 py-0.5 text-[10px] font-sans font-medium rounded bg-sky-500/15 text-sky-300">
-                                    Terbaru
+                        <tbody className="divide-y divide-slate-800/60">
+                          {snapshot.indonesia_deep_dive.idx_stocks.map((st) => {
+                            const matchedInst = snapshot.instruments.find((i) => i.ticker === st.ticker) || null;
+                            const flowTone =
+                              st.flow_20d_status === "POSITIVE"
+                                ? "text-emerald-400"
+                                : st.flow_20d_status === "NEGATIVE"
+                                  ? "text-rose-400"
+                                  : "text-slate-300";
+                            const cleanProof = st.has_manual_override
+                              ? cleanBackendNote(st.note)
+                              : "Belum ada pembaruan arus khusus (netral).";
+                            return (
+                              <tr
+                                key={st.ticker}
+                                onClick={() => matchedInst && setSelectedInst(matchedInst)}
+                                className="hover:bg-slate-900/60 transition cursor-pointer"
+                              >
+                                <td className="py-3 px-2.5 font-mono font-bold text-white whitespace-nowrap">
+                                  {cleanTicker(st.ticker)}
+                                  {st.has_manual_override && (
+                                    <span className="ml-1.5 px-1.5 py-0.5 text-[10px] font-sans font-medium rounded bg-sky-500/15 text-sky-300">
+                                      Terbaru
+                                    </span>
+                                  )}
+                                </td>
+                                <td className="py-3 px-2.5 text-right font-mono tabular-nums text-slate-100 whitespace-nowrap">
+                                  {st.last_close ? formatPrice(st.last_close, "IDR") : "—"}
+                                </td>
+                                <td className={`py-3 px-2.5 text-right font-mono tabular-nums font-semibold whitespace-nowrap ${flowTone}`}>
+                                  {st.flow_score != null ? `${formatIdNumber(st.flow_score, 0)}` : "—"}
+                                </td>
+                                <td className={`py-3 px-2.5 font-medium whitespace-nowrap ${flowTone}`}>
+                                  {formatFlowStatusLabel(st.flow_20d_status)}
+                                </td>
+                                <td className="py-3 px-2.5 text-slate-400 max-w-md truncate" title={cleanProof}>
+                                  {cleanProof}
+                                </td>
+                                <td className="py-3 px-2.5 text-right">
+                                  <span
+                                    className={`px-2 py-0.5 rounded-full text-[11px] font-semibold border whitespace-nowrap ${verdictBadge(
+                                      st.verdict
+                                    )}`}
+                                  >
+                                    {formatVerdictLabel(st.verdict)}
                                   </span>
-                                )}
-                              </td>
-                              <td className={`py-3 px-2.5 text-right ${(st.net_1d_idr_b ?? 0) >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
-                                {formatIdrBillions(st.net_1d_idr_b, false)}
-                              </td>
-                              <td className={`py-3 px-2.5 text-right ${(st.net_5d_idr_b ?? 0) >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
-                                {formatIdrBillions(st.net_5d_idr_b, false)}
-                              </td>
-                              <td className={`py-3 px-2.5 text-right ${(st.net_20d_idr_b ?? 0) >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
-                                {formatIdrBillions(st.net_20d_idr_b, false)}
-                              </td>
-                              <td className={`py-3 px-2.5 text-right ${(st.net_ytd_idr_t ?? 0) >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
-                                {formatIdrTrillions(st.net_ytd_idr_t, false)}
-                              </td>
-                              <td className="py-3 px-2.5 font-sans text-slate-300">
-                                {formatFlowStatusLabel(st.flow_20d_status)}
-                              </td>
-                              <td className="py-3 px-2.5 text-right font-sans">
-                                <span
-                                  className={`px-2 py-0.5 rounded-full text-[11px] font-semibold border whitespace-nowrap ${verdictBadge(
-                                    st.verdict
-                                  )}`}
-                                >
-                                  {formatVerdictLabel(st.verdict)}
-                                </span>
-                              </td>
-                            </tr>
-                          ))}
+                                </td>
+                              </tr>
+                            );
+                          })}
                         </tbody>
                       </table>
                     </div>
