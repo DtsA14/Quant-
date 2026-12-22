@@ -7,7 +7,7 @@
 - **Audit Scope:** Quant Engine (`radar_engine.py`), Scheduler & Carry-Forward (`scheduler.py`), Authentication (`auth.py`), AI Multi-Layer Validator (`ai_validator.py`), Regression Tests (`test_radar_engine.py`, `test_p0_hardening.py`, `test_p1_quant_math.py`)
 - **Repro Script:** [`docs/repro/wave1_5_repro.py`](./repro/wave1_5_repro.py) (offline-deterministic, zero network calls)
 - **Test Environment:** Python `3.12.16` | `pandas 3.1.2` | Linux
-- **Current Verdict:** **IN PROGRESS — Wave 2 Batch P0 (7/7) & Batch P1 (5/5) CLOSED (`4/5` Wave 1.5 Exp PASS, `21/21` unittest OK)** *(tersisa P2 AI Evidence & P3 Refinement)*
+- **Current Verdict:** **IN PROGRESS — P0 & P1 CLOSED; P1.1-01/02/03 & P2 (3/3) lulus di kode (`b26287d`, `5/5` Wave 1.5 Exp PASS, `41/41` unittest OK), belum dideploy** *(tersisa verifikasi live, P1.1-04 & P3)*
 
 ---
 
@@ -99,7 +99,7 @@ Perintah reproduksi (offline, deterministik, dari `global-money-flow-radar/backe
 | **Exp 2 — Momentum Short-History & RS** (`AQ-02`, `AQ-07`) | **FAIL** | **PASS** ✅ | **PASS** (`sma50/sma200 = None` jika bar kurang; confidence turun) |
 | **Exp 3 — CFTC History & Min-Max vs Percentile** (`QA-10`) | **FAIL** | **PASS** ✅ | **PASS** (`52W/3Y = None` bila `<52`/`<156` minggu; definisi jelas) |
 | **Exp 4 — Bond Math FR0103** (`AQ-04`, `AQ-05`, `AQ-06`, B01–B02) | **FAIL** | **PASS** ✅ | **PASS** (seluruh sub-check YTM, ModDur, Schedule, R:R, Input lulus) |
-| **Exp 5 — AI Evidence Validator** (`AI-01`, `AI-02`, `AI-03`) | **FAIL** | **PARTIAL** *(5A/5C/5D PASS; 5B P2)* | **PASS** (unknown date, numeric mismatch, same-domain tidak lolos `PASS`) |
+| **Exp 5 — AI Evidence Validator** (`AI-01`, `AI-02`, `AI-03`) | **FAIL** | **PASS** ✅ *(`b26287d`)* | **PASS** (unknown date, numeric mismatch, same-domain tidak lolos `PASS`) |
 
 ### Detail Numerik Baseline vs Pasca-Patch Wave 1.5
 
@@ -124,9 +124,9 @@ Perintah reproduksi (offline, deterministik, dari `global-money-flow-radar/backe
    - **R:R Horizon (`AQ-06`):** `risk_reward_ratio = 1.42` (`SAME_HORIZON_INSTANT_SHOCK`, full repricing) dipisahkan tegas dari `carry_to_mtm_shock_ratio = 3.58` & `stop_horizon_total_return_net_pct = +3.47%` ✅.
    - **Adversarial Input Validation (`B01`–`B08`):** `clean_price=0`, `coupon=-5%`, `settle>=mat`, non-convergence, `AI` melebihi 1 kupon seluruhnya melempar `ValueError`; horizon melebihi maturity di-clamp aman; yield shock ekstrem stabil ✅.
 
-5. **Exp 5 — AI Evidence Validator (`AI-01/02/03`) — `PARTIAL` *(AI-01 CLOSED di P0; AI-02/03 Target P2)***
+5. **Exp 5 — AI Evidence Validator (`AI-01/02/03`) — Baseline `FAIL` → Pasca-P2 (`b26287d`) `PASS` ✅**
    - `5A` (`published="fetched"` + 2 URL domain sama `reuters.com` + kutipan harga): Baseline `PASS` ❌ → **Pasca-P0 `QUARANTINE` ✅**
-   - `5B` (ekstraksi `+$95.0B` vs kutipan `"$12.54 billion"` + 2 URL `reuters.com`): `PASS` (expected `QUARANTINE`/`REJECT` — target P2 `AI-02`/`AI-03`) ❌
+   - `5B` (ekstraksi `+$95.0B` vs kutipan `"$12.54 billion"` + 2 URL `reuters.com`): `PASS` ❌ → **Pasca-P2 (`b26287d`) `QUARANTINE` ✅** (`Inkonsistensi nominal`; Lapisan C otomatis `REJECT`)
    - `5C` (tanggal lama `2026-12-02`, 20 hari): `REJECT` → **`PASS`** ✅
    - `5D` (tanggal rusak `"not-a-valid-date"` pada Tier-1): Baseline `PASS` ❌ → **Pasca-P0 `QUARANTINE` ✅**
 
@@ -150,16 +150,16 @@ Perintah reproduksi (offline, deterministik, dari `global-money-flow-radar/backe
 - [x] **`AQ-04` & `AQ-05`:** Upgrade `calculate_sbn_bond_math()` ke jadwal kupon aktual Act/Act, dirty-price YTM/Duration/Convexity solver (bisection terjamin konvergen), serta validasi adversarial B01–B08.
 - [x] **`AQ-06`:** Selaraskan horizon R:R Bond Math (tampilkan same-horizon R:R secara eksplisit + pertahankan instant MTM shock & carry-to-shock terpisah).
 
-### P1.1 — Residual Verification *(Temuan Review Pasca-P1 — Dicatat, Belum Dieksekusi)*
-- [ ] **`P1.1-01` (`BONUS-01` Residual — Override Timestamp Kosong/Rusak/Masa Depan):** Saat `updated_at_utc` kosong (`None`/`""`), tidak bisa diparse, atau bertanggal masa depan (`> ref_date`), jangan dianggap `FRESH` — tandai `UNKNOWN_TIMESTAMP` / `AGING`, turunkan `evidence_confidence` maksimal `MEDIUM`, dan tambahkan regression test-nya.
-- [ ] **`P1.1-02` (`AQ-04/05` Residual — Benchmark Independen Bond Math & Guard AI Manual):** Verifikasi `calculate_sbn_bond_math()` terhadap benchmark/library obligasi yang benar-benar terpisah (bukan helper duplikat), dan munculkan warning + provenance eksplisit bila `accrued_interest_pct` manual menyimpang di luar toleransi dari `computed_accrued_interest_pct`.
-- [ ] **`P1.1-03` (`QA-10` Residual — Guard Urutan Tanggal CFTC):** Sort eksplisit baris CFTC COT & TFF berdasarkan `report_date_as_yyyy_mm_dd DESC` di sisi Python sebelum memakai `series[0]`, agar kebal jika urutan respons Socrata API berubah.
+### P1.1 — Residual Verification *(01–03 selesai di kode — Commit `b26287d`, menunggu deploy; 04 belum)*
+- [x] **`P1.1-01` (`BONUS-01` Residual — Override Timestamp Kosong/Rusak/Masa Depan):** Saat `updated_at_utc` kosong (`None`/`""`), tidak bisa diparse, atau bertanggal masa depan (`> ref_date`), jangan dianggap `FRESH` — tandai `UNKNOWN_TIMESTAMP` / `AGING`, turunkan `evidence_confidence` maksimal `MEDIUM`, dan tambahkan regression test-nya.
+- [x] **`P1.1-02` (`AQ-04/05` Residual — Benchmark Independen Bond Math & Guard AI Manual):** Verifikasi `calculate_sbn_bond_math()` terhadap benchmark/library obligasi yang benar-benar terpisah (bukan helper duplikat), dan munculkan warning + provenance eksplisit bila `accrued_interest_pct` manual menyimpang di luar toleransi dari `computed_accrued_interest_pct`.
+- [x] **`P1.1-03` (`QA-10` Residual — Guard Urutan Tanggal CFTC):** Sort eksplisit baris CFTC COT & TFF berdasarkan `report_date_as_yyyy_mm_dd DESC` di sisi Python sebelum memakai `series[0]`, agar kebal jika urutan respons Socrata API berubah.
 - [ ] **`P1.1-04` (`AQ-02` UI Clarity — Tampilkan Kelengkapan Indikator Momentum):** Tampilkan status kelengkapan indikator (`available_trend_indicators` / `history_status`) berdampingan dengan angka Momentum Score di UI agar histori pendek (`<200` bar) tidak disalahartikan sebagai konfirmasi lengkap.
 
-### P2 — Evidence & Corroboration Integrity
-- [ ] **`AI-02`:** Verifikasi deterministik nominal `net_flow_usd_b` di `evidence_quote` (`fund_flow`) dan konteks arus dana/asing pada `flow_override`.
-- [ ] **`AI-03`:** Terapkan unique root domain sebagai syarat minimum Lapisan A + pemeriksaan 6 dimensi klaim (*instrumen, arah, nominal/mata uang, periode, definisi metrik, independensi sumber primer*).
-- [ ] **`AI-04`:** Ikat `corroborating_url` Layer C exact-match ke daftar `indep` + wajibkan structured boolean match checklist sebelum `PROMOTE_PASS`.
+### P2 — Evidence & Corroboration Integrity *(Selesai di kode — Commit `b26287d`, menunggu deploy)*
+- [x] **`AI-02`:** Verifikasi deterministik nominal `net_flow_usd_b` di `evidence_quote` (`fund_flow`) dan konteks arus dana/asing pada `flow_override`.
+- [x] **`AI-03`:** Terapkan unique root domain sebagai syarat minimum Lapisan A + pemeriksaan 6 dimensi klaim (*instrumen, arah, nominal/mata uang, periode, definisi metrik, independensi sumber primer*).
+- [x] **`AI-04`:** Ikat `corroborating_url` Layer C exact-match ke daftar `indep` + wajibkan structured boolean match checklist sebelum `PROMOTE_PASS`.
 
 ### P3 — Model Refinement & Modularization
 - [ ] **`AQ-08`:** Kalibrasi `evidence_confidence` multidimensi & hard risk gate pada Gatekeeper (`risk_score >= 80`).
@@ -195,13 +195,13 @@ Setiap patch di Wave 2 **wajib** melewati 5 tahap berikut sebelum status diubah 
 | **QA-10** | P1 | FAIL (Exp 3) | `dc055a7` | `test_qa10_cftc_cot_and_tff_*` + `wave1_5_repro.py` Exp 3 **PASS** | Live `CFTC GOLD` `00026-std` (`160w`, `MIN_MAX_RANGE_INDEX` 31.2 vs `percentile` 50.0%) *(explicit sort guard → `P1.1-03`)* | **PASS / CLOSED** |
 | **AQ-04 / AQ-05** | P1 | FAIL (Exp 4 ModDur, Mid-YTM, B01–B02) | `dc055a7` | `test_aq04_05_06_*` + `test_bond_math_adversarial_cases_b01_to_b08` + Exp 4 **PASS** | Live `FR0103` `00026-std` (`n=18`, `AI=2.935%`, `YTM=8.199%`, `ModDur=6.08y`) *(independent lib check & manual AI guard → `P1.1-02`)* | **PASS / CLOSED** |
 | **AQ-06** | P1 | FAIL (Exp 4 R:R) | `dc055a7` | `test_aq04_05_06_*` + `test_radar_engine.py` **PASS** | Live `FR0103` `00026-std`: `SAME_HORIZON_INSTANT_SHOCK` R:R `1.42` terpisah dari `carry_to_mtm_shock_ratio` `3.58` & 12M stop return `+3.47%` | **PASS / CLOSED** |
-| **P1.1-01** | P1.1 | OPEN (Missing/future `updated_at_utc` → FRESH) | `pending` | `pending` | `pending` | `OPEN` |
-| **P1.1-02** | P1.1 | OPEN (Independent Bond lib + manual AI warning) | `pending` | `pending` | `pending` | `OPEN` |
-| **P1.1-03** | P1.1 | OPEN (CFTC explicit `DESC` sort guard) | `pending` | `pending` | `pending` | `OPEN` |
+| **P1.1-01** | P1.1 | OPEN (Missing/future `updated_at_utc` → FRESH) | `b26287d` | `TestP11FlowOverrideTimestamp` **PASS** | 8 bentuk timestamp tidak valid → `UNKNOWN_TIMESTAMP` / `MEDIUM` | **PASS (kode) / verifikasi live pending** |
+| **P1.1-02** | P1.1 | OPEN (Independent Bond lib + manual AI warning) | `b26287d` | `TestP11BondMath` **PASS** | QuantLib: 48 kasus (AI, YTM, Macaulay, ModDur, Convexity) cocok dalam batas pembulatan output | **PASS (kode) / verifikasi live pending** |
+| **P1.1-03** | P1.1 | OPEN (CFTC explicit `DESC` sort guard) | `b26287d` | `TestP11CftcOrdering` **PASS** | Urutan terbalik & acak → output identik (COT & TFF) | **PASS (kode) / verifikasi live pending** |
 | **P1.1-04** | P1.1 | OPEN (UI momentum completeness label) | `pending` | `pending` | `pending` | `OPEN` |
-| **AI-02** | P2 | FAIL (Exp 5B) | `pending` | `pending` | `pending` | `OPEN` |
-| **AI-03** | P2 | FAIL (Exp 5A/5B) | `pending` | `pending` | `pending` | `OPEN` |
-| **AI-04** | P2 | OPEN (No URL binding) | `pending` | `pending` | `pending` | `OPEN` |
+| **AI-02** | P2 | FAIL (Exp 5B) | `b26287d` | `TestAI02NumericEvidence` + Exp 5B **PASS** | Parser nominal EN/ID/CN offline | **PASS (kode) / verifikasi live pending** |
+| **AI-03** | P2 | FAIL (Exp 5A/5B) | `b26287d` | `TestAI03Corroboration` **PASS** | Tiap dimensi diuji dapat memblokir; judul saja tidak cukup | **PASS (kode) / verifikasi live pending** |
+| **AI-04** | P2 | OPEN (No URL binding) | `b26287d` | `TestAI04LayerCBinding` **PASS** | Judge di-mock; pengecualian wire bursa resmi dihapus | **PASS (kode) / verifikasi live pending** |
 | **AQ-08** | P3 | OPEN | `pending` | `pending` | `pending` | `OPEN` |
 | **AQ-01** | P3 | OPEN (PRD step fn) | `pending` | `pending` | `pending` | `OPEN` |
 | **AQ-09** | P3 | OPEN (SMA ATR) | `pending` | `pending` | `pending` | `OPEN` |
