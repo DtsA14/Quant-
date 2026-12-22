@@ -749,8 +749,19 @@ def run_ai_extract(
         '      "evidence_quote": "Kutipan singkat angka dari sumber"\n'
         "    }\n"
         "  ],\n"
+        '  "indonesia_macro": {\n'
+        '    "net_foreign_1d_idr_b": null,\n'
+        '    "net_foreign_ytd_idr_t": null,\n'
+        '    "bi_rate_pct": null,\n'
+        '    "sbn_10y_yield_pct": null,\n'
+        '    "fx_reserves_usd_b": null,\n'
+        '    "as_of_date": "YYYY-MM-DD (tanggal sesi/rilis terbaru, isi hanya jika ada angka di sumber)",\n'
+        '    "source_url": "https://...",\n'
+        '    "evidence_quote": "Kutipan persis angka arus asing BEI / BI / SBN dari sumber"\n'
+        "  },\n"
         '  "warnings": ["Catatan keterbatasan data jika ada"]\n'
-        "}"
+        "}\n"
+        "CATATAN `indonesia_macro`: Isi HANYA field yang benar-benar disebut eksplisit dengan angka terbaru di berita BEI/BI/Kemenkeu (isi null jika tidak disebut). Satuan WAJIB tepat: `net_foreign_1d_idr_b` dalam Miliar Rp (negatif jika net sell, mis. -238.13), `net_foreign_ytd_idr_t` dalam Triliun Rp (mis. -105.97), `bi_rate_pct` & `sbn_10y_yield_pct` dalam %, `fx_reserves_usd_b` dalam Miliar USD."
     )
 
     user_prompt = (
@@ -893,6 +904,25 @@ def run_ai_extract(
         if len(clean_suggestions) >= 3:
             break
 
+    raw_id_macro = parsed.get("indonesia_macro")
+    clean_id_macro: Optional[Dict[str, Any]] = None
+    if isinstance(raw_id_macro, dict):
+        has_any_metric = any(
+            raw_id_macro.get(k) is not None and raw_id_macro.get(k) != ""
+            for k in ("net_foreign_1d_idr_b", "net_foreign_ytd_idr_t", "bi_rate_pct", "sbn_10y_yield_pct", "fx_reserves_usd_b")
+        )
+        if has_any_metric:
+            clean_id_macro = {
+                "net_foreign_1d_idr_b": raw_id_macro.get("net_foreign_1d_idr_b"),
+                "net_foreign_ytd_idr_t": raw_id_macro.get("net_foreign_ytd_idr_t"),
+                "bi_rate_pct": raw_id_macro.get("bi_rate_pct"),
+                "sbn_10y_yield_pct": raw_id_macro.get("sbn_10y_yield_pct"),
+                "fx_reserves_usd_b": raw_id_macro.get("fx_reserves_usd_b"),
+                "as_of_date": str(raw_id_macro.get("as_of_date") or "")[:10],
+                "source_url": str(raw_id_macro.get("source_url") or (citations[0]["url"] if citations else ""))[:300] or None,
+                "evidence_quote": str(raw_id_macro.get("evidence_quote") or "")[:240],
+            }
+
     return {
         "provider": llm_res["provider"],
         "model": llm_res["model"],
@@ -901,6 +931,7 @@ def run_ai_extract(
         "flow_overrides": clean_overrides,
         "fund_flows": clean_funds,
         "suggested_bei_tickers": clean_suggestions,
+        "indonesia_macro": clean_id_macro,
         "warnings": parsed.get("warnings") if isinstance(parsed.get("warnings"), list) else [],
         "citations": citations[:10],
         "usage": llm_res.get("usage"),

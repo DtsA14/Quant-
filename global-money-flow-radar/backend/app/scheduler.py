@@ -9,7 +9,7 @@ from apscheduler.schedulers.background import BackgroundScheduler
 from app.cache import cache
 from app.config import settings
 from app.database import get_all_flow_overrides, list_fund_flow_entries, save_snapshot
-from app.firestore_state import get_custom_universe
+from app.firestore_state import get_custom_universe, get_indonesia_macro_override
 from app.radar_engine import (
     INSTRUMENT_UNIVERSE,
     analyze_instrument,
@@ -160,8 +160,22 @@ def build_radar_snapshot(base_currency: str = "IDR") -> Dict[str, Any]:
     )
 
     flow_reconciliation = custom_fund_flows if custom_fund_flows else build_default_flow_reconciliation()
-    matrix_4d = build_matrix_4d(macro_plumbing, cot, analyzed, [sbn_fr0103])
-    indonesia_deep_dive = build_indonesia_deep_dive(analyzed, db_overrides, usdidr_rate=usdidr_rate, jkse_df=ohlcv.get("^JKSE"))
+    id_macro_override = get_indonesia_macro_override()
+    indonesia_deep_dive = build_indonesia_deep_dive(
+        analyzed,
+        db_overrides,
+        usdidr_rate=usdidr_rate,
+        jkse_df=ohlcv.get("^JKSE"),
+        indonesia_macro_override=id_macro_override,
+    )
+    matrix_4d = build_matrix_4d(
+        macro_plumbing,
+        cot,
+        analyzed,
+        [sbn_fr0103],
+        flow_reconciliation=flow_reconciliation,
+        indonesia_deep_dive=indonesia_deep_dive,
+    )
     alert_triggers = build_alert_triggers(analyzed)
     data_health = build_data_health_audit(
         macro_plumbing, cot, tff, indonesia_deep_dive, analyzed, ohlcv=ohlcv

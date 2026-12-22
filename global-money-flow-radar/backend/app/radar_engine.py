@@ -1768,39 +1768,102 @@ def build_matrix_4d(
     cot_data: Dict[str, Any],
     instruments: List[Dict[str, Any]],
     sbn_list: List[Dict[str, Any]],
+    flow_reconciliation: Optional[List[Dict[str, Any]]] = None,
+    indonesia_deep_dive: Optional[Dict[str, Any]] = None,
 ) -> List[Dict[str, str]]:
-    """PRD v1.1 §7.3: Matriks Pemisahan 4 Dimensi (Stock vs Flow vs Positioning vs Price Action)."""
+    """PRD v1.1 §7.3: Matriks Pemisahan 4 Dimensi (Stock vs Flow vs Positioning vs Price Action) — dinamis dari data terbaru."""
     inst_map = {i["ticker"]: i for i in instruments}
     mmf = macro_plumbing.get("us_mmf_ici", {})
     stable = macro_plumbing.get("stablecoin_mcap", {})
     ust10 = macro_plumbing.get("ust_10y", {})
+    ust3m = macro_plumbing.get("ust_3m", {})
     gold_cot = cot_data.get("GOLD", {})
     cop_cot = cot_data.get("COPPER", {})
     sbn = sbn_list[0] if sbn_list else {}
     gld = inst_map.get("GLD", {})
     copx = inst_map.get("COPX", {})
     btc = inst_map.get("BTC-USD", {})
+    bbca = inst_map.get("BBCA.JK", {})
     adro = inst_map.get("ADRO.JK", {})
+    flows = list(flow_reconciliation or [])
+
+    def _pick_flow(include_any: Tuple[str, ...], exclude_any: Tuple[str, ...] = (), dimension: Optional[str] = "FLOW") -> Optional[Dict[str, Any]]:
+        for item in flows:
+            if not isinstance(item, dict):
+                continue
+            if dimension and str(item.get("dimension") or "").upper() != dimension:
+                continue
+            blob = f"{item.get('provider', '')} {item.get('asset_class', '')} {item.get('universe_note', '')}".lower()
+            if any(k in blob for k in include_any) and not any(x in blob for x in exclude_any):
+                return item
+        return None
+
+    def _fmt_flow_b(val: Any) -> str:
+        try:
+            f = float(val)
+            sign = "+" if f >= 0 else "-"
+            return f"{sign}${abs(f):.2f}B"
+        except Exception:
+            return "N/A"
+
+    # 1. US MMF / Global Cash
+    ici_stock = _pick_flow(("ici",), dimension="STOCK")
+    global_mmf_flow = _pick_flow(("money market", "mmf", "cash"), exclude_any=("ici",), dimension="FLOW")
+    mmf_stock_str = (
+        f"${float(ici_stock['stock_usd_t']):.3f}T Total US MMF (ICI · {ici_stock.get('period', '')})"
+        if ici_stock and ici_stock.get("stock_usd_t") is not None
+        else f"${mmf.get('value', 8068.0):,.0f}B Total US MMF (ICI)"
+    )
+    if global_mmf_flow and global_mmf_flow.get("net_flow_usd_b") is not None:
+        mmf_flow_str = f"{_fmt_flow_b(global_mmf_flow['net_flow_usd_b'])} ({global_mmf_flow.get('provider', 'Global')} · {global_mmf_flow.get('period', '')})"
+    else:
+        mmf_flow_str = f"{mmf.get('weekly_flow', -23.22):+.2f}B (ICI 1W) / -$97.4B Global"
+    ust3m_str = f"UST 3M {ust3m.get('value')}%" if ust3m.get("value") is not None else "SGOV Yield ~4.0-4.4%"
+
+    # 2. Gold ETF Flow
+    gold_flow = _pick_flow(("gold", "emas", "precious"), dimension="FLOW")
+    if gold_flow and gold_flow.get("net_flow_usd_b") is not None:
+        gold_flow_str = f"ETF Emas {_fmt_flow_b(gold_flow['net_flow_usd_b'])} ({gold_flow.get('provider', 'Global')} · {gold_flow.get('period', '')})"
+    else:
+        gold_flow_str = "ETF Emas -$0.60B (1W EPFR) — pantau konfirmasi inflow"
+
+    # 3. Indonesia Equity Net Foreign Flow (dinamis dari indonesia_deep_dive.macro_kpis)
+    id_kpis = (indonesia_deep_dive or {}).get("macro_kpis") or {}
+    id_f1d = id_kpis.get("net_foreign_1d_idr_b", -315.22)
+    id_fytd = id_kpis.get("net_foreign_ytd_idr_t", -105.97)
+    id_obs = id_kpis.get("net_foreign_obs_date") or id_kpis.get("ihsg_obs_date") or ""
+    id_obs_lbl = f" ({id_obs})" if id_obs else ""
+    id_ihsg = id_kpis.get("ihsg_close")
+    id_price_lead = f"IHSG {id_ihsg:,.2f}" if isinstance(id_ihsg, (int, float)) else f"ADRO Rp{adro.get('price_action', {}).get('last_close', '-')}"
+    bbca_px = bbca.get("price_action", {}).get("last_close", "-")
+    bbca_vd = bbca.get("verdict", "-")
+
+    # 4. Crypto ETF / Fund Flow + Stablecoin
+    crypto_flow = _pick_flow(("bitcoin", "crypto", "kripto", "digital asset"), dimension="FLOW")
+    if crypto_flow and crypto_flow.get("net_flow_usd_b") is not None:
+        crypto_flow_part = f"Dana Kripto {_fmt_flow_b(crypto_flow['net_flow_usd_b'])} ({crypto_flow.get('provider', 'Global')})"
+    else:
+        crypto_flow_part = "Crypto Funds -$0.70B"
 
     return [
         {
             "market": "US Money Market / T-Bills (SGOV)",
-            "stock_ownership": f"${mmf.get('value', 8068.0):,.0f}B Total US MMF (ICI)",
-            "net_flow": f"{mmf.get('weekly_flow', -23.22):+.2f}B (ICI 1W) / -$97.4B Global",
+            "stock_ownership": mmf_stock_str,
+            "net_flow": mmf_flow_str,
             "positioning": "Sangat defensif; serap ~40% suplai T-Bills jangka pendek",
-            "price_action": f"UST 10Y {ust10.get('value', 4.98)}% | SGOV Yield ~4.0-4.25% (Dur ~0.12y)",
+            "price_action": f"UST 10Y {ust10.get('value', 4.98)}% | {ust3m_str} (Dur ~0.12y)",
         },
         {
             "market": "Emas (GLD / XAU)",
             "stock_ownership": "ETF Global 4.254t; Pembelian Bank Sentral +321t Q3 (WGC)",
-            "net_flow": "ETF Barat -$0,6B (1W EPFR) — belum konfirmasi inflow",
+            "net_flow": gold_flow_str,
             "positioning": f"CFTC MM 52W: {gold_cot.get('managed_money_52w_index', '-')}/100 | Prod: {gold_cot.get('producers_52w_index', '-')}/100",
             "price_action": f"GLD {gld.get('price_action', {}).get('last_close', '-')} | Verdict: {gld.get('verdict', '-')}",
         },
         {
             "market": "Tembaga (COPX / Copper)",
             "stock_ownership": "Stok LME 341k ton (93% di gudang AS — distorsi tarif)",
-            "net_flow": "Arus dana komoditas pasif masih tipis; fokus defisit hulu",
+            "net_flow": "Arus dana komoditas pasif selektif; fokus defisit hulu",
             "positioning": f"CFTC MM 52W: {cop_cot.get('managed_money_52w_index', '-')}/100 | Prod: {cop_cot.get('producers_52w_index', '-')}/100",
             "price_action": f"COPX {copx.get('price_action', {}).get('last_close', '-')} | Verdict: {copx.get('verdict', '-')}",
         },
@@ -1812,17 +1875,17 @@ def build_matrix_4d(
             "price_action": f"YTM {sbn.get('bond_specs', {}).get('ytm_gross_pct', '-')}% | ModDur {sbn.get('bond_specs', {}).get('modified_duration_yrs', '-')} thn (Bukan Kas)",
         },
         {
-            "market": "Ekuitas Indonesia (BEI / ADRO, BBCA, BMRI)",
+            "market": "Ekuitas Indonesia (BEI / BBCA, BMRI, ADRO)",
             "stock_ownership": "Kepemilikan domestik ~72%; kapitalisasi tertekan outflow YTD",
-            "net_flow": "IHSG -Rp315,2M (1D) / -Rp105,97T (YTD); ADRO +Rp1,55T YTD",
+            "net_flow": f"Asing BEI Rp{float(id_f1d):+,.1f}M (1D{id_obs_lbl}) / Rp{float(id_fytd):+,.2f}T (YTD)",
             "positioning": "Overhang konsultasi MSCI Standalone (s.d. 30 Apr / final 30 Jun 2027)",
-            "price_action": f"ADRO.JK Rp{adro.get('price_action', {}).get('last_close', '-')} | Verdict: {adro.get('verdict', '-')}",
+            "price_action": f"{id_price_lead} | BBCA Rp{bbca_px} ({bbca_vd})",
         },
         {
-            "market": "Aset Digital (BTC / ETH / ALGO)",
+            "market": "Aset Digital (BTC / ETH / SOL)",
             "stock_ownership": f"Global Stablecoin MCap ${stable.get('value', 278.48)}B (DefiLlama)",
-            "net_flow": f"Stablecoin 7D: {stable.get('weekly_flow', -2.10):+.2f}B | Crypto Funds -$0,7B",
-            "positioning": "Live Funding Rate & Open Interest Binance Futures (Tab Radar)",
+            "net_flow": f"Stablecoin 7D: {stable.get('weekly_flow', -2.10):+.2f}B | {crypto_flow_part}",
+            "positioning": "Live Funding Rate & Open Interest Binance Futures (Tab Kripto)",
             "price_action": f"BTC ${btc.get('price_action', {}).get('last_close', '-')} | Verdict: {btc.get('verdict', '-')}",
         },
     ]
@@ -1833,12 +1896,14 @@ def build_indonesia_deep_dive(
     db_overrides: Dict[str, Dict[str, Any]],
     usdidr_rate: float = 18448.0,
     jkse_df: Optional[pd.DataFrame] = None,
+    indonesia_macro_override: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    """PRD v1.1 §7.5: Panel Indonesia Deep Dive (BEI Foreign Flow 1D/5D/20D/YTD, Live IHSG, Kalender MSCI/FTSE, & 14 HSC Blacklist)."""
-    idx_tickers = [
+    """PRD v1.1 §7.5: Panel Indonesia Deep Dive (12 BEI Core + Custom .JK, Live IHSG, Arus Asing BEI Dinamis, Kalender MSCI/FTSE, & 14 HSC Blacklist)."""
+    core_idx_tickers = [
         "ADRO.JK",
         "AADI.JK",
         "INCO.JK",
+        "ANTM.JK",
         "PTBA.JK",
         "TINS.JK",
         "MDKA.JK",
@@ -1846,11 +1911,19 @@ def build_indonesia_deep_dive(
         "BMRI.JK",
         "BBCA.JK",
         "BBRI.JK",
+        "BBNI.JK",
     ]
+    custom_jk = [
+        i["ticker"] for i in instruments
+        if str(i.get("ticker") or "").endswith(".JK") and i["ticker"] not in core_idx_tickers
+    ]
+    idx_tickers = core_idx_tickers + custom_jk
+
     baseline_flows = {
         "ADRO.JK": {"net_1d_idr_b": -27.0, "net_5d_idr_b": -64.0, "net_20d_idr_b": -115.0, "net_ytd_idr_t": 1.55},
         "AADI.JK": {"net_1d_idr_b": 18.1, "net_5d_idr_b": 42.5, "net_20d_idr_b": 95.0, "net_ytd_idr_t": 0.48},
         "INCO.JK": {"net_1d_idr_b": 12.4, "net_5d_idr_b": 55.0, "net_20d_idr_b": 180.0, "net_ytd_idr_t": 1.98},
+        "ANTM.JK": {"net_1d_idr_b": None, "net_5d_idr_b": None, "net_20d_idr_b": None, "net_ytd_idr_t": -3.03},
         "PTBA.JK": {"net_1d_idr_b": 6.2, "net_5d_idr_b": 21.0, "net_20d_idr_b": 48.0, "net_ytd_idr_t": 0.32},
         "TINS.JK": {"net_1d_idr_b": 9.4, "net_5d_idr_b": 38.0, "net_20d_idr_b": 112.0, "net_ytd_idr_t": 0.64},
         "MDKA.JK": {"net_1d_idr_b": 15.2, "net_5d_idr_b": 48.0, "net_20d_idr_b": 140.0, "net_ytd_idr_t": 0.85},
@@ -1858,6 +1931,7 @@ def build_indonesia_deep_dive(
         "BMRI.JK": {"net_1d_idr_b": -75.0, "net_5d_idr_b": -410.0, "net_20d_idr_b": -1450.0, "net_ytd_idr_t": -19.06},
         "BBCA.JK": {"net_1d_idr_b": 389.8, "net_5d_idr_b": -290.0, "net_20d_idr_b": -1820.0, "net_ytd_idr_t": -32.20},
         "BBRI.JK": {"net_1d_idr_b": -142.0, "net_5d_idr_b": -580.0, "net_20d_idr_b": -2150.0, "net_ytd_idr_t": -24.80},
+        "BBNI.JK": {"net_1d_idr_b": None, "net_5d_idr_b": None, "net_20d_idr_b": None, "net_ytd_idr_t": -3.90},
     }
 
     # Hitung IHSG live secara dinamis dari ^JKSE jika tersedia
@@ -1905,17 +1979,29 @@ def build_indonesia_deep_dive(
             }
         )
 
+    ov_id = indonesia_macro_override if isinstance(indonesia_macro_override, dict) else {}
+
+    def _pick_num(key: str, default: float) -> float:
+        v = ov_id.get(key)
+        if v is None or v == "":
+            return default
+        try:
+            return round(float(v), 2)
+        except Exception:
+            return default
+
     return {
         "macro_kpis": {
             "ihsg_close": ihsg_close,
             "ihsg_1d_pct": ihsg_1d_pct,
             "ihsg_ytd_pct": ihsg_ytd_pct,
             "ihsg_obs_date": ihsg_obs_date,
-            "net_foreign_1d_idr_b": -315.22,
-            "net_foreign_ytd_idr_t": -105.97,
-            "bi_rate_pct": 6.25,
-            "sbn_10y_yield_pct": 8.19,
-            "fx_reserves_usd_b": 147.9,
+            "net_foreign_1d_idr_b": _pick_num("net_foreign_1d_idr_b", -315.22),
+            "net_foreign_ytd_idr_t": _pick_num("net_foreign_ytd_idr_t", -105.97),
+            "net_foreign_obs_date": str(ov_id.get("as_of_date") or "2026-12-18"),
+            "bi_rate_pct": _pick_num("bi_rate_pct", 6.25),
+            "sbn_10y_yield_pct": _pick_num("sbn_10y_yield_pct", 8.19),
+            "fx_reserves_usd_b": _pick_num("fx_reserves_usd_b", 147.9),
             "usdidr": round(usdidr_rate, 0),
         },
         "idx_stocks": stocks,
@@ -2653,8 +2739,15 @@ def run_demo_mode(
     }
 
     flow_reconciliation = custom_fund_flows if custom_fund_flows else build_default_flow_reconciliation()
-    matrix_4d = build_matrix_4d(macro_plumbing, demo_cot, analyzed, [sbn_fr0103])
     indonesia_deep_dive = build_indonesia_deep_dive(analyzed, db_overrides or {}, usdidr_rate=usdidr_rate, jkse_df=ohlcv.get("^JKSE"))
+    matrix_4d = build_matrix_4d(
+        macro_plumbing,
+        demo_cot,
+        analyzed,
+        [sbn_fr0103],
+        flow_reconciliation=flow_reconciliation,
+        indonesia_deep_dive=indonesia_deep_dive,
+    )
     alert_triggers = build_alert_triggers(analyzed)
     data_health = build_data_health_audit(
         macro_plumbing, demo_cot, demo_tff, indonesia_deep_dive, analyzed, ohlcv=ohlcv, ref_date=ref_date

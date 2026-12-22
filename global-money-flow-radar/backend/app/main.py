@@ -47,6 +47,7 @@ from app.firestore_state import (
     remove_custom_bei_ticker,
     remove_push_subscription,
     resolve_quarantine_entry,
+    update_indonesia_macro_override,
     upsert_push_subscription,
 )
 from app.push_service import (
@@ -401,6 +402,10 @@ def trigger_ai_auto_pipeline(
         add_fund_flow_entry(ff)
         cache.invalidate_prefix("radar:snapshot:")
 
+    def _apply_id_macro(patch: Dict[str, Any]) -> None:
+        update_indonesia_macro_override(patch)
+        cache.invalidate_prefix("radar:snapshot:")
+
     try:
         custom_tickers = [str(c.get("ticker", "")).upper() for c in get_custom_universe() if c.get("ticker")]
         dismissed_tickers = get_dismissed_bei_tickers()
@@ -412,6 +417,7 @@ def trigger_ai_auto_pipeline(
             snapshot_builder=refresh_and_cache,
             apply_override_fn=_apply_ov,
             apply_fund_flow_fn=_apply_ff,
+            apply_indonesia_macro_fn=_apply_id_macro,
             mode=req.mode,
             enable_web_search=req.enable_web_search,
             extra_universe_tickers=custom_tickers,
@@ -448,6 +454,7 @@ def trigger_ai_auto_pipeline(
             "auto_applied_count": len(run_res.get("auto_applied") or []),
             "rejected_count": len(run_res.get("rejected_items") or []),
             "suggested_bei_count": len(persisted.get("suggested_bei_tickers") or []),
+            "indonesia_macro_updated": run_res.get("indonesia_macro_updated"),
             "push_delivery": {
                 "configured": push_delivery.get("configured", False),
                 "sent": push_delivery.get("sent", 0),

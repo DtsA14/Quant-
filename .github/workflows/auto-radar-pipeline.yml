@@ -85,7 +85,7 @@ jobs:
           BODY=$(echo "$RESPONSE" | sed '$d')
 
           echo "HTTP Status: ${HTTP_CODE}"
-          echo "$BODY" | jq '{status, storage_backend, auto_applied_count, quarantine_count, rejected_count, suggested_bei_count, push_delivery, regime: .latest_brief.regime_label, headline: .latest_brief.headline}' || echo "$BODY"
+          echo "$BODY" | jq '{status, storage_backend, auto_applied_count, quarantine_count, rejected_count, suggested_bei_count, indonesia_macro_updated, push_delivery, regime: .latest_brief.regime_label, headline: .latest_brief.headline}' || echo "$BODY"
 
           if [ "$HTTP_CODE" -lt 200 ] || [ "$HTTP_CODE" -ge 300 ]; then
             echo "::error::Auto-pipeline gagal dengan HTTP ${HTTP_CODE}"

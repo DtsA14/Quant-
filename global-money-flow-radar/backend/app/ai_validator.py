@@ -1080,6 +1080,77 @@ def validate_asset_ticker_candidate(
 validate_bei_ticker_candidate = validate_asset_ticker_candidate
 
 
+def validate_indonesia_macro_update(
+    macro_obj: Optional[Dict[str, Any]],
+    citations: List[Dict[str, Any]],
+    max_age_days: int = 10,
+) -> Dict[str, Any]:
+    """
+    Validasi deterministik ketat untuk update agregat Makro Indonesia (BEI Net Foreign 1D/YTD, BI-Rate, SBN 10Y, Cadeva):
+    - Wajib ada evidence_quote berangka & sumber kredibel (TIER_1/TIER_2 atau sitasi terkonfirmasi)
+    - Batas kewajaran satuan (mencegah salah baca Miliar vs Triliun)
+    - Tanggal observasi valid & tidak basi (> max_age_days hari).
+    """
+    if not isinstance(macro_obj, dict):
+        return {"valid": False, "patch": {}, "reason": "Kosong"}
+
+    quote = str(macro_obj.get("evidence_quote") or "").strip()
+    if len(quote) < 12 or not _evidence_has_number(quote):
+        return {"valid": False, "patch": {}, "reason": "Kutipan bukti angka terlalu pendek atau tanpa nominal."}
+
+    today = datetime.now(timezone.utc).date()
+    as_of_raw = str(macro_obj.get("as_of_date") or "").strip()[:10]
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", as_of_raw):
+        as_of_raw = today.strftime("%Y-%m-%d")
+    try:
+        obs_dt = datetime.strptime(as_of_raw, "%Y-%m-%d").date()
+        age = (today - obs_dt).days
+        if age > max_age_days or age < -1:
+            return {"valid": False, "patch": {}, "reason": f"Tanggal data makro RI di luar rentang wajar ({as_of_raw})."}
+    except ValueError:
+        return {"valid": False, "patch": {}, "reason": "Format tanggal as_of_date tidak valid."}
+
+    src_url = str(macro_obj.get("source_url") or "").strip()
+    tier = classify_source_tier(src_url, quote)
+    corroborating = sum(
+        1 for c in (citations or []) if classify_source_tier(c.get("url"), str(c.get("title") or "")) in ("TIER_1", "TIER_2")
+    )
+    if tier not in ("TIER_1", "TIER_2") and corroborating < 2:
+        return {
+            "valid": False,
+            "patch": {},
+            "reason": f"Sumber makro RI belum termasuk whitelist Tier-1/Tier-2 ({tier}, {corroborating} sitasi).",
+        }
+
+    bounds = {
+        "net_foreign_1d_idr_b": (-15000.0, 15000.0),
+        "net_foreign_ytd_idr_t": (-500.0, 500.0),
+        "bi_rate_pct": (2.0, 15.0),
+        "sbn_10y_yield_pct": (3.0, 15.0),
+        "fx_reserves_usd_b": (50.0, 350.0),
+    }
+    patch: Dict[str, Any] = {}
+    for field, (lo, hi) in bounds.items():
+        val = macro_obj.get(field)
+        if val is None or val == "":
+            continue
+        try:
+            fval = float(val)
+        except Exception:
+            continue
+        if lo <= fval <= hi:
+            patch[field] = round(fval, 2)
+
+    if not patch:
+        return {"valid": False, "patch": {}, "reason": "Tidak ada angka makro RI dalam batas kewajaran."}
+
+    patch["as_of_date"] = as_of_raw
+    patch["source_url"] = src_url[:300] if src_url else (citations[0]["url"][:300] if citations else "")
+    patch["evidence_quote"] = quote[:240]
+    patch["source_tier"] = tier
+    return {"valid": True, "patch": patch, "reason": f"Terverifikasi ({tier}, {len(patch) - 4} metrik)."}
+
+
 def run_validated_auto_pipeline(
     provider: Literal["deepseek", "openrouter"],
     api_key: str,
@@ -1088,14 +1159,15 @@ def run_validated_auto_pipeline(
     snapshot_builder,
     apply_override_fn,
     apply_fund_flow_fn,
+    apply_indonesia_macro_fn=None,
     mode: Literal["daily", "weekly", "full"] = "full",
     enable_web_search: bool = True,
     extra_universe_tickers: Optional[List[str]] = None,
     dismissed_tickers: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     """
-    Menjalankan pipeline otomatis 3 lapis (jadwal pagi 08:00 WIB):
-    1. Collector + AI Extractor (BEI Foreign Flow, Global/Commodity/Crypto Pulse, &/atau Weekly EPFR/Lipper/ICI + Saran Aset Baru)
+    Menjalankan pipeline otomatis 3 lapis (jadwal pagi 07:53 WIB):
+    1. Collector + AI Extractor (BEI Foreign Flow & Agregat Makro RI, Global/Commodity/Crypto Pulse, &/atau Weekly EPFR/Lipper/ICI + Saran Aset Baru)
     2. Multi-Layer Validator (Lapisan A Deterministic Rule Guard + Lapisan B AI Critic)
     3. Lapisan C Autonomous Cross-Check Verifier (auto-triage + verifikasi silang domain independen)
     4. Routing (PASS -> Auto-Apply, QUARANTINE -> Pending Queue, REJECT -> Audit Log) + Auto Executive Brief.
@@ -1108,7 +1180,7 @@ def run_validated_auto_pipeline(
             (
                 "BEI Foreign Flow & Indonesia Macro",
                 "flow_override",
-                f'("BBCA" OR "BMRI" OR "BBRI" OR "BBNI" OR "ADRO" OR "INCO" OR "ANTM" OR "IHSG") ("net buy" OR "net sell" OR "asing") "{month_id}"',
+                f'("IHSG" OR "BBCA" OR "BMRI" OR "BBRI" OR "ADRO" OR "INCO") ("net buy" OR "net sell" OR "asing" OR "seluruh pasar") "{month_id}"',
             )
         )
         tasks.append(
@@ -1132,6 +1204,7 @@ def run_validated_auto_pipeline(
     rejected_items: List[Dict[str, Any]] = []
     task_summaries: List[Dict[str, Any]] = []
     raw_asset_suggestions: List[Dict[str, Any]] = []
+    applied_indonesia_macro: Optional[Dict[str, Any]] = None
 
     active_valid_tickers = set(VALID_UNIVERSE_SET) | {str(t).upper().strip() for t in (extra_universe_tickers or []) if t}
     dismissed_set = {str(t).upper().strip() for t in (dismissed_tickers or []) if t}
@@ -1163,6 +1236,12 @@ def run_validated_auto_pipeline(
         ffs = ext.get("fund_flows") or []
         for sg in ext.get("suggested_bei_tickers") or []:
             raw_asset_suggestions.append(sg)
+
+        if ext.get("indonesia_macro") and apply_indonesia_macro_fn is not None:
+            id_check = validate_indonesia_macro_update(ext.get("indonesia_macro"), citations)
+            if id_check.get("valid") and id_check.get("patch"):
+                apply_indonesia_macro_fn(id_check["patch"])
+                applied_indonesia_macro = id_check["patch"]
 
         critic_map = run_ai_critic_audit(
             provider=provider,
@@ -1320,6 +1399,7 @@ def run_validated_auto_pipeline(
         "quarantine_items": quarantine_items,
         "rejected_items": rejected_items,
         "suggested_bei_tickers": verified_asset_suggestions,
+        "indonesia_macro_updated": applied_indonesia_macro,
         "latest_brief": brief,
         "fresh_snapshot": fresh_snapshot,
     }

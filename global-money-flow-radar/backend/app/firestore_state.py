@@ -35,6 +35,7 @@ def _default_state() -> Dict[str, Any]:
         "custom_universe": [],
         "suggested_bei_tickers": [],
         "dismissed_bei_tickers": [],
+        "indonesia_macro": {},
         "updated_at_utc": None,
     }
 
@@ -592,3 +593,37 @@ def prune_push_subscriptions(expired_endpoints: List[str]) -> int:
         if len(kept) != len(subs):
             _write_push_subs_unlocked(kept)
         return len(subs) - len(kept)
+
+
+def get_indonesia_macro_override() -> Dict[str, Any]:
+    """Mengambil override tervalidasi untuk agregat Makro Indonesia (BEI Net Foreign 1D/YTD, BI-Rate, SBN 10Y, Cadeva)."""
+    st = load_auto_state(force_remote=False)
+    raw = st.get("indonesia_macro")
+    return dict(raw) if isinstance(raw, dict) else {}
+
+
+def update_indonesia_macro_override(patch: Dict[str, Any]) -> Dict[str, Any]:
+    """Menggabungkan update Makro Indonesia tervalidasi ke Firestore tanpa menimpa field bulanan yang sedang null."""
+    if not isinstance(patch, dict) or not patch:
+        return get_indonesia_macro_override()
+    state = load_auto_state(force_remote=True)
+    cur = dict(state.get("indonesia_macro") or {}) if isinstance(state.get("indonesia_macro"), dict) else {}
+    for k in (
+        "net_foreign_1d_idr_b",
+        "net_foreign_ytd_idr_t",
+        "bi_rate_pct",
+        "sbn_10y_yield_pct",
+        "fx_reserves_usd_b",
+        "as_of_date",
+        "source_url",
+        "evidence_quote",
+        "source_tier",
+    ):
+        val = patch.get(k)
+        if val is not None and val != "":
+            cur[k] = val
+    cur["updated_at_utc"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    state["indonesia_macro"] = cur
+    persist_auto_state(state)
+    return cur
+
