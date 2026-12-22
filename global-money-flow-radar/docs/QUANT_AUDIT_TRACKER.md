@@ -5,27 +5,29 @@
 - **Audit Date:** 22 Desember 2026
 - **Baseline Commit:** `c91c4cf` (Backend rev `00024-m9n`, Frontend rev `00029-m64`)
 - **Audit Scope:** Quant Engine (`radar_engine.py`), Scheduler & Carry-Forward (`scheduler.py`), Authentication (`auth.py`), AI Multi-Layer Validator (`ai_validator.py`), Regression Tests (`test_radar_engine.py`)
-- **Current Verdict:** **NOT YET DECISION-GRADE** *(Wave 1 + Wave 1 Deep + Wave 1.5 Runtime Reproduction selesai; perbaikan Wave 2 siap dieksekusi)*
+- **Repro Script:** [`docs/repro/wave1_5_repro.py`](./repro/wave1_5_repro.py) (offline-deterministic, zero network calls)
+- **Test Environment:** Python `3.12.16` | `pandas 3.1.2` | Linux
+- **Current Verdict:** **NOT YET DECISION-GRADE — Wave 2 GO** *(Wave 1 + Wave 1 Deep + Wave 1.5 Runtime Reproduction selesai & terkalibrasi)*
 
 ---
 
 ## Ringkasan Eksekutif
 
-Dokumen ini melacak seluruh temuan audit independen (**Wave 1** & **Wave 1 Deep**), hasil verifikasi silang terhadap source code & konfigurasi Cloud Run aktual, bukti eksekusi runtime (**Wave 1.5 — 5/5 Eksperimen Reproduksi FAIL + 2 temuan bonus**), serta backlog perbaikan berprioritas (`P0` → `P3`).
+Dokumen ini berfungsi sebagai **engineering remediation & verification ledger** untuk seluruh temuan audit independen (**Wave 1** & **Wave 1 Deep**), hasil verifikasi silang terhadap source code & konfigurasi runtime, bukti reproduksi (**Wave 1.5**), urutan patch berprioritas (`P0` → `P3`), dan **Wave 2 Verification Protocol**.
 
-> **Prinsip utama:** Risiko terbesar bukan dashboard menampilkan `WAIT` padahal seharusnya `BUY`, melainkan menampilkan **`BUY CANDIDATE` dengan `HIGH confidence`** saat data pendukung sudah kedaluwarsa, tidak lengkap, atau belum terverifikasi.
+> **Prinsip utama:** Risiko terbesar bukan dashboard menampilkan `WAIT` padahal seharusnya `BUY`, melainkan menampilkan **`BUY CANDIDATE` dengan `HIGH confidence`** saat data pendukung sudah kedaluwarsa, tidak lengkap, atau belum terverifikasi. Tujuan Wave 2 adalah membuat Quant **lebih jujur saat data tidak memadai**, bukan lebih sering menghasilkan `PASS` atau `BUY`.
 
 ---
 
-## 1. Wave 1 — Initial Repository Audit (Findings 01–05)
+## 1. Wave 1 — Initial Repository Audit (Findings `W1-01` – `W1-05`)
 
 | ID | Temuan | Lokasi Kode | Severity | Status Verifikasi Kode & Produksi | Keputusan Engineering |
 | :--- | :--- | :--- | :---: | :--- | :--- |
-| **W1-01** | **Potential Auth Bypass (Fail-Open)** — Jika `FIREBASE_PROJECT_ID` dan `ADMIN_API_KEY` sama-sama kosong, `verify_mutation_auth()` return `None` untuk 16 endpoint mutasi. | `backend/app/auth.py:141-144`<br>`backend/app/main.py` | High (Conditional) | **Kode: VALID.**<br>**Cloud Run Live: AMAN** (`FIREBASE_PROJECT_ID` & `OWNER_EMAIL` terpasang aktif + GitHub OIDC RS256 `refs/heads/main`). Bukan eksploit aktif saat ini. | **P0 — Fix.** Ubah default menjadi **fail-closed** (`401/503` jika auth tidak dikonfigurasi), kecuali flag lokal eksplisit `ALLOW_UNAUTHENTICATED_LOCAL_DEV=true`. |
-| **W1-02** | **Yield Curve Fallback Salah Label & Definisi** — Fallback Yahoo mengurangkan `ust_10y - ust_3m`, tetapi disimpan ke key `curve_10y_2y` dengan metric ID `curve_10y_3m`. | `backend/app/scheduler.py:178-183`<br>`backend/app/radar_engine.py:2379-2384`<br>`frontend/src/app/page.tsx:1004` | High (Confirmed Bug) | **100% VALID.** Normalnya US Treasury/FRED mengisi `10Y-2Y` asli (`radar_engine.py:729-735`), namun jika keduanya gagal, `10Y-3M` menyamar sebagai `Kurva 10Y–2Y` dan memicu inversi checklist `m1`. | **P0 — Fix.** Pisahkan murni ke key `curve_10y_3m`; jangan pernah menulis `10Y-3M` ke `curve_10y_2y`. |
-| **W1-03** | **Stale Data Carry-Forward** — Snapshot lama dipertahankan saat API timeout tanpa jaminan re-evaluasi umur di seluruh downstream scoring. | `backend/app/scheduler.py:97-131, 198-202` | Critical (naik dari High setelah Wave 1.5) | **TERKONFIRMASI RUNTIME.** Guard `is_stale` sebenarnya sudah ada di `analyze_instrument` & `build_data_health_audit`, **tetapi** carry-forward `prev_inst_map` & `prev_cot` menyalin objek mentah beserta `is_stale: False` lama! | **P0 — Fix.** Hitung ulang umur terhadap `date.today()`, pisahkan status `LIVE` / `CARRIED_FORWARD` / `STALE`, dan paksa downgrade ke `WAIT — STALE DATA` / `LOW` bila basi. |
-| **W1-04** | **Test Coverage Belum Sebanding Kompleksitas** — Baru ada 1 file test (312 baris, 8 test case). | `backend/tests/test_radar_engine.py` | Medium–High | **100% VALID.** Belum ada test auth, kegagalan scheduler/carry-forward, regression quant formula, Bond Math adversarial, maupun API integration. | **P1 — Fix.** Tambah regression & adversarial test suite bersamaan dengan tiap perbaikan P0–P2. |
-| **W1-05** | **God Files & Maintainability** — `radar_engine.py` (125 KB), `ai_validator.py` (58 KB), `ai_assistant.py` (48 KB), `main.py` (29 KB), `page.tsx` (169 KB). | Multi-file | Medium | **VALID secara ukuran.** | **P3 — Tunda / Bertahap.** Jangan refactor besar sebelum P0–P2 selesai dan regression test menjadi jaring pengaman. |
+| **W1-01** | **Potential Auth Bypass (Fail-Open)** — Jika `FIREBASE_PROJECT_ID` & `ADMIN_API_KEY` kosong, `verify_mutation_auth()` return `None` pada 16 endpoint mutasi. | `backend/app/auth.py:141-144`<br>`backend/app/main.py` | High (Conditional) | **Kode: VALID.**<br>**Cloud Run Live:** Env `FIREBASE_PROJECT_ID` & `OWNER_EMAIL` terpasang, **namun** belum cukup sebagai bukti final — wajib diverifikasi dengan pengujian HTTP `401` tanpa token pada seluruh 16 endpoint mutasi + cek IAM Cloud Run. | **P0 — Fix.** Ubah default menjadi **fail-closed** (`401/503` jika auth tidak terkonfigurasi), kecuali flag lokal eksplisit `ALLOW_UNAUTHENTICATED_LOCAL_DEV=true`, lalu uji seluruh 16 endpoint mutasi. |
+| **W1-02** | **Yield Curve Fallback Salah Label & Definisi** — Fallback Yahoo mengurangkan `ust_10y - ust_3m`, tetapi disimpan ke key `curve_10y_2y` dengan metric ID `curve_10y_3m`. | `backend/app/scheduler.py:178-183`<br>`backend/app/radar_engine.py:2379-2384`<br>`frontend/src/app/page.tsx:1004` | High (Confirmed Bug) | **100% VALID.** Normalnya US Treasury/FRED mengisi `10Y-2Y` asli (`radar_engine.py:729-735`), tetapi saat keduanya gagal, `10Y-3M` menyamar sebagai `Kurva 10Y–2Y` dan memicu inversi checklist `m1`. | **P0 — Fix.** Pisahkan murni ke key `curve_10y_3m`; jangan pernah menulis `10Y-3M` ke `curve_10y_2y`. |
+| **W1-03** | **Stale Data Carry-Forward** — Snapshot lama dipertahankan saat API timeout tanpa jaminan re-evaluasi umur pada downstream scoring. | `backend/app/scheduler.py:97-131, 198-202` | **Critical** *(naik dari High pasca Wave 1.5)* | **TERKONFIRMASI RUNTIME (`QA-09`).** Guard `is_stale` ada di `analyze_instrument` & `build_data_health_audit`, **tetapi** carry-forward `prev_inst_map` & `prev_cot` menyalin objek mentah beserta `is_stale: False` lama. | **P0 — Fix.** Terapkan model 3-timestamp (`observed_at`, `published_at`, `fetched_at`) & threshold freshness spesifik per jenis sumber berbasis UTC; paksa downgrade ke `WAIT — STALE DATA` / `LOW` saat kedaluwarsa. |
+| **W1-04** | **Test Coverage Belum Sebanding Kompleksitas** — Hanya 1 file test (`312` baris, 8 test case). | `backend/tests/test_radar_engine.py` | Medium–High | **100% VALID.** Belum mencakup auth 16 endpoint, kegagalan scheduler/carry-forward, regression formula quant, Bond Math B01–B08, maupun API integration. | **P0–P2 — Fix bertahap.** Setiap batch patch wajib membawa automated regression test terkait. |
+| **W1-05** | **God Files & Maintainability** — `radar_engine.py` (125 KB), `ai_validator.py` (58 KB), `ai_assistant.py` (48 KB), `main.py` (29 KB), `page.tsx` (169 KB). | Multi-file | Medium | **VALID secara ukuran.** | **P3 — Tunda / Bertahap.** Hanya dilakukan *setelah* P0–P2 selesai dan regression test menjadi pagar pelindung. |
 
 ---
 
@@ -35,125 +37,169 @@ Dokumen ini melacak seluruh temuan audit independen (**Wave 1** & **Wave 1 Deep*
 
 | ID | Temuan | Lokasi Kode | Severity | Hasil Cross-Check & Kalibrasi |
 | :--- | :--- | :--- | :---: | :--- |
-| **AQ-01** | **RR Score Discontinuity** — Step function keras (`1.49 -> 20`, `1.50 -> 50`, `1.99 -> 50`, `2.00 -> 75`). | `radar_engine.py:1270-1284` | Medium | **VALID** (sesuai tabel PRD v1.1 awal, bukan bug fatal). **Rencana (P3):** Ganti ke piecewise linear interpolation halus (`0->0`, `1.0->20`, `1.5->50`, `2.0->75`, `2.5->85`, `3.0->95`, `>=4.0->100`). |
-| **AQ-02** | **Short-History Trend Inflation** — Fallback `sma50 = ema20` dan `sma200 = sma50` saat bar `< 50` / `< 200` menggandakan skor trend pada instrumen baru (IPO). | `radar_engine.py:1461-1491` | High | **100% VALID.** Aman untuk 24 ticker inti (`1y` ~250 bar), tapi langsung bocor di saham IPO baru / histori pendek. **Rencana (P1):** Set `None` bila bar kurang, normalisasi bobot hanya untuk indikator tersedia, dan turunkan `evidence_confidence`. |
-| **AQ-03** | **Liquidity Fallback Terlalu Optimistis** — Saat `adtv_20d == 0` (volume hilang), `crowding_risk` jatuh ke `30.0` (lebih aman dari saham likuiditas rendah `60.0` & menengah `35.0`). | `radar_engine.py:1600-1604` | Medium | **100% VALID (terbalik).** **Rencana (P0/P1):** Jika ADTV kosong/0 (non-preservasi/non-COT), set `crowding_risk = 65.0`, tandai `liquidity_unknown`, dan turunkan confidence. |
+| **AQ-01** | **RR Score Discontinuity** — Step function (`1.49 -> 20`, `1.50 -> 50`, `1.99 -> 50`, `2.00 -> 75`). | `radar_engine.py:1270-1284` | Medium | **VALID** (sesuai tabel PRD v1.1 awal, bukan bug fatal). **Rencana (P3):** Ganti ke piecewise linear interpolation halus. |
+| **AQ-02** | **Short-History Trend Inflation** — Fallback `sma50 = ema20` dan `sma200 = sma50` saat bar `< 50` / `< 200` menggandakan skor trend pada instrumen baru (IPO). | `radar_engine.py:1461-1491` | High | **100% VALID.** **Rencana (P1):** Set `None` bila bar kurang, normalisasi bobot hanya pada indikator tersedia, dan turunkan `evidence_confidence`. |
+| **AQ-03** | **Liquidity Fallback Terlalu Optimistis** — Saat `adtv_20d == 0` (volume hilang), `crowding_risk` jatuh ke `30.0` (lebih rendah dari saham likuiditas rendah `60.0` & menengah `35.0`). | `radar_engine.py:1600-1604` | Medium | **100% VALID (terbalik).** **Rencana (P0):** Jika ADTV kosong/0 (non-preservasi/non-COT), set `crowding_risk = 65.0`, tandai `liquidity_status = "UNKNOWN"`, dan turunkan confidence. |
 | **AQ-04** | **Bond Math: Accrued Interest Tidak Masuk YTM Solver** — `dirty_price_pct` dihitung, tetapi YTM, Macaulay Duration & Convexity diselesaikan memakai `clean_price_pct`. | `radar_engine.py:1121-1155` | High | **100% VALID.** **Rencana (P1):** Selesaikan YTM, Macaulay Duration, Modified Duration, dan Convexity terhadap **dirty price** pada jadwal kupon aktual. |
-| **AQ-05** | **Bond Math: Simplified Coupon Schedule & Validasi Input** — `n_periods = max(1, int(round(years_to_mat * freq)))` mengabaikan tanggal kupon aktual, fractional stub period, dan Act/Act. Selain itu `clean_price=0` crash `ZeroDivisionError` dan kupon negatif diterima tanpa error. | `radar_engine.py:1113-1131` | High | **100% VALID.** Pada FR0103 (22 Des 2026), jadwal asli punya **18 kupon** (`w=0.1304`), bukan `17` periode bulat — membuat ModDur melenceng `+0.16` tahun. **Rencana (P1):** Generate jadwal kupon mundur dari `maturity_date`, pakai fractional Act/Act, auto-compute AI bila tidak diisi, dan validasi ketat (`clean_price > 0`, `coupon >= 0`, `horizon <= maturity`, konvergensi bisection/Newton). |
-| **AQ-06** | **Bond Math: R:R Membandingkan Horizon Berbeda** — Pembilang memakai Total Return 12 bulan (carry + cap gain), penyebut memakai instant MTM shock tanpa carry. | `radar_engine.py:1165-1175` | High | **VALID (dengan kalibrasi).** Shock MTM instan tetap penting ditampilkan sebagai alarm stress jangka pendek, namun R:R utama harus sepadan horizon. **Rencana (P1):** Hitung & tampilkan eksplisit **same-horizon R:R** (12M total return vs 12M stress / instant price-to-price) sambil tetap mempertahankan `stop_mtm_drawdown_pct` sebagai metrik stress terpisah. |
-| **AQ-07** *(tambahan)* | **Relative Strength Tanpa Benchmark / Histori Pendek** — `bench_close is None` menghasilkan `rs_composite_score = 50.0` tanpa flag atau penalti confidence; 20D saja dinormalisasi jadi 100%. | `radar_engine.py:1237-1267` | Medium–High | **100% VALID.** **Rencana (P1):** Tambahkan `benchmark_available` & `available_horizons`, turunkan `evidence_confidence` jika benchmark absen atau horizon `< 3`. |
-| **AQ-08** *(tambahan)* | **Evidence Confidence & Gatekeeper Risk Gate** — `confidence` hanya cek umur OHLCV & `Default netral`; Gatekeeper belum menjadikan `risk_score` ekstrem sebagai hard gate. | `radar_engine.py:1607-1633` | High | **VALID (dengan kalibrasi).** **Rencana (P0/P3):** Jadikan `evidence_confidence` multidimensi (price freshness, flow freshness, indicator completeness, benchmark/liquidity availability, carried-forward). Tambahkan hard risk gate wajar (mis. `risk_score >= 80` blokir/cap `BUY` menjadi `WATCH`). |
-| **AQ-09** *(tambahan)* | **ATR SMA vs Wilder Smoothing** — `compute_atr` memakai `tr.rolling(window).mean()` alih-alih Wilder's EWM (`alpha = 1/window`). | `radar_engine.py:1229-1234` | Medium | **VALID (minor, deviasi tipikal 2–5%).** **Rencana (P3):** Migrasi ke Wilder's smoothing agar konsisten dengan standar TradingView/Stockbit + uji edge case gap/outlier. |
+| **AQ-05** | **Bond Math: Simplified Coupon Schedule & Validasi Input** — `n_periods = round(years_to_mat * freq)` mengabaikan tanggal kupon aktual & fractional period Act/Act. Selain itu `clean_price=0` crash `ZeroDivisionError` dan kupon negatif diterima. | `radar_engine.py:1113-1131` | High | **100% VALID.** Pada FR0103, jadwal asli punya **18 kupon**, bukan `17` periode bulat — membuat ModDur melenceng `+0.16` thn (near-coupon) dan YTM melenceng `+3.3 bps` (mid-coupon). **Rencana (P1):** Generate jadwal kupon mundur dari `maturity_date`, Act/Act fractional period, solver Newton + bisection fallback, dan validasi adversarial B01–B08. |
+| **AQ-06** | **Bond Math: R:R Membandingkan Horizon Berbeda** — Pembilang memakai Total Return 12 bulan (carry + cap gain), penyebut memakai instant MTM shock tanpa carry. | `radar_engine.py:1165-1175` | High | **VALID (dengan kalibrasi).** Shock MTM instan tetap berguna sebagai alarm stress jangka pendek, tetapi R:R utama harus sepadan horizon. **Rencana (P1):** Pisahkan eksplisit **same-horizon R:R** dan pertahankan `stop_mtm_drawdown_pct` sebagai metrik stress terpisah. |
+| **AQ-07** | **Relative Strength Tanpa Benchmark / Histori Pendek** — `bench_close is None` menghasilkan `rs_composite_score = 50.0` tanpa flag/penalti confidence; horizon 20D saja dinormalisasi jadi 100%. | `radar_engine.py:1237-1267` | Medium–High | **100% VALID.** **Rencana (P1):** Sertakan `benchmark_available` & `available_horizons`, turunkan `evidence_confidence` jika benchmark absen atau horizon `< 3`. |
+| **AQ-08** | **Evidence Confidence & Gatekeeper Risk Gate** — `confidence` hanya cek umur OHLCV & `Default netral`; Gatekeeper belum menjadikan `risk_score` ekstrem sebagai hard gate. | `radar_engine.py:1607-1633` | High | **VALID (dengan kalibrasi).** **Rencana (P3):** Jadikan `evidence_confidence` multidimensi dan tambahkan hard risk gate eksplisit (mis. `risk_score >= 80` blokir/cap `BUY` menjadi `WATCH`). |
+| **AQ-09** | **ATR SMA vs Wilder Smoothing** — `compute_atr` memakai `tr.rolling(window).mean()` alih-alih Wilder's EWM (`alpha = 1/window`). | `radar_engine.py:1229-1234` | Medium | **VALID (deviasi metodologi minor, tipikal 2–5%).** **Rencana (P3):** Migrasi ke Wilder's smoothing + dokumentasi + uji gap/outlier. |
 
 ### B. AI & Data Integrity Audit (`backend/app/ai_validator.py`)
 
 | ID | Temuan | Lokasi Kode | Severity | Hasil Cross-Check & Kalibrasi Praktis |
 | :--- | :--- | :--- | :---: | :--- |
-| **AI-01** | **Unknown Publication Date Dianggap Fresh (`0` hari)** — `_parse_age_days("")` atau `"fetched"` return `0`; tanggal rusak return `None` lalu lolos guard. | `ai_validator.py:218-233, 279-285, 388-394` | High | **VALID, TAPI JANGAN LANGSUNG `REJECT`.** Hasil DeepSeek Web Search kadang tidak memuat header `published` (tanggalnya ada di dalam kutipan). **Kalibrasi (P0):** Pisahkan `PUBLISHED_AT`, `FETCHED_AT`, `UNKNOWN_DATE`. Jika `UNKNOWN_DATE` dan tidak ada tanggal valid di kutipan/period → paksa **`QUARANTINE`** (tidak boleh auto-`PASS`). |
-| **AI-02** | **Numeric Evidence Hanya Cek Keberadaan Digit** — `_evidence_has_number()` hanya pakai regex ada angka; ekstraksi `+$95B` padahal kutipan `"$12.54 billion"` tetap `PASS` di Lapisan A. | `ai_validator.py:236-237, 296-297, 396-397` | High | **VALID, PAKAI PENDEKATAN HYBRID.** Jangan mengganti AI Critic menjadi 100% regex (rapuh lintas bahasa ID/EN/CN seperti `"Rp630,54 M"` vs `"335.6亿美元"`). **Kalibrasi (P2):** Untuk `fund_flow`, wajib verifikasi deterministik bahwa nilai absolut `net_flow_usd_b` (skala B/M/亿) muncul di `evidence_quote`; untuk `flow_override`, wajibkan kata kunci arus asing/flow (bukan sekadar harga saham) di kutipan. |
-| **AI-03** | **Corroboration Menghitung Artikel dari Domain Sama** — 2 artikel dari `reuters.com` dihitung `corroborating = 2` sebagai sitasi independen. | `ai_validator.py:300-303, 399-406` | High | **100% VALID.** **Rencana (P2):** Hitung corroboration berdasarkan **unique root domain** (`_root_domain(url)`), bukan jumlah artikel mentah. |
-| **AI-04** | **Layer C Promotion Bergantung Penuh pada Judge LLM** — `corroborating_url` dari Judge tidak diikat deterministik ke daftar `indep` yang ditemukan search. | `ai_validator.py:780-877` | High | **VALID.** **Rencana (P2):** Wajibkan `corroborating_url` exact-match terhadap URL yang benar-benar ada di `indep` (anti-halusinasi URL) + wajibkan Judge mengisi structured boolean checklist (`ticker_match`, `direction_match`, `period_match`, `amount_consistent`) yang seluruhnya harus `true` agar Python menerima `PROMOTE_PASS`. |
+| **AI-01** | **Unknown Publication Date Dianggap Fresh (`0` hari)** — `_parse_age_days("")` / `"fetched"` return `0`; tanggal rusak return `None` lalu lolos guard. | `ai_validator.py:218-233, 279-285, 388-394` | High | **VALID (kalibrasi: `QUARANTINE`, bukan langsung `REJECT`).** Hasil web search kadang tidak menyertakan header `published` (tanggal ada di kutipan). **Rencana (P0):** Pisahkan `published_at`, `fetched_at`, dan `UNKNOWN_DATE`. Bila `UNKNOWN_DATE` tanpa tanggal valid terdeteksi di kutipan/period → paksa **`QUARANTINE`** (tidak boleh auto-`PASS`). |
+| **AI-02** | **Numeric Evidence Hanya Cek Keberadaan Digit** — `_evidence_has_number()` hanya pakai regex ada digit; ekstraksi `+$95B` vs kutipan `"$12.54 billion"` tetap `PASS` di Lapisan A. | `ai_validator.py:236-237, 296-297, 396-397` | High | **VALID (pendekatan hybrid).** Untuk `fund_flow`, wajib verifikasi deterministik bahwa nilai absolut `net_flow_usd_b` (skala B/M/亿) muncul di `evidence_quote`; untuk `flow_override`, wajibkan konteks arus dana/asing (bukan hanya harga saham) sambil tetap memakai AI Critic untuk semantik lintas bahasa ID/EN/CN. |
+| **AI-03** | **Corroboration Belum Membuktikan Independensi Klaim** — 2 artikel dari domain sama (`reuters.com`) dihitung 2 sitasi; sebaliknya, 2 domain berbeda (mis. Reuters & Bloomberg) bisa saja mengutip 1 press release yang sama. | `ai_validator.py:300-303, 399-406` | High | **100% VALID (diperketat pasca review).** Unique root domain hanyalah **syarat minimum (precondition)**, bukan bukti akhir. **Rencana (P2):** Hitung unique root domain di Lapisan A **dan** wajibkan evaluasi terstruktur atas 6 dimensi klaim: *identitas instrumen, arah arus, nominal & mata uang, periode pelaporan, definisi metrik, dan independensi sumber primer* (bedakan sindikasi vs sumber terpisah). |
+| **AI-04** | **Layer C Promotion Bergantung Penuh pada Judge LLM** — `corroborating_url` dari Judge tidak diikat deterministik ke daftar `indep` hasil search. | `ai_validator.py:780-877` | High | **VALID.** **Rencana (P2):** Wajibkan `corroborating_url` exact-match terhadap URL yang ada di `indep` + wajibkan structured boolean checklist (`instrument_match`, `direction_match`, `amount_currency_match`, `period_match`, `metric_match`, `independent_origin`) sebelum Python menerima `PROMOTE_PASS`. |
 
-### C. Adversarial QA & Temuan Bonus dari Cross-Check
+### C. Adversarial QA & Temuan Bonus
 
 | ID | Temuan | Lokasi Kode | Severity | Hasil Cross-Check |
 | :--- | :--- | :--- | :---: | :--- |
-| **QA-09** | **Carry-Forward Freshness Tidak Dihitung Ulang** — `prev_inst_map`, `prev_cot`, `prev_tff`, `prev_macro` membawa flag `is_stale: False` lama meski gagal fetch berhari-hari. | `scheduler.py:97-131, 198-202` | **Critical** | **TERKONFIRMASI RUNTIME (Exp 1).** Lihat detail di Bagian 3. |
-| **QA-10** | **CFTC 52W/3Y Index dengan Histori Kurang + Label "Persentil"** — `len(rows) < 10` tetap menghitung `52w_index` & `3y_index`; rumus Min-Max `(x-min)/(max-min)*100` dilabeli "Indeks Persentil". | `radar_engine.py:592-642, 921-966` | High | **TERKONFIRMASI RUNTIME (Exp 3).** **Kalibrasi:** Min-Max 0–100 adalah standar **Larry Williams COT Index** (bukan rumus salah), namun wajib syarat minimum `>=52` minggu untuk `52W` dan `>=156` minggu untuk `3Y` (kalau kurang → `None` + `history_weeks`), luruskan label Min-Max COT Index, dan boleh tambahkan `empirical_percentile` terpisah. |
-| **BONUS-01** | **`flow_override` Belum Memiliki TTL / Expiry** — `updated_at_utc` tersimpan di DB, tetapi `analyze_instrument()` tidak pernah mengecek umurnya. Override `POSITIVE (82)` bisa aktif selamanya tanpa berita baru. | `radar_engine.py:1546-1549` | **High** | **Ditemukan saat cross-check kode.** **Rencana (P0):** Jika umur `flow_override > 14` hari → turunkan confidence ke `MEDIUM`; jika `> 21–30` hari → anggap kedaluwarsa (`STALE`), kembali ke default netral/COT agar berita bulan lalu tidak terus memicu `BUY`. |
-| **BONUS-02** | **Crash `TypeError` di `evaluate_monitoring_checklist` saat Cold Yahoo Outage** — `.get("opportunity_score", 0)` mengembalikan `None` (karena key ada bernilai `None`) sehingga `:.0f` meledakkan seluruh `build_radar_snapshot()`. | `radar_engine.py:2583` (dan cek pola serupa di checklist) | **High (Crash Bug)** | **Ditemukan saat runtime Exp 1.** **Rencana (P0):** Gunakan `(val or 0)` / guard `is not None` di seluruh format string `evaluate_monitoring_checklist()`. |
+| **QA-09** | **Carry-Forward Freshness Tidak Dihitung Ulang** — `prev_inst_map`, `prev_cot`, `prev_tff`, `prev_macro` membawa `is_stale: False` lama meski gagal fetch berhari-hari. | `scheduler.py:97-131, 198-202` | **Critical** | **TERKONFIRMASI RUNTIME (Exp 1).** Lihat spesifikasi model freshness spesifik-sumber di Bagian 2D. |
+| **QA-10** | **CFTC 52W/3Y Index dengan Histori Kurang + Label "Persentil"** — `len(rows) < 10` tetap menghasilkan `52w_index` & `3y_index`; rumus Min-Max dilabeli "Indeks Persentil". | `radar_engine.py:592-642, 921-966` | High | **TERKONFIRMASI RUNTIME (Exp 3).** Min-Max 0–100 adalah **Larry Williams COT Index** (bukan rumus salah), namun wajib `>=52` minggu untuk `52W`, `>=156` minggu untuk `3Y` (`None` jika kurang + `history_weeks`), luruskan label Min-Max COT Index, dan tambahkan `empirical_percentile` terpisah. |
+| **BONUS-01** | **`flow_override` Belum Memiliki TTL / Expiry** — `updated_at_utc` tersimpan di DB, tetapi `analyze_instrument()` tidak pernah mengecek umurnya. | `radar_engine.py:1546-1549` | **High** | **Ditemukan saat cross-check kode.** **Rencana (P0):** TTL internal berbasis UTC: `>14` hari turun ke `MEDIUM`, `>21–30` hari kedaluwarsa (`STALE`) dan kembali ke netral/COT. |
+| **BONUS-02** | **Crash `TypeError` di `evaluate_monitoring_checklist` saat Cold Yahoo Outage** — `.get("opportunity_score", 0)` return `None` (key ada bernilai `None`) sehingga `:.0f` meledakkan seluruh `build_radar_snapshot()`. | `radar_engine.py:2583` | **High (Crash Bug)** | **Ditemukan saat runtime Exp 1.** **Rencana (P0):** Guard `is not None` / fallback aman di seluruh formatter `evaluate_monitoring_checklist()`. |
+
+### D. Arsitektur Freshness Target (Model 3-Timestamp & Threshold Spesifik Sumber)
+
+Evaluasi freshness di Wave 2 **tidak boleh** memakai satu aturan umur tunggal (`date.today()` polos), melainkan wajib membedakan **3 timestamp UTC** dan **threshold per jenis sumber**:
+
+- **3 Timestamp Wajib:**
+  - `observed_at` — kapan data/periode pasar sebenarnya berlaku (mis. tanggal trading bar atau tanggal laporan CFTC).
+  - `published_at` — kapan sumber resmi/media memublikasikannya (kritis untuk berita & AI Validator).
+  - `fetched_at` — kapan sistem kita menariknya (tidak pernah boleh dipakai untuk menyatakan data lama sebagai fresh).
+- **Threshold Freshness Spesifik Sumber (UTC):**
+  - **OHLCV (Equities/ETF/FX/Crypto):** hari perdagangan & jadwal pasar (`trading_days_stale`, non-kripto vs 24/7 kripto).
+  - **CFTC COT & TFF:** jadwal rilis mingguan (hard max `21` hari kalender dari `observed_at`).
+  - **Macro Plumbing (FRED / US Treasury / NY Fed / OFR / DefiLlama):** SLA per frekuensi seri (`4–14` hari kalender dari `observed_at`).
+  - **Flow Override:** TTL internal (`<=14` hari fresh, `15–21` hari decay ke `MEDIUM`, `>21` hari expired/netral).
+  - **Berita / AI Evidence:** umur berdasarkan `published_at` (bukan `fetched_at`); `UNKNOWN_DATE` → `QUARANTINE`.
+- **Status Freshness Eksplisit:** `LIVE` | `CARRIED_FORWARD` | `STALE` (Gatekeeper wajib mengecek umur aktual dari `observed_at`, bukan mempercayai flag `is_stale` warisan).
 
 ---
 
-## 3. Wave 1.5 — Bukti Eksekusi Runtime (5 Eksperimen Reproduksi)
+## 3. Wave 1.5 — Bukti Eksekusi Runtime (Baseline Reproducible)
 
-Dijalankan terhadap kode aktual (`c91c4cf`) pada **22 Desember 2026**. **Hasil: 5/5 FAIL (seluruh cacat utama terkonfirmasi secara numerik).**
+Perintah reproduksi (offline, deterministik, dari `global-money-flow-radar/backend`):
+```bash
+.venv/bin/python ../docs/repro/wave1_5_repro.py
+```
+**Environment:** `Python 3.12.16` · `pandas 3.1.2` · `Linux` · Commit `c91c4cf`.
 
-### Exp 1 — Stale Data Carry-Forward (`QA-09` + `BONUS-02`) — **FAIL**
-- **Skenario:** Seed `GLD` fresh pada `2026-12-10` (`verdict = BUY CANDIDATE`, `confidence = HIGH`) dan `COT GOLD` bertanggal `2026-11-15`, lalu simulasikan 5× kegagalan fetch berturut-turut pada `2026-12-22`.
-- **Expected:** `GLD` (umur 12 hari kalender) turun ke `is_stale = True`, `confidence = LOW`, `verdict = "WAIT — STALE DATA"`; `COT GOLD` (umur 37 hari > 21 hari) menjadi `is_stale = True`.
-- **Actual:**
-  - `GLD`: `is_stale = False`, `confidence = HIGH`, `verdict = "BUY CANDIDATE (PULLBACK/CONDITIONAL)"` ❌
-  - `COT GOLD`: `is_stale = False` ❌
-  - **Bonus Crash (`BONUS-02`):** Saat `SLV` belum ada di cache dan Yahoo outage total → `build_radar_snapshot()` crash `TypeError: unsupported format string passed to NoneType.__format__` di `radar_engine.py:2583` ❌
+### Ringkasan Status Baseline vs Target Pasca-Patch
 
-### Exp 2 — Momentum & Short-History Trend Inflation (`AQ-02` + `AQ-07`) — **FAIL**
-- **Skenario:** Potong series uptrend yang sama ke panjang `30`, `50`, `100`, dan `200` bar.
-- **Expected:** Pada `< 50` bar, `sma50` & `sma200` harus `None` (tidak menyalin `ema20`); pada `< 200` bar, `sma200` harus `None` dan `evidence_confidence` tidak boleh `HIGH`.
-- **Actual:**
-  - `bars = 30`: `ema20 = 97.98`, `sma50 = 97.98`, `sma200 = 97.98` (identik 3-3nya) → `momentum_score = 66.7` ❌
-  - `bars = 50`: `sma50 = 95.21`, `sma200 = 95.21` (`sma200 == sma50`) → `momentum_score = 66.7` ❌
-  - `bars = 100`: `sma50 = 95.21`, `sma200 = 95.21` → `momentum_score = 75.0` (sama persis dengan `200` bar) ❌
-  - `bars = 30` + `flow_override`: `evidence_confidence = HIGH` ❌
+| Eksperimen | Baseline (Commit `c91c4cf`) | Target Setelah Patch (Wave 2) |
+| :--- | :---: | :---: |
+| **Exp 1 — Stale Carry-Forward & Cold Outage** (`QA-09`, `BONUS-02`) | **FAIL** | **PASS** (0 crash; carry-forward basi → `WAIT — STALE DATA` & `LOW`) |
+| **Exp 2 — Momentum Short-History & RS** (`AQ-02`, `AQ-07`) | **FAIL** | **PASS** (`sma50/sma200 = None` jika bar kurang; confidence turun) |
+| **Exp 3 — CFTC History & Min-Max vs Percentile** (`QA-10`) | **FAIL** | **PASS** (`52W/3Y = None` bila `<52`/`<156` minggu; definisi jelas) |
+| **Exp 4 — Bond Math FR0103** (`AQ-04`, `AQ-05`, `AQ-06`, B01–B02) | **FAIL** *(sub-check terpisah di bawah)* | **PASS** (seluruh sub-check YTM, ModDur, Schedule, R:R, Input lulus) |
+| **Exp 5 — AI Evidence Validator** (`AI-01`, `AI-02`, `AI-03`) | **FAIL** | **PASS** (unknown date, numeric mismatch, same-domain tidak lolos `PASS`) |
 
-### Exp 3 — CFTC History Length & Min-Max vs Percentile (`QA-10`) — **FAIL**
-- **Skenario:** Berikan `10`, `52`, dan `156` minggu observasi dengan 1 outlier ekstrem (`1000.0` di antara `0..39`, nilai terbaru `50.0`).
-- **Expected:** `n = 10` → `52W = None`, `3Y = None`; `n = 52` → `3Y = None`.
-- **Actual:**
-  - `n = 10`: `mm_52w_index = 4.8`, `mm_3y_index = 4.8` ❌
-  - `n = 52`: `mm_52w_index = 5.0`, `mm_3y_index = 5.0` ❌
-  - `n = 156`: Min-Max Index = **`5.0`** vs True Empirical Percentile Rank = **`99.4%`** (bukti perbedaan definisi signifikan saat ada outlier ekstrem).
+### Detail Numerik Baseline Wave 1.5
 
-### Exp 4 — Bond Math FR0103 Exact Comparison (`AQ-04`, `AQ-05`, `AQ-06`) — **FAIL**
-- **Skenario:** FR0103 (kupon `6.75%` semiannual 15 Jan & 15 Jul, jatuh tempo `2035-07-15`, settlement `2026-12-22`, clean price `91.20%`).
-- **Independent Exact Act/Act Dirty-Price Benchmark:** `18` kupon aktual, fractional `w = 0.1304`, AI `2.9348%`, Dirty `94.1348%` → **Exact YTM = `8.199%`**, **Exact ModDur = `6.08` thn**.
-- **Actual (`calculate_sbn_bond_math` sekarang, `n = 17` bulat, clean-price solver):**
-  - `ytm_gross_pct = 8.208%` (deviasi `+0.9 bps` pada 22 Des; berpotensi lebih lebar di tengah periode kupon) ❌
-  - `modified_duration_yrs = 6.24` thn (deviasi **`+0.16` tahun**) ❌
-  - Mixed-horizon R:R = **`3.53`** vs same-horizon instant price-to-price R:R (`-75 bps` net / `+50 bps`) = **`1.35`** ❌
-  - `clean_price = 0` → crash `ZeroDivisionError` (bukan `ValueError`) ❌
-  - `coupon_rate = -5.0%` → **diterima tanpa error** ❌
+1. **Exp 1 — Stale Carry-Forward (`QA-09` + `BONUS-02`) — `FAIL`**
+   - Seed `GLD` fresh `2026-12-10` (`BUY CANDIDATE`, `HIGH`) & `COT GOLD` `2026-11-15`, lalu 5× gagal fetch pada `2026-12-22`:
+   - `GLD` (umur 12 hari): actual `is_stale=False`, `confidence=HIGH`, `verdict=BUY CANDIDATE` (expected `is_stale=True`, `LOW`, `WAIT — STALE DATA`) ❌
+   - `COT GOLD` (umur 37 hari): actual `is_stale=False` (expected `True`) ❌
+   - `BONUS-02` (cold `SLV` outage): crash `TypeError: unsupported format string passed to NoneType.__format__` di `radar_engine.py:2583` ❌
 
-### Exp 5 — AI Evidence Validator (`AI-01`, `AI-02`, `AI-03`) — **FAIL**
-- **Case 5A** (`published = "fetched"` + 2 URL dari domain sama `reuters.com` + kutipan harga `"BBCA naik 2% kemarin di harga 5950"`):
-  - **Actual:** `PASS` (`corroborating = 2`) | **Expected:** `QUARANTINE` ❌
-- **Case 5B** (Ekstraksi salah `+$95.0B` vs kutipan `"$12.54 billion"` + 2 URL `reuters.com`):
-  - **Actual:** `PASS` di Lapisan A | **Expected:** `QUARANTINE` / `REJECT` ❌
-- **Case 5C** (Tanggal lama `2026-12-02`, 20 hari):
-  - **Actual:** `REJECT` | **Expected:** `REJECT` ✅
-- **Case 5D** (Tanggal rusak `"not-a-valid-date"` pada Tier-1 `idx.co.id`):
-  - **Actual:** `PASS` | **Expected:** `QUARANTINE` ❌
+2. **Exp 2 — Momentum Short-History (`AQ-02` + `AQ-07`) — `FAIL`**
+   - `bars=30`: `ema20=97.98`, `sma50=97.98`, `sma200=97.98` (identik) → `mom=66.7` ❌
+   - `bars=50`: `sma50=95.21`, `sma200=95.21` → `mom=66.7` ❌
+   - `bars=100`: `sma50=95.21`, `sma200=95.21` → `mom=75.0` (sama persis dengan `bars=200`) ❌
+   - `bars=30` + `flow_override`: `confidence=HIGH` (expected `MEDIUM`/`LOW`) ❌
+
+3. **Exp 3 — CFTC History (`QA-10`) — `FAIL`**
+   - `n=10` minggu: `mm_52w_index=4.8`, `mm_3y_index=4.8` (expected `None`) ❌
+   - `n=52` minggu: `mm_52w_index=5.0`, `mm_3y_index=5.0` (expected `3y = None`) ❌
+   - `n=156` minggu (dengan 1 outlier ekstrem): Min-Max Index = **`5.0`** vs True Empirical Percentile Rank = **`99.4%`** (bukti divergensi definisi).
+
+4. **Exp 4 — Bond Math FR0103 (`AQ-04/05/06`, B01–B02) — `FAIL` (Sub-Check Terpisah)**
+   - **Near-coupon (`2026-12-22`, Exact Act/Act `n=18, w=0.1304, AI=2.9348%` → YTM `8.199%`, ModDur `6.08y`):**
+     - YTM: Actual `8.208%` (`diff = +0.9 bps`) → **`PASS`** terhadap toleransi `< 1 bps` ✅ *(kebetulan tipis dekat tanggal kupon)*
+     - Modified Duration: Actual `6.24y` (`diff = +0.16y`) → **`FAIL`** (toleransi `< 0.02y`) ❌
+   - **Mid-coupon (`2026-10-15`, Exact Act/Act `n=18, w=0.5000, AI=1.6875%` → YTM `8.175%`, ModDur `6.26y`):**
+     - YTM: Actual `8.208%` (`diff = +3.3 bps`) → **`FAIL`** (toleransi `< 1 bps`) ❌
+     - Modified Duration: Actual `6.24y` (`diff = -0.02y`) → **`FAIL`** ❌
+   - **Coupon Schedule:** Pembulatan `n=17` vs `18` kupon aktual → **`FAIL`** ❌
+   - **R:R Horizon:** Mixed-horizon `3.53` (12M carry+capgain / instant shock) vs same-horizon instant `1.35` → **`FAIL`** ❌
+   - **Input Validation:** `B01 (clean_price=0)` crash `ZeroDivisionError` (expected `ValueError`) → **`FAIL`** ❌; `B02 (coupon=-5%)` diterima tanpa error → **`FAIL`** ❌
+
+5. **Exp 5 — AI Evidence Validator (`AI-01/02/03`) — `FAIL`**
+   - `5A` (`published="fetched"` + 2 URL domain sama `reuters.com` + kutipan harga): `PASS` (expected `QUARANTINE`) ❌
+   - `5B` (ekstraksi `+$95.0B` vs kutipan `"$12.54 billion"` + 2 URL `reuters.com`): `PASS` (expected `QUARANTINE`/`REJECT`) ❌
+   - `5C` (tanggal lama `2026-12-02`, 20 hari): `REJECT` → **`PASS`** ✅
+   - `5D` (tanggal rusak `"not-a-valid-date"` pada Tier-1): `PASS` (expected `QUARANTINE`) ❌
 
 ---
 
-## 4. Prioritized Action Backlog (Wave 2 Hardening)
+## 4. Urutan Eksekusi Wave 2 (Dikelompokkan per Batch Kecil)
 
-### P0 — Immediate (Data Freshness, Crash Fix & Security)
-- [ ] **`QA-09` / `W1-03`:** Hitung ulang `is_stale` terhadap `date.today()` untuk seluruh objek carry-forward (`prev_inst_map`, `prev_cot`, `prev_tff`, `prev_macro`), tambahkan tag `data_freshness` (`LIVE` | `CARRIED_FORWARD` | `STALE`), dan paksa `verdict = "WAIT — STALE DATA"` & `confidence = "LOW"` jika melewati batas umur (`scheduler.py`, `radar_engine.py`).
-- [ ] **`BONUS-01`:** Tambahkan TTL/expiry untuk `flow_override` berbasis `updated_at_utc` (>14 hari → `MEDIUM` confidence, >21–30 hari → kedaluwarsa/netral) (`radar_engine.py`).
-- [ ] **`BONUS-02`:** Perbaiki crash `NoneType.__format__` pada `evaluate_monitoring_checklist()` saat instrumen tanpa OHLCV (`radar_engine.py:2583` & seluruh formatter terkait).
-- [ ] **`W1-02`:** Pisahkan fallback `10Y–3M` ke key `curve_10y_3m`; jangan pernah menulis ke `curve_10y_2y` (`scheduler.py:178-183`).
-- [ ] **`W1-01`:** Jadikan `verify_mutation_auth()` **fail-closed** secara default kecuali flag eksplisit lokal (`auth.py`, `config.py`).
-- [ ] **`AI-01`:** Bedakan `PUBLISHED_AT`, `FETCHED_AT`, `UNKNOWN_DATE`; paksa `QUARANTINE` bila tanggal tidak terverifikasi di metadata maupun kutipan (`ai_validator.py`).
-- [ ] **`AQ-03`:** Ubah fallback ADTV=0 dari `crowding_risk = 30.0` menjadi konservatif `65.0` + tandai `liquidity_unknown` (`radar_engine.py`).
+### P0 — Stabilitas, Keselamatan & Freshness *(Batch Pertama — Fondasi Wajib)*
+- [ ] **`QA-09` / `W1-03`:** Re-evaluasi freshness berbasis `observed_at` UTC & threshold spesifik sumber pada seluruh carry-forward (`prev_inst_map`, `prev_cot`, `prev_tff`, `prev_macro`); tambahkan `data_freshness` (`LIVE` | `CARRIED_FORWARD` | `STALE`); paksa `WAIT — STALE DATA` & `LOW` bila basi.
+- [ ] **`BONUS-02`:** Perbaiki crash `TypeError: NoneType.__format__` di `evaluate_monitoring_checklist()` saat instrumen tanpa OHLCV.
+- [ ] **`W1-01`:** Ubah `verify_mutation_auth()` menjadi **fail-closed** secara default + verifikasi HTTP `401` tanpa token pada **seluruh 16 endpoint mutasi** (via `FastAPI TestClient` dan verifikasi konfigurasi IAM/endpoint Cloud Run).
+- [ ] **`W1-02`:** Pisahkan fallback `10Y–3M` ke key `curve_10y_3m`; jangan pernah menulis ke `curve_10y_2y`.
+- [ ] **`AI-01`:** Pisahkan `published_at`, `fetched_at`, `UNKNOWN_DATE`; paksa `QUARANTINE` bila tanggal publikasi tidak terverifikasi.
+- [ ] **`BONUS-01`:** Tambahkan TTL internal berbasis UTC untuk `flow_override` (`>14d` → `MEDIUM`, `>21d` → expired/netral).
+- [ ] **`AQ-03`:** Ganti fallback `adtv_20d == 0` dari `crowding_risk = 30.0` menjadi konservatif `65.0` + tandai `liquidity_status = "UNKNOWN"`.
 
 ### P1 — Quant Mathematical Correctness
-- [ ] **`AQ-04` & `AQ-05`:** Upgrade `calculate_sbn_bond_math()` ke jadwal kupon aktual (mundur dari `maturity_date`), Act/Act fractional period, dirty-price YTM solver (Newton + bisection fallback), durasi/konveksitas berbasis dirty price, serta validasi adversarial (`clean_price > 0`, `coupon >= 0`, `horizon <= maturity`, `accrued_interest` wajar).
-- [ ] **`AQ-06`:** Selaraskan horizon R:R Bond Math (tampilkan same-horizon R:R secara eksplisit + pertahankan instant MTM shock sebagai metrik stress terpisah).
-- [ ] **`AQ-02` & `AQ-07`:** Hapus fallback `sma50 = ema20` dan `sma200 = sma50`; return `None` + normalisasi bobot indikator tersedia + `benchmark_available` & `available_horizons` pada RS + penalti `evidence_confidence`.
-- [ ] **`QA-10`:** Wajibkan `>= 52` observasi untuk CFTC `52W` dan `>= 156` untuk `3Y` (kalau kurang → `None` + `history_weeks`), luruskan terminologi Min-Max COT Index, dan tambahkan `empirical_percentile` secara eksplisit.
-- [ ] **`W1-04`:** Bangun automated regression & adversarial test suite (`backend/tests/`) yang mencakup seluruh 5 eksperimen Wave 1.5, auth fail-closed, yield curve fallback, Bond Math B01–B08, dan `BONUS-01/02`.
+- [ ] **`AQ-02`:** Hapus substitusi `sma50 = ema20` & `sma200 = sma50`; return `None`, normalisasi bobot indikator tersedia, turunkan confidence.
+- [ ] **`AQ-07`:** Tambahkan `benchmark_available` & `available_horizons` pada RS + penalti confidence jika tidak lengkap.
+- [ ] **`QA-10`:** Wajibkan `>=52` minggu untuk CFTC `52W` dan `>=156` minggu untuk `3Y` (`None` jika kurang + `history_weeks`), luruskan label Min-Max COT Index, dan tambahkan `empirical_percentile` terpisah.
+- [ ] **`AQ-04` & `AQ-05`:** Upgrade `calculate_sbn_bond_math()` ke jadwal kupon aktual Act/Act, dirty-price YTM/Duration/Convexity solver (Newton + bisection fallback), serta validasi adversarial B01–B08.
+- [ ] **`AQ-06`:** Selaraskan horizon R:R Bond Math (tampilkan same-horizon R:R secara eksplisit + pertahankan instant MTM shock terpisah).
 
-### P2 — AI Evidence & Corroboration Integrity
-- [ ] **`AI-02`:** Verifikasi deterministik bahwa nominal `net_flow_usd_b` muncul di `evidence_quote` (skala B/M/亿) untuk `fund_flow`, dan kutipan `flow_override` mengandung konteks arus dana/asing (bukan hanya harga saham).
-- [ ] **`AI-03`:** Hitung corroboration berdasarkan **unique root domain**, bukan jumlah artikel mentah.
-- [ ] **`AI-04`:** Ikat `corroborating_url` Layer C secara exact-match ke daftar `indep` + wajibkan structured match checklist (`ticker_match`, `direction_match`, `period_match`, `amount_consistent`) sebelum Python menerima `PROMOTE_PASS`.
+### P2 — Evidence & Corroboration Integrity
+- [ ] **`AI-02`:** Verifikasi deterministik nominal `net_flow_usd_b` di `evidence_quote` (`fund_flow`) dan konteks arus dana/asing pada `flow_override`.
+- [ ] **`AI-03`:** Terapkan unique root domain sebagai syarat minimum Lapisan A + pemeriksaan 6 dimensi klaim (*instrumen, arah, nominal/mata uang, periode, definisi metrik, independensi sumber primer*).
+- [ ] **`AI-04`:** Ikat `corroborating_url` Layer C exact-match ke daftar `indep` + wajibkan structured boolean match checklist sebelum `PROMOTE_PASS`.
 
 ### P3 — Model Refinement & Modularization
-- [ ] **`AQ-08`:** Kalibrasi `evidence_confidence` multidimensi & tambahkan hard risk gate pada Gatekeeper (mis. `risk_score >= 80`).
-- [ ] **`AQ-01`:** Ganti step function `rr_to_score()` menjadi piecewise linear interpolation halus.
-- [ ] **`AQ-09`:** Migrasi `compute_atr()` ke Wilder's smoothing (`ewm(alpha=1/window, adjust=False)`) + dokumentasi metodologi.
-- [ ] **`W1-05`:** Modularisasi bertahap `radar_engine.py` & `page.tsx` **setelah** regression test suite lengkap dan hijau.
+- [ ] **`AQ-08`:** Kalibrasi `evidence_confidence` multidimensi & hard risk gate pada Gatekeeper (`risk_score >= 80`).
+- [ ] **`AQ-01`:** Ganti step function `rr_to_score()` ke piecewise linear interpolation halus.
+- [ ] **`AQ-09`:** Migrasi `compute_atr()` ke Wilder's smoothing (`ewm(alpha=1/window, adjust=False)`) + uji gap/outlier.
+- [ ] **`W1-05`:** Modularisasi bertahap `radar_engine.py` & `page.tsx` setelah seluruh regression test P0–P2 hijau.
 
 ---
 
-## 5. Acceptance Criteria (Menuju Status `DECISION-GRADE`)
+## 5. Wave 2 Verification Protocol & Remediation Ledger
 
-1. **Freshness:** Data carry-forward melewati batas umur tidak pernah menghasilkan `HIGH confidence` atau `BUY CANDIDATE` (Exp 1 **PASS**).
-2. **No Cold-Start Crash:** Total outage Yahoo/CFTC/FRED menghasilkan snapshot terdegradasi yang aman tanpa exception (`BONUS-02` **PASS**).
-3. **Momentum & RS Honesty:** Indikator yang historinya belum cukup tidak disubstitusi oleh indikator lebih pendek dan menurunkan confidence (Exp 2 **PASS**).
-4. **CFTC Integrity:** Indeks `52W` / `3Y` hanya keluar jika observasi mencukupi, dengan definisi Min-Max vs Empirical Percentile yang jujur (Exp 3 **PASS**).
-5. **Bond Math Precision:** YTM dan Modified Duration FR0103 cocok dalam toleransi `< 1 bps` / `< 0.02` thn terhadap independent Act/Act benchmark; seluruh adversarial cases B01–B08 tertangani bersih (Exp 4 **PASS**).
-6. **AI Validator & Layer C:** Unknown date masuk `QUARANTINE`, angka salah terblokir di Lapisan A, corroboration wajib lintas domain unik, dan Layer C URL terikat deterministik (Exp 5 **PASS**).
-7. **Auth & Yield Curve:** Endpoint mutasi fail-closed by default; `curve_10y_3m` tidak pernah menyamar menjadi `curve_10y_2y`.
-8. **Automated Regression:** Seluruh skenario di atas lulus 100% di `unittest` / `pytest`.
+Setiap patch di Wave 2 **wajib** melewati 5 tahap berikut sebelum status diubah menjadi `DONE`:
+
+1. **Baseline:** Reproduksi bug/deviasi pada kode sebelum patch (tercatat di `docs/repro/wave1_5_repro.py` atau test suite).
+2. **Patch:** Perubahan minimal, fokus pada satu kelompok masalah (dimulai dari batch `P0` terlebih dahulu).
+3. **Regression Test:** Jalankan ulang skenario gagal + seluruh existing unit/integration tests (`unittest` / `pytest`).
+4. **Independent Verification:** Bandingkan output terhadap benchmark/perhitungan independen (contoh: Act/Act Bond Math benchmark, uji live HTTP `401` endpoint).
+5. **Acceptance:** Status menjadi `PASS / CLOSED` **hanya jika** seluruh kriteria terpenuhi tanpa regresi.
+
+### Remediation Tracking Ledger
+
+| ID | Priority | Baseline | Patch Commit | Test Evidence | Independent Review | Final Status |
+| :--- | :---: | :---: | :---: | :--- | :---: | :---: |
+| **QA-09 / W1-03** | P0 | FAIL (Exp 1) | `pending` | `pending` | `pending` | `OPEN` |
+| **BONUS-02** | P0 | FAIL (Exp 1 Crash) | `pending` | `pending` | `pending` | `OPEN` |
+| **W1-01** | P0 | CONDITIONAL (Code fail-open) | `pending` | `pending` | `pending` | `OPEN` |
+| **W1-02** | P0 | FAIL (Code defect) | `pending` | `pending` | `pending` | `OPEN` |
+| **AI-01** | P0 | FAIL (Exp 5A/5D) | `pending` | `pending` | `pending` | `OPEN` |
+| **BONUS-01** | P0 | FAIL (No TTL) | `pending` | `pending` | `pending` | `OPEN` |
+| **AQ-03** | P0 | FAIL (Fallback 30.0) | `pending` | `pending` | `pending` | `OPEN` |
+| **AQ-02** | P1 | FAIL (Exp 2) | `pending` | `pending` | `pending` | `OPEN` |
+| **AQ-07** | P1 | FAIL (Exp 2) | `pending` | `pending` | `pending` | `OPEN` |
+| **QA-10** | P1 | FAIL (Exp 3) | `pending` | `pending` | `pending` | `OPEN` |
+| **AQ-04 / AQ-05** | P1 | FAIL (Exp 4 ModDur, Mid-YTM, B01–B02) | `pending` | `pending` | `pending` | `OPEN` |
+| **AQ-06** | P1 | FAIL (Exp 4 R:R) | `pending` | `pending` | `pending` | `OPEN` |
+| **AI-02** | P2 | FAIL (Exp 5B) | `pending` | `pending` | `pending` | `OPEN` |
+| **AI-03** | P2 | FAIL (Exp 5A/5B) | `pending` | `pending` | `pending` | `OPEN` |
+| **AI-04** | P2 | OPEN (No URL binding) | `pending` | `pending` | `pending` | `OPEN` |
+| **AQ-08** | P3 | OPEN | `pending` | `pending` | `pending` | `OPEN` |
+| **AQ-01** | P3 | OPEN (PRD step fn) | `pending` | `pending` | `pending` | `OPEN` |
+| **AQ-09** | P3 | OPEN (SMA ATR) | `pending` | `pending` | `pending` | `OPEN` |
+| **W1-05** | P3 | OPEN (God files) | `pending` | `pending` | `pending` | `OPEN` |
