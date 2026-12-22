@@ -3,11 +3,11 @@
 - **Repository:** `DtsA14/Quant-` (`global-money-flow-radar`)
 - **Branch:** `main`
 - **Audit Date:** 22 Desember 2026
-- **Baseline Commit:** `c91c4cf` (Backend rev `00024-m9n`, Frontend rev `00029-m64`)
-- **Audit Scope:** Quant Engine (`radar_engine.py`), Scheduler & Carry-Forward (`scheduler.py`), Authentication (`auth.py`), AI Multi-Layer Validator (`ai_validator.py`), Regression Tests (`test_radar_engine.py`)
+- **Baseline Commit:** `c91c4cf` → **Latest P0 Commit:** `c57020d` (Backend rev `00025-b4x`, Frontend rev `00029-m64`)
+- **Audit Scope:** Quant Engine (`radar_engine.py`), Scheduler & Carry-Forward (`scheduler.py`), Authentication (`auth.py`), AI Multi-Layer Validator (`ai_validator.py`), Regression Tests (`test_radar_engine.py`, `test_p0_hardening.py`)
 - **Repro Script:** [`docs/repro/wave1_5_repro.py`](./repro/wave1_5_repro.py) (offline-deterministic, zero network calls)
 - **Test Environment:** Python `3.12.16` | `pandas 3.1.2` | Linux
-- **Current Verdict:** **NOT YET DECISION-GRADE — Wave 2 GO** *(Wave 1 + Wave 1 Deep + Wave 1.5 Runtime Reproduction selesai & terkalibrasi)*
+- **Current Verdict:** **IN PROGRESS — Wave 2 Batch P0 CLOSED (7/7 PASS)** *(P1–P3 masih OPEN; status Decision-Grade menyusul pasca P1+P2)*
 
 ---
 
@@ -93,34 +93,33 @@ Perintah reproduksi (offline, deterministik, dari `global-money-flow-radar/backe
 
 ### Ringkasan Status Baseline vs Target Pasca-Patch
 
-| Eksperimen | Baseline (Commit `c91c4cf`) | Target Setelah Patch (Wave 2) |
-| :--- | :---: | :---: |
-| **Exp 1 — Stale Carry-Forward & Cold Outage** (`QA-09`, `BONUS-02`) | **FAIL** | **PASS** (0 crash; carry-forward basi → `WAIT — STALE DATA` & `LOW`) |
-| **Exp 2 — Momentum Short-History & RS** (`AQ-02`, `AQ-07`) | **FAIL** | **PASS** (`sma50/sma200 = None` jika bar kurang; confidence turun) |
-| **Exp 3 — CFTC History & Min-Max vs Percentile** (`QA-10`) | **FAIL** | **PASS** (`52W/3Y = None` bila `<52`/`<156` minggu; definisi jelas) |
-| **Exp 4 — Bond Math FR0103** (`AQ-04`, `AQ-05`, `AQ-06`, B01–B02) | **FAIL** *(sub-check terpisah di bawah)* | **PASS** (seluruh sub-check YTM, ModDur, Schedule, R:R, Input lulus) |
-| **Exp 5 — AI Evidence Validator** (`AI-01`, `AI-02`, `AI-03`) | **FAIL** | **PASS** (unknown date, numeric mismatch, same-domain tidak lolos `PASS`) |
+| Eksperimen | Baseline (`c91c4cf`) | Saat Ini (`c57020d` · Pasca-P0) | Target Final (Pasca-P2) |
+| :--- | :---: | :---: | :---: |
+| **Exp 1 — Stale Carry-Forward & Cold Outage** (`QA-09`, `BONUS-02`) | **FAIL** | **PASS** ✅ | **PASS** (0 crash; carry-forward basi → `WAIT — STALE DATA` & `LOW`) |
+| **Exp 2 — Momentum Short-History & RS** (`AQ-02`, `AQ-07`) | **FAIL** | **FAIL** *(P1)* | **PASS** (`sma50/sma200 = None` jika bar kurang; confidence turun) |
+| **Exp 3 — CFTC History & Min-Max vs Percentile** (`QA-10`) | **FAIL** | **FAIL** *(P1)* | **PASS** (`52W/3Y = None` bila `<52`/`<156` minggu; definisi jelas) |
+| **Exp 4 — Bond Math FR0103** (`AQ-04`, `AQ-05`, `AQ-06`, B01–B02) | **FAIL** | **FAIL** *(P1)* | **PASS** (seluruh sub-check YTM, ModDur, Schedule, R:R, Input lulus) |
+| **Exp 5 — AI Evidence Validator** (`AI-01`, `AI-02`, `AI-03`) | **FAIL** | **PARTIAL** *(5A/5C/5D PASS; 5B P2)* | **PASS** (unknown date, numeric mismatch, same-domain tidak lolos `PASS`) |
 
 ### Detail Numerik Baseline Wave 1.5
 
-1. **Exp 1 — Stale Carry-Forward (`QA-09` + `BONUS-02`) — `FAIL`**
+1. **Exp 1 — Stale Carry-Forward (`QA-09` + `BONUS-02`) — Baseline `FAIL` → Pasca-P0 (`c57020d`) `PASS` ✅**
    - Seed `GLD` fresh `2026-12-10` (`BUY CANDIDATE`, `HIGH`) & `COT GOLD` `2026-11-15`, lalu 5× gagal fetch pada `2026-12-22`:
-   - `GLD` (umur 12 hari): actual `is_stale=False`, `confidence=HIGH`, `verdict=BUY CANDIDATE` (expected `is_stale=True`, `LOW`, `WAIT — STALE DATA`) ❌
-   - `COT GOLD` (umur 37 hari): actual `is_stale=False` (expected `True`) ❌
-   - `BONUS-02` (cold `SLV` outage): crash `TypeError: unsupported format string passed to NoneType.__format__` di `radar_engine.py:2583` ❌
+   - **Baseline (`c91c4cf`):** `GLD` tetap `is_stale=False`, `confidence=HIGH`, `verdict=BUY CANDIDATE` ❌; `COT GOLD` tetap `is_stale=False` ❌; cold `SLV` outage crash `TypeError: NoneType.__format__` ❌.
+   - **Pasca-P0 (`c57020d`):** `GLD` turun ke `is_stale=True`, `data_freshness="STALE"`, `confidence="LOW"`, `verdict="WAIT — STALE DATA"` ✅; `COT GOLD` menjadi `is_stale=True` ✅; cold `SLV` outage 0 crash (`m11` menampilkan `Opp N/A`) ✅.
 
-2. **Exp 2 — Momentum Short-History (`AQ-02` + `AQ-07`) — `FAIL`**
+2. **Exp 2 — Momentum Short-History (`AQ-02` + `AQ-07`) — `FAIL` *(Target P1)***
    - `bars=30`: `ema20=97.98`, `sma50=97.98`, `sma200=97.98` (identik) → `mom=66.7` ❌
    - `bars=50`: `sma50=95.21`, `sma200=95.21` → `mom=66.7` ❌
    - `bars=100`: `sma50=95.21`, `sma200=95.21` → `mom=75.0` (sama persis dengan `bars=200`) ❌
    - `bars=30` + `flow_override`: `confidence=HIGH` (expected `MEDIUM`/`LOW`) ❌
 
-3. **Exp 3 — CFTC History (`QA-10`) — `FAIL`**
+3. **Exp 3 — CFTC History (`QA-10`) — `FAIL` *(Target P1)***
    - `n=10` minggu: `mm_52w_index=4.8`, `mm_3y_index=4.8` (expected `None`) ❌
    - `n=52` minggu: `mm_52w_index=5.0`, `mm_3y_index=5.0` (expected `3y = None`) ❌
    - `n=156` minggu (dengan 1 outlier ekstrem): Min-Max Index = **`5.0`** vs True Empirical Percentile Rank = **`99.4%`** (bukti divergensi definisi).
 
-4. **Exp 4 — Bond Math FR0103 (`AQ-04/05/06`, B01–B02) — `FAIL` (Sub-Check Terpisah)**
+4. **Exp 4 — Bond Math FR0103 (`AQ-04/05/06`, B01–B02) — `FAIL` *(Target P1, Sub-Check Terpisah)***
    - **Near-coupon (`2026-12-22`, Exact Act/Act `n=18, w=0.1304, AI=2.9348%` → YTM `8.199%`, ModDur `6.08y`):**
      - YTM: Actual `8.208%` (`diff = +0.9 bps`) → **`PASS`** terhadap toleransi `< 1 bps` ✅ *(kebetulan tipis dekat tanggal kupon)*
      - Modified Duration: Actual `6.24y` (`diff = +0.16y`) → **`FAIL`** (toleransi `< 0.02y`) ❌
@@ -131,24 +130,24 @@ Perintah reproduksi (offline, deterministik, dari `global-money-flow-radar/backe
    - **R:R Horizon:** Mixed-horizon `3.53` (12M carry+capgain / instant shock) vs same-horizon instant `1.35` → **`FAIL`** ❌
    - **Input Validation:** `B01 (clean_price=0)` crash `ZeroDivisionError` (expected `ValueError`) → **`FAIL`** ❌; `B02 (coupon=-5%)` diterima tanpa error → **`FAIL`** ❌
 
-5. **Exp 5 — AI Evidence Validator (`AI-01/02/03`) — `FAIL`**
-   - `5A` (`published="fetched"` + 2 URL domain sama `reuters.com` + kutipan harga): `PASS` (expected `QUARANTINE`) ❌
-   - `5B` (ekstraksi `+$95.0B` vs kutipan `"$12.54 billion"` + 2 URL `reuters.com`): `PASS` (expected `QUARANTINE`/`REJECT`) ❌
+5. **Exp 5 — AI Evidence Validator (`AI-01/02/03`) — `PARTIAL` *(AI-01 CLOSED di P0; AI-02/03 Target P2)***
+   - `5A` (`published="fetched"` + 2 URL domain sama `reuters.com` + kutipan harga): Baseline `PASS` ❌ → **Pasca-P0 `QUARANTINE` ✅**
+   - `5B` (ekstraksi `+$95.0B` vs kutipan `"$12.54 billion"` + 2 URL `reuters.com`): `PASS` (expected `QUARANTINE`/`REJECT` — target P2 `AI-02`/`AI-03`) ❌
    - `5C` (tanggal lama `2026-12-02`, 20 hari): `REJECT` → **`PASS`** ✅
-   - `5D` (tanggal rusak `"not-a-valid-date"` pada Tier-1): `PASS` (expected `QUARANTINE`) ❌
+   - `5D` (tanggal rusak `"not-a-valid-date"` pada Tier-1): Baseline `PASS` ❌ → **Pasca-P0 `QUARANTINE` ✅**
 
 ---
 
 ## 4. Urutan Eksekusi Wave 2 (Dikelompokkan per Batch Kecil)
 
-### P0 — Stabilitas, Keselamatan & Freshness *(Batch Pertama — Fondasi Wajib)*
-- [ ] **`QA-09` / `W1-03`:** Re-evaluasi freshness berbasis `observed_at` UTC & threshold spesifik sumber pada seluruh carry-forward (`prev_inst_map`, `prev_cot`, `prev_tff`, `prev_macro`); tambahkan `data_freshness` (`LIVE` | `CARRIED_FORWARD` | `STALE`); paksa `WAIT — STALE DATA` & `LOW` bila basi.
-- [ ] **`BONUS-02`:** Perbaiki crash `TypeError: NoneType.__format__` di `evaluate_monitoring_checklist()` saat instrumen tanpa OHLCV.
-- [ ] **`W1-01`:** Ubah `verify_mutation_auth()` menjadi **fail-closed** secara default + verifikasi HTTP `401` tanpa token pada **seluruh 16 endpoint mutasi** (via `FastAPI TestClient` dan verifikasi konfigurasi IAM/endpoint Cloud Run).
-- [ ] **`W1-02`:** Pisahkan fallback `10Y–3M` ke key `curve_10y_3m`; jangan pernah menulis ke `curve_10y_2y`.
-- [ ] **`AI-01`:** Pisahkan `published_at`, `fetched_at`, `UNKNOWN_DATE`; paksa `QUARANTINE` bila tanggal publikasi tidak terverifikasi.
-- [ ] **`BONUS-01`:** Tambahkan TTL internal berbasis UTC untuk `flow_override` (`>14d` → `MEDIUM`, `>21d` → expired/netral).
-- [ ] **`AQ-03`:** Ganti fallback `adtv_20d == 0` dari `crowding_risk = 30.0` menjadi konservatif `65.0` + tandai `liquidity_status = "UNKNOWN"`.
+### P0 — Stabilitas, Keselamatan & Freshness *(CLOSED — Commit `c57020d` · Backend rev `00025-b4x`)*
+- [x] **`QA-09` / `W1-03`:** Re-evaluasi freshness berbasis `observed_at` UTC & threshold spesifik sumber pada seluruh carry-forward (`prev_inst_map`, `prev_cot`, `prev_tff`, `prev_macro`); tambahkan `data_freshness` (`LIVE` | `CARRIED_FORWARD` | `STALE`); paksa `WAIT — STALE DATA` & `LOW` bila basi.
+- [x] **`BONUS-02`:** Perbaiki crash `TypeError: NoneType.__format__` di `evaluate_monitoring_checklist()` saat instrumen tanpa OHLCV.
+- [x] **`W1-01`:** Ubah `verify_mutation_auth()` menjadi **fail-closed** secara default + verifikasi HTTP `401` tanpa token pada **seluruh 16 endpoint mutasi** (ASGI test suite + live Cloud Run probe).
+- [x] **`W1-02`:** Pisahkan fallback `10Y–3M` ke key `curve_10y_3m`; jangan pernah menulis ke `curve_10y_2y`.
+- [x] **`AI-01`:** Pisahkan `published_at`, `fetched_at`, `UNKNOWN_DATE`; paksa `QUARANTINE` bila tanggal publikasi tidak terverifikasi.
+- [x] **`BONUS-01`:** Tambahkan TTL internal berbasis UTC untuk `flow_override` (`>14d` → `MEDIUM`, `>21d` → expired/netral).
+- [x] **`AQ-03`:** Ganti fallback `adtv_20d == 0` dari `crowding_risk = 30.0` menjadi konservatif `65.0` + tandai `liquidity_status = "UNKNOWN"`.
 
 ### P1 — Quant Mathematical Correctness
 - [ ] **`AQ-02`:** Hapus substitusi `sma50 = ema20` & `sma200 = sma50`; return `None`, normalisasi bobot indikator tersedia, turunkan confidence.
@@ -172,7 +171,7 @@ Perintah reproduksi (offline, deterministik, dari `global-money-flow-radar/backe
 
 ## 5. Wave 2 Verification Protocol & Remediation Ledger
 
-Setiap patch di Wave 2 **wajib** melewati 5 tahap berikut sebelum status diubah menjadi `DONE`:
+Setiap patch di Wave 2 **wajib** melewati 5 tahap berikut sebelum status diubah menjadi `CLOSED`:
 
 1. **Baseline:** Reproduksi bug/deviasi pada kode sebelum patch (tercatat di `docs/repro/wave1_5_repro.py` atau test suite).
 2. **Patch:** Perubahan minimal, fokus pada satu kelompok masalah (dimulai dari batch `P0` terlebih dahulu).
@@ -184,13 +183,13 @@ Setiap patch di Wave 2 **wajib** melewati 5 tahap berikut sebelum status diubah 
 
 | ID | Priority | Baseline | Patch Commit | Test Evidence | Independent Review | Final Status |
 | :--- | :---: | :---: | :---: | :--- | :---: | :---: |
-| **QA-09 / W1-03** | P0 | FAIL (Exp 1) | `pending` | `pending` | `pending` | `OPEN` |
-| **BONUS-02** | P0 | FAIL (Exp 1 Crash) | `pending` | `pending` | `pending` | `OPEN` |
-| **W1-01** | P0 | CONDITIONAL (Code fail-open) | `pending` | `pending` | `pending` | `OPEN` |
-| **W1-02** | P0 | FAIL (Code defect) | `pending` | `pending` | `pending` | `OPEN` |
-| **AI-01** | P0 | FAIL (Exp 5A/5D) | `pending` | `pending` | `pending` | `OPEN` |
-| **BONUS-01** | P0 | FAIL (No TTL) | `pending` | `pending` | `pending` | `OPEN` |
-| **AQ-03** | P0 | FAIL (Fallback 30.0) | `pending` | `pending` | `pending` | `OPEN` |
+| **QA-09 / W1-03** | P0 | FAIL (Exp 1) | `c57020d` | `test_p0_hardening.py` (2 tests) + `wave1_5_repro.py` Exp 1 **PASS** | Live snapshot `00025-b4x` (`data_freshness: LIVE`, `data_health: OK`) | **PASS / CLOSED** |
+| **BONUS-02** | P0 | FAIL (Exp 1 Crash) | `c57020d` | `test_qa09_and_bonus02_*` + Exp 1 cold `SLV` **PASS** (0 crash) | Live `m11` verified (`GLD Opp 79 \| SLV Opp 83`) | **PASS / CLOSED** |
+| **W1-01** | P0 | CONDITIONAL (Code fail-open) | `c57020d` | `test_w1_01_all_16_mutation_endpoints_fail_closed` (16/16 → `401`) | Live Cloud Run probes (`POST /refresh`, `/flows/override`, `/quarantine/clear`, `DELETE /universe/custom/TLKM.JK` → **HTTP 401**) | **PASS / CLOSED** |
+| **W1-02** | P0 | FAIL (Code defect) | `c57020d` | `test_w1_02_yahoo_yield_fallback_writes_curve_10y_3m_*` **PASS** | Live snapshot `00025-b4x`: `curve_10y_2y=0.16%` terpisah dari `curve_10y_3m=0.57%` | **PASS / CLOSED** |
+| **AI-01** | P0 | FAIL (Exp 5A/5D) | `c57020d` | `test_ai01_unknown_and_fetched_dates_quarantined` + Exp 5A/5D → `QUARANTINE` | `FETCHED_AT` / `UNKNOWN_DATE` tidak pernah auto-`PASS` | **PASS / CLOSED** |
+| **BONUS-01** | P0 | FAIL (No TTL) | `c57020d` | `test_bonus01_flow_override_ttl_decay_and_expiry` (2d FRESH / 18d AGING→MEDIUM / 30d STALE→neutral) | Live `BBCA.JK` `flow_freshness: FRESH` | **PASS / CLOSED** |
+| **AQ-03** | P0 | FAIL (Fallback 30.0) | `c57020d` | `test_aq03_missing_volume_liquidity_fallback_is_conservative` (`LiqCrowd(65.0)`, `UNKNOWN`, `MEDIUM`) | Live `BBCA.JK` `liquidity_status: VERIFIED` | **PASS / CLOSED** |
 | **AQ-02** | P1 | FAIL (Exp 2) | `pending` | `pending` | `pending` | `OPEN` |
 | **AQ-07** | P1 | FAIL (Exp 2) | `pending` | `pending` | `pending` | `OPEN` |
 | **QA-10** | P1 | FAIL (Exp 3) | `pending` | `pending` | `pending` | `OPEN` |
