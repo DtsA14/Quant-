@@ -3,11 +3,12 @@ from __future__ import annotations
 import json
 import os
 import threading
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from app.config import settings
+from app.radar_freshness import parse_utc_timestamp
 
 _USE_JSON_FALLBACK = False
 _STORE_LOCK = threading.Lock()
@@ -48,11 +49,8 @@ try:
         fundamental_score = Column(Float, nullable=True)
         note = Column(Text, nullable=False)
         source_url = Column(String(512), nullable=True)
-        updated_at_utc = Column(
-            DateTime,
-            default=lambda: datetime.now(timezone.utc),
-            onupdate=lambda: datetime.now(timezone.utc),
-        )
+        # Tanpa default/onupdate: diisi eksplisit oleh upsert_flow_override (NULL = umur tidak diketahui)
+        updated_at_utc = Column(DateTime, nullable=True)
 
     class FundFlowRecord(Base):  # type: ignore[misc,no-redef]
         __tablename__ = "fund_flow_entries"
@@ -180,6 +178,34 @@ def list_snapshot_history(limit: int = 15) -> List[Dict[str, Any]]:
         db.close()
 
 
+_CLOCK_SKEW_TOLERANCE = timedelta(minutes=5)
+
+
+def _resolve_observed_at(observed_at: Optional[str]) -> Optional[datetime]:
+    """
+    NEW-01: None = input baru (sekarang). Selain itu pakai tanggal asli datanya; bila kosong, rusak, atau
+    di masa depan hasilnya None (umur tidak diketahui), yang oleh engine tidak pernah dianggap FRESH.
+    """
+    now = datetime.now(timezone.utc)
+    if observed_at is None:
+        return now
+    dt = parse_utc_timestamp(observed_at)
+    if dt is None or dt > now + _CLOCK_SKEW_TOLERANCE:
+        return None
+    return min(dt, now)
+
+
+def _format_utc(dt: Optional[datetime]) -> Optional[str]:
+    return dt.strftime("%Y-%m-%dT%H:%M:%SZ") if dt else None
+
+
+def _is_newer(candidate: Optional[datetime], existing: Optional[datetime]) -> bool:
+    """Bandingkan pada resolusi detik (format simpan JSON store); tanggal tidak diketahui selalu kalah."""
+    if candidate is None:
+        return False
+    return existing is None or candidate.replace(microsecond=0) > existing.replace(microsecond=0)
+
+
 def upsert_flow_override(
     ticker: str,
     flow_score: float,
@@ -187,53 +213,50 @@ def upsert_flow_override(
     fundamental_score: Optional[float],
     note: str,
     source_url: Optional[str],
-) -> Dict[str, Any]:
+    observed_at: Optional[str] = None,
+    only_if_newer: bool = False,
+) -> Optional[Dict[str, Any]]:
+    """
+    Simpan override. `observed_at` = tanggal asli data (None = input baru saat ini).
+    Dengan `only_if_newer`, override tersimpan yang sama baru atau lebih baru dipertahankan dan hasilnya None.
+    """
+    ts = _resolve_observed_at(observed_at)
+    values: Dict[str, Any] = {
+        "flow_score": flow_score,
+        "flow_20d_status": flow_20d_status,
+        "fundamental_score": fundamental_score,
+        "note": note,
+        "source_url": source_url,
+    }
+    result = {"ticker": ticker, **values, "updated_at_utc": _format_utc(ts)}
+
     if _USE_JSON_FALLBACK:
         with _STORE_LOCK:
-            now_str = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-            rec = {
-                "ticker": ticker,
-                "flow_score": flow_score,
-                "flow_20d_status": flow_20d_status,
-                "fundamental_score": fundamental_score,
-                "note": note,
-                "source_url": source_url,
-                "updated_at_utc": now_str,
-            }
-            _MEM_STORE.setdefault("flow_overrides", {})[ticker] = rec
+            overrides = _MEM_STORE.setdefault("flow_overrides", {})
+            existing = overrides.get(ticker)
+            if only_if_newer and existing and not _is_newer(ts, parse_utc_timestamp(existing.get("updated_at_utc"))):
+                return None
+            overrides[ticker] = result
             _persist_json_store()
-            return rec
+            return dict(result)
 
     db = SessionLocal()
     try:
         rec = db.query(FlowOverrideRecord).filter(FlowOverrideRecord.ticker == ticker).first()
         if rec:
-            rec.flow_score = flow_score
-            rec.flow_20d_status = flow_20d_status
-            rec.fundamental_score = fundamental_score
-            rec.note = note
-            rec.source_url = source_url
-            rec.updated_at_utc = datetime.now(timezone.utc)
+            if only_if_newer:
+                stored = rec.updated_at_utc.replace(tzinfo=timezone.utc) if rec.updated_at_utc else None
+                if not _is_newer(ts, stored):
+                    return None
         else:
-            rec = FlowOverrideRecord(
-                ticker=ticker,
-                flow_score=flow_score,
-                flow_20d_status=flow_20d_status,
-                fundamental_score=fundamental_score,
-                note=note,
-                source_url=source_url,
-            )
+            rec = FlowOverrideRecord(ticker=ticker)
             db.add(rec)
+        for key, val in values.items():
+            setattr(rec, key, val)
+        # Kolom DateTime tanpa zona waktu: simpan sebagai UTC naif
+        rec.updated_at_utc = ts.replace(tzinfo=None) if ts else None
         db.commit()
-        return {
-            "ticker": rec.ticker,
-            "flow_score": rec.flow_score,
-            "flow_20d_status": rec.flow_20d_status,
-            "fundamental_score": rec.fundamental_score,
-            "note": rec.note,
-            "source_url": rec.source_url,
-            "updated_at_utc": rec.updated_at_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
-        }
+        return result
     finally:
         db.close()
 

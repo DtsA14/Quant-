@@ -26,6 +26,11 @@ class FlowOverrideRequest(BaseModel):
     fundamental_score: Optional[float] = Field(None, ge=0.0, le=100.0, examples=[75.0])
     note: str = Field(..., min_length=3, examples=["Asing net buy 5 sesi beruntun di BEI"])
     source_url: Optional[str] = Field(None, examples=["https://www.idx.co.id/"])
+    observed_at_utc: Optional[str] = Field(
+        None,
+        max_length=40,
+        description="Isi hanya saat menyinkronkan ulang data lama: tanggal asli penyimpanannya. Kosongkan untuk input baru",
+    )
 
 
 class FundFlowEntryRequest(BaseModel):

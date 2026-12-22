@@ -88,6 +88,8 @@ def _hydrate_auto_applied_on_startup() -> None:
                     fundamental_score=data.get("fundamental_score"),
                     note=f"[Auto-Validated] {data.get('note', '')}",
                     source_url=data.get("source_url"),
+                    observed_at=str(rec.get("created_at_utc") or ""),
+                    only_if_newer=True,
                 )
             elif rec.get("kind") == "fund_flow" and data.get("provider"):
                 add_fund_flow_entry(data)
@@ -230,7 +232,15 @@ def save_flow_override(
         fundamental_score=req.fundamental_score,
         note=req.note,
         source_url=req.source_url,
+        observed_at=req.observed_at_utc,
+        only_if_newer=req.observed_at_utc is not None,
     )
+    if saved is None:
+        return {
+            "status": "skipped",
+            "override": None,
+            "note": "Override tersimpan sama baru atau lebih baru; data sinkronisasi diabaikan.",
+        }
     cache.invalidate_prefix("radar:snapshot:")
     return {
         "status": "saved",
@@ -477,6 +487,8 @@ def _apply_validated_record(rec: Dict[str, Any], tag: str = "[Approved Quarantin
             fundamental_score=data.get("fundamental_score"),
             note=f"{tag} {data.get('note', '')}",
             source_url=data.get("source_url"),
+            # Umur mengikuti saat bukti diambil, bukan saat disetujui
+            observed_at=str(rec.get("created_at_utc") or ""),
         )
         cache.invalidate_prefix("radar:snapshot:")
     elif rec.get("kind") == "fund_flow" and data.get("provider"):

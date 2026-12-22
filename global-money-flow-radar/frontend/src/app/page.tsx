@@ -308,6 +308,8 @@ export default function HomePage() {
                   fundamental_score: ov.fundamental_score,
                   note: ov.note,
                   source_url: ov.source_url,
+                  // String kosong = umur tidak diketahui; jangan biarkan backend menganggapnya input baru
+                  observed_at_utc: ov.updatedAt || "",
                 },
                 idToken
               ).catch(() => null)

@@ -69,6 +69,8 @@ export async function submitFlowOverride(
     fundamental_score?: number;
     note: string;
     source_url?: string;
+    /** Hanya untuk sinkronisasi ulang data lama: tanggal asli penyimpanannya. */
+    observed_at_utc?: string;
   },
   idToken?: string
 ): Promise<{ status: string }> {

@@ -104,20 +104,26 @@ def trading_days_stale(obs_date_str: str, ref_date: Optional[date] = None) -> Tu
     return bdays, bdays > 2
 
 
-def flow_override_age(raw_ts: Any, ref_date: date) -> Optional[int]:
-    """
-    P1.1-01: Umur flow_override dalam hari (UTC), atau None bila timestamp kosong, tidak bisa diparse,
-    atau bertanggal setelah ref_date. None berarti umur tidak diketahui dan tidak boleh dianggap FRESH.
-    """
+def parse_utc_timestamp(raw_ts: Any) -> Optional[datetime]:
+    """Parse timestamp ISO-8601 menjadi datetime UTC (tanpa offset dianggap UTC); None bila kosong/rusak."""
     raw = str(raw_ts or "").strip()
     if not raw:
         return None
     try:
         dt = datetime.fromisoformat(re.sub(r"[zZ]$", "+00:00", raw))
-    except ValueError:
+        return dt.astimezone(timezone.utc) if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+    except (ValueError, OverflowError):
         return None
-    if dt.tzinfo is not None:
-        dt = dt.astimezone(timezone.utc)
+
+
+def flow_override_age(raw_ts: Any, ref_date: date) -> Optional[int]:
+    """
+    P1.1-01: Umur flow_override dalam hari (UTC), atau None bila timestamp kosong, tidak bisa diparse,
+    atau bertanggal setelah ref_date. None berarti umur tidak diketahui dan tidak boleh dianggap FRESH.
+    """
+    dt = parse_utc_timestamp(raw_ts)
+    if dt is None:
+        return None
     age = (ref_date - dt.date()).days
     return age if age >= 0 else None
 
