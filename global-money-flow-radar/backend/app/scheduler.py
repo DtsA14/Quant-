@@ -145,7 +145,7 @@ def build_radar_snapshot(base_currency: str = "IDR") -> Dict[str, Any]:
         tax_rate=0.10,
         target_yield_bps=-75.0,
         stop_yield_bps=50.0,
-        accrued_interest_pct=2.87,
+        accrued_interest_pct=None,
         foreign_holding_idr_t=943.16,
         foreign_mom_change_idr_t=27.06,
     )

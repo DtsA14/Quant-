@@ -20,6 +20,7 @@ Penggunaan:
 from __future__ import annotations
 
 import argparse
+import calendar
 import copy
 import csv
 import io
@@ -698,10 +699,35 @@ def fetch_defillama_stablecoins() -> Dict[str, Any]:
         return {"error": str(exc), "is_stale": True}
 
 
+def _cot_minmax_index(series: List[float], window: int) -> Optional[float]:
+    """
+    QA-10: Larry Williams Min-Max Range COT Index (0-100).
+    Hanya dihitung jika jumlah observasi >= window (52 untuk 52W, 156 untuk 3Y); jika kurang -> None.
+    """
+    if len(series) < window:
+        return None
+    sub = series[:window]
+    lo, hi = min(sub), max(sub)
+    return 50.0 if hi == lo else round(((series[0] - lo) / (hi - lo)) * 100.0, 1)
+
+
+def _cot_empirical_percentile(series: List[float], window: int) -> Optional[float]:
+    """
+    QA-10: Empirical Percentile Rank (0-100%) — persentase observasi dalam window yang <= nilai terbaru.
+    Hanya dihitung jika jumlah observasi >= window; tahan terhadap outlier tunggal.
+    """
+    if len(series) < window:
+        return None
+    sub = series[:window]
+    cur = series[0]
+    return round((sum(1 for v in sub if v <= cur) / len(sub)) * 100.0, 1)
+
+
 def fetch_cftc_cot_disaggregated() -> Dict[str, Any]:
     """
     Menarik data CFTC Disaggregated Futures via Socrata API publik (gratis, tanpa API key)
-    untuk menghitung Indeks Persentil 52-Minggu & 3-Tahun (156W) Managed Money vs Producers/Hedgers.
+    untuk menghitung Min-Max COT Index (Williams Range) & Empirical Percentile Rank 52-Minggu & 3-Tahun (156W)
+    Managed Money vs Producers/Hedgers.
     Dataset ID resmi CFTC Disaggregated Futures Only: 72hh-3qpy
     """
     if requests is None:
@@ -717,11 +743,7 @@ def fetch_cftc_cot_disaggregated() -> Dict[str, Any]:
     }
     endpoint = "https://publicreporting.cftc.gov/resource/72hh-3qpy.json"
     out: Dict[str, Any] = {}
-
-    def pct_idx(series: List[float], window: int) -> float:
-        sub = series[:window]
-        lo, hi = min(sub), max(sub)
-        return 50.0 if hi == lo else ((series[0] - lo) / (hi - lo)) * 100.0
+    fetched_at_utc = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
     for code, contract_code in markets.items():
         try:
@@ -741,15 +763,21 @@ def fetch_cftc_cot_disaggregated() -> Dict[str, Any]:
 
             mm_nets = [float(r["m_money_positions_long_all"]) - float(r["m_money_positions_short_all"]) for r in rows]
             prod_nets = [float(r["prod_merc_positions_long"]) - float(r["prod_merc_positions_short"]) for r in rows]
+            n_obs = len(rows)
 
-            mm_52w = pct_idx(mm_nets, 52)
-            pr_52w = pct_idx(prod_nets, 52)
-            mm_3y = pct_idx(mm_nets, 156)
-            pr_3y = pct_idx(prod_nets, 156)
+            mm_52w = _cot_minmax_index(mm_nets, 52)
+            pr_52w = _cot_minmax_index(prod_nets, 52)
+            mm_3y = _cot_minmax_index(mm_nets, 156)
+            pr_3y = _cot_minmax_index(prod_nets, 156)
+            mm_pct_52w = _cot_empirical_percentile(mm_nets, 52)
+            pr_pct_52w = _cot_empirical_percentile(prod_nets, 52)
+            mm_pct_3y = _cot_empirical_percentile(mm_nets, 156)
+            pr_pct_3y = _cot_empirical_percentile(prod_nets, 156)
+
             obs_date = rows[0]["report_date_as_yyyy_mm_dd"][:10]
             try:
                 obs_dt = datetime.strptime(obs_date, "%Y-%m-%d").date()
-                is_stale = (date.today() - obs_dt).days > 21
+                is_stale = (utc_today() - obs_dt).days > CFTC_MAX_AGE_DAYS
             except Exception:
                 is_stale = True
 
@@ -757,16 +785,27 @@ def fetch_cftc_cot_disaggregated() -> Dict[str, Any]:
                 "dimension": "POSITIONING",
                 "provider": "CFTC_SOCRATA",
                 "contract_code": contract_code,
+                "index_methodology": "MIN_MAX_RANGE_INDEX",
+                "history_weeks": n_obs,
+                "history_status_52w": "FULL" if n_obs >= 52 else "INSUFFICIENT_HISTORY",
+                "history_status_3y": "FULL" if n_obs >= 156 else "INSUFFICIENT_HISTORY",
                 "observation_date": obs_date,
+                "observed_at": obs_date,
+                "fetched_at": fetched_at_utc,
                 "is_stale": is_stale,
+                "data_freshness": "STALE" if is_stale else "LIVE",
                 "managed_money_net": round(mm_nets[0], 0),
-                "managed_money_52w_index": round(mm_52w, 1),
-                "managed_money_3y_index": round(mm_3y, 1),
+                "managed_money_52w_index": mm_52w,
+                "managed_money_3y_index": mm_3y,
+                "managed_money_52w_percentile": mm_pct_52w,
+                "managed_money_3y_percentile": mm_pct_3y,
                 "producers_net": round(prod_nets[0], 0),
-                "producers_52w_index": round(pr_52w, 1),
-                "producers_3y_index": round(pr_3y, 1),
-                "divergence_score": round(pr_52w - mm_52w, 1),
-                "divergence_3y_score": round(pr_3y - mm_3y, 1),
+                "producers_52w_index": pr_52w,
+                "producers_3y_index": pr_3y,
+                "producers_52w_percentile": pr_pct_52w,
+                "producers_3y_percentile": pr_pct_3y,
+                "divergence_score": round(pr_52w - mm_52w, 1) if (pr_52w is not None and mm_52w is not None) else None,
+                "divergence_3y_score": round(pr_3y - mm_3y, 1) if (pr_3y is not None and mm_3y is not None) else None,
                 "source_url": "https://publicreporting.cftc.gov/",
             }
         except Exception as exc:
@@ -1035,7 +1074,7 @@ def fetch_ofr_fsi() -> Dict[str, Any]:
 def fetch_cftc_tff_financial() -> Dict[str, Any]:
     """
     Menarik data CFTC Traders in Financial Futures (TFF) via Socrata API publik (dataset gpe5-46if, tanpa API key)
-    untuk S&P 500 E-mini, UST 10Y Note, dan UST 2Y Note (Asset Managers vs Leveraged Funds).
+    untuk S&P 500 E-mini, UST 10Y Note, dan UST 2Y Note (Min-Max COT Index & Empirical Percentile Rank).
     """
     if requests is None:
         return {}
@@ -1046,11 +1085,7 @@ def fetch_cftc_tff_financial() -> Dict[str, Any]:
     }
     endpoint = "https://publicreporting.cftc.gov/resource/gpe5-46if.json"
     out: Dict[str, Any] = {}
-
-    def pct_idx(series: List[float], window: int) -> float:
-        sub = series[:window]
-        lo, hi = min(sub), max(sub)
-        return 50.0 if hi == lo else ((series[0] - lo) / (hi - lo)) * 100.0
+    fetched_at_utc = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
     for code, market_name in markets.items():
         try:
@@ -1069,28 +1104,44 @@ def fetch_cftc_tff_financial() -> Dict[str, Any]:
                 continue
             am_nets = [float(r["asset_mgr_positions_long"]) - float(r["asset_mgr_positions_short"]) for r in rows]
             lev_nets = [float(r["lev_money_positions_long"]) - float(r["lev_money_positions_short"]) for r in rows]
-            am_52w = pct_idx(am_nets, 52)
-            lev_52w = pct_idx(lev_nets, 52)
-            am_3y = pct_idx(am_nets, 156)
-            lev_3y = pct_idx(lev_nets, 156)
+            n_obs = len(rows)
+            am_52w = _cot_minmax_index(am_nets, 52)
+            lev_52w = _cot_minmax_index(lev_nets, 52)
+            am_3y = _cot_minmax_index(am_nets, 156)
+            lev_3y = _cot_minmax_index(lev_nets, 156)
+            am_pct_52w = _cot_empirical_percentile(am_nets, 52)
+            lev_pct_52w = _cot_empirical_percentile(lev_nets, 52)
+            am_pct_3y = _cot_empirical_percentile(am_nets, 156)
+            lev_pct_3y = _cot_empirical_percentile(lev_nets, 156)
             obs_date = rows[0]["report_date_as_yyyy_mm_dd"][:10]
             try:
                 obs_dt = datetime.strptime(obs_date, "%Y-%m-%d").date()
-                is_stale = (date.today() - obs_dt).days > 21
+                is_stale = (utc_today() - obs_dt).days > CFTC_MAX_AGE_DAYS
             except Exception:
                 is_stale = True
             out[code] = {
                 "dimension": "POSITIONING",
                 "provider": "CFTC_TFF_SOCRATA",
+                "index_methodology": "MIN_MAX_RANGE_INDEX",
+                "history_weeks": n_obs,
+                "history_status_52w": "FULL" if n_obs >= 52 else "INSUFFICIENT_HISTORY",
+                "history_status_3y": "FULL" if n_obs >= 156 else "INSUFFICIENT_HISTORY",
                 "observation_date": obs_date,
+                "observed_at": obs_date,
+                "fetched_at": fetched_at_utc,
                 "is_stale": is_stale,
+                "data_freshness": "STALE" if is_stale else "LIVE",
                 "asset_mgr_net": round(am_nets[0], 0),
-                "asset_mgr_52w_index": round(am_52w, 1),
-                "asset_mgr_3y_index": round(am_3y, 1),
+                "asset_mgr_52w_index": am_52w,
+                "asset_mgr_3y_index": am_3y,
+                "asset_mgr_52w_percentile": am_pct_52w,
+                "asset_mgr_3y_percentile": am_pct_3y,
                 "lev_funds_net": round(lev_nets[0], 0),
-                "lev_funds_52w_index": round(lev_52w, 1),
-                "lev_funds_3y_index": round(lev_3y, 1),
-                "divergence_score": round(am_52w - lev_52w, 1),
+                "lev_funds_52w_index": lev_52w,
+                "lev_funds_3y_index": lev_3y,
+                "lev_funds_52w_percentile": lev_pct_52w,
+                "lev_funds_3y_percentile": lev_pct_3y,
+                "divergence_score": round(am_52w - lev_52w, 1) if (am_52w is not None and lev_52w is not None) else None,
                 "source_url": "https://publicreporting.cftc.gov/",
             }
         except Exception as exc:
@@ -1218,6 +1269,15 @@ def fetch_ohlcv_yfinance(tickers: List[str], period: str = "1y") -> Dict[str, pd
 # 4. MODUL BOND MATH PRESISI UNTUK SBN INDONESIA SERI FR
 # ==============================================================================
 
+def _shift_months(d: date, delta_months: int) -> date:
+    """Menggeser tanggal secara akurat sebanyak delta_months bulan dengan clamp akhir bulan."""
+    total_m = (d.year * 12 + (d.month - 1)) + delta_months
+    y, m0 = divmod(total_m, 12)
+    m = m0 + 1
+    last_day = calendar.monthrange(y, m)[1]
+    return date(y, m, min(d.day, last_day))
+
+
 def calculate_sbn_bond_math(
     series_code: str,
     clean_price_pct: float,
@@ -1229,79 +1289,161 @@ def calculate_sbn_bond_math(
     stop_yield_bps: float = 50.0,
     freq: int = 2,
     horizon_months: int = 12,
-    accrued_interest_pct: float = 0.0,
+    accrued_interest_pct: Optional[float] = None,
     foreign_holding_idr_t: Optional[float] = None,
     foreign_mom_change_idr_t: Optional[float] = None,
     source_url: str = "https://www.djppr.kemenkeu.go.id/",
 ) -> Dict[str, Any]:
     """
-    Kalkulator Bond Math deterministik untuk obligasi kupon tetap (SBN seri FR).
-    Menghitung YTM (Newton-Raphson), Dirty Price (Clean + Accrued Interest),
-    Modified Duration, Convexity, Net Coupon, dan simulasi Total Return + R:R.
+    Kalkulator Bond Math presisi (Act/Act ICMA) untuk obligasi kupon tetap (SBN seri FR).
+    - AQ-04/AQ-05: Jadwal kupon aktual mundur dari tanggal jatuh tempo, fractional period (w),
+      solver YTM pada Dirty Price (bisection terjamin konvergen), serta Macaulay/Modified Duration & Convexity berbasis Dirty Price.
+    - AQ-06: Memisahkan tegas same-horizon instant price R:R (`risk_reward_ratio`) dari
+      carry-to-shock ratio (`carry_to_mtm_shock_ratio`) & total return horizon penuh (`stop_horizon_total_return_net_pct`).
+    - Adversarial guards B01–B08: clean_price > 0, coupon >= 0, settle < maturity, AI wajar, horizon <= maturity, extreme yield stability.
     """
-    settle = datetime.strptime(settlement_date_str, "%Y-%m-%d").date()
-    mat = datetime.strptime(maturity_date_str, "%Y-%m-%d").date()
-    years_to_mat = (mat - settle).days / 365.25
-    if years_to_mat <= 0:
-        raise ValueError("Tanggal jatuh tempo harus lebih besar dari tanggal settlement.")
+    if clean_price_pct is None or not math.isfinite(clean_price_pct) or clean_price_pct <= 0:
+        raise ValueError("Clean price harus bernilai positif (> 0).")
+    if coupon_rate_pct is None or not math.isfinite(coupon_rate_pct) or coupon_rate_pct < 0:
+        raise ValueError("Tingkat kupon tidak boleh negatif.")
+    if freq not in (1, 2, 4, 12):
+        raise ValueError("Frekuensi kupon harus 1, 2, 4, atau 12 kali per tahun.")
+    if tax_rate < 0.0 or tax_rate >= 1.0:
+        raise ValueError("Tarif pajak harus berada di rentang [0, 1).")
     if stop_yield_bps <= 0:
         raise ValueError("Stop yield shift (bps) harus bernilai positif (kenaikan yield = penurunan harga).")
+    if horizon_months <= 0:
+        raise ValueError("Horizon investasi (bulan) harus lebih besar dari 0.")
 
-    dirty_price_pct = clean_price_pct + max(0.0, accrued_interest_pct)
-    n_periods = max(1, int(round(years_to_mat * freq)))
-    c_per_period = (coupon_rate_pct / 100.0) * 100.0 / freq
+    settle = datetime.strptime(settlement_date_str, "%Y-%m-%d").date()
+    mat = datetime.strptime(maturity_date_str, "%Y-%m-%d").date()
+    days_to_mat = (mat - settle).days
+    if days_to_mat <= 0:
+        raise ValueError("Tanggal jatuh tempo harus lebih besar dari tanggal settlement.")
+    years_to_mat = days_to_mat / 365.25
+
     face = 100.0
+    c_per_period = (coupon_rate_pct / 100.0) * face / freq
+    step_months = 12 // freq
 
-    def bond_price(ytm_annual: float) -> float:
-        r = ytm_annual / freq
-        pv_coupons = sum(c_per_period / ((1.0 + r) ** t) for t in range(1, n_periods + 1))
-        pv_face = face / ((1.0 + r) ** n_periods)
-        return pv_coupons + pv_face
-
-    # Solve YTM via Newton-Raphson pada clean price
-    ytm = coupon_rate_pct / 100.0
-    for _ in range(100):
-        p = bond_price(ytm)
-        diff = p - clean_price_pct
-        if abs(diff) < 1e-8:
+    # Generate jadwal kupon aktual mundur dari tanggal jatuh tempo sampai <= settlement (Act/Act ICMA)
+    future_cpns: List[date] = []
+    k_step = 0
+    while True:
+        cpn_dt = _shift_months(mat, -k_step * step_months)
+        if cpn_dt > settle:
+            future_cpns.append(cpn_dt)
+            k_step += 1
+        else:
+            prev_cpn = cpn_dt
             break
-        eps = 1e-5
-        dp_dy = (bond_price(ytm + eps) - bond_price(ytm - eps)) / (2 * eps)
-        if dp_dy == 0:
-            break
-        ytm -= diff / dp_dy
+        if k_step > 600:
+            raise ValueError("Jadwal kupon melebihi batas maksimum 600 periode.")
 
-    # Macaulay Duration, Modified Duration & Convexity
+    future_cpns.reverse()
+    n_coupons = len(future_cpns)
+    next_cpn = future_cpns[0]
+    days_in_period = max(1, (next_cpn - prev_cpn).days)
+    days_accrued = max(0, (settle - prev_cpn).days)
+    days_to_next = max(0, (next_cpn - settle).days)
+    w = 1.0 if settle == prev_cpn else (days_to_next / days_in_period)
+
+    computed_ai = c_per_period * (days_accrued / days_in_period)
+    if accrued_interest_pct is None:
+        eff_ai = computed_ai
+    else:
+        if not math.isfinite(accrued_interest_pct) or accrued_interest_pct < 0:
+            raise ValueError("Accrued interest tidak boleh negatif.")
+        max_ai = (c_per_period * 1.10) if c_per_period > 0 else 0.0
+        if accrued_interest_pct > max_ai + 1e-6:
+            raise ValueError(f"Accrued interest ({accrued_interest_pct:.3f}%) melebihi satu periode kupon ({c_per_period:.3f}%).")
+        eff_ai = float(accrued_interest_pct)
+
+    dirty_price_pct = clean_price_pct + eff_ai
+
+    def pv_dirty(ytm_annual: float) -> float:
+        r_p = ytm_annual / freq
+        if r_p <= -0.999:
+            return float("inf")
+        pv_c = sum(c_per_period / ((1.0 + r_p) ** (w + idx)) for idx in range(n_coupons))
+        pv_f = face / ((1.0 + r_p) ** (w + n_coupons - 1))
+        return pv_c + pv_f
+
+    # Solve YTM pada Dirty Price via bracketed bisection (monoton & terjamin konvergen)
+    y_lo, y_hi = -0.50, 5.00
+    f_lo = pv_dirty(y_lo) - dirty_price_pct
+    f_hi = pv_dirty(y_hi) - dirty_price_pct
+    if f_lo < 0 or f_hi > 0:
+        raise ValueError("YTM solver gagal konvergen: harga/kupon berada di luar rentang yield wajar [-50%, 500%].")
+
+    for _ in range(120):
+        y_mid = 0.5 * (y_lo + y_hi)
+        f_mid = pv_dirty(y_mid) - dirty_price_pct
+        if abs(f_mid) < 1e-10 or (y_hi - y_lo) < 1e-12:
+            ytm = y_mid
+            break
+        if f_mid > 0:
+            y_lo = y_mid
+        else:
+            y_hi = y_mid
+    else:
+        ytm = 0.5 * (y_lo + y_hi)
+
+    if abs(pv_dirty(ytm) - dirty_price_pct) > 1e-4:
+        raise ValueError("YTM solver tidak mencapai toleransi konvergensi.")
+
+    # Macaulay Duration, Modified Duration & Convexity berbasis Dirty Price & fractional schedule
     r = ytm / freq
-    mac_num = sum((t / freq) * (c_per_period / ((1.0 + r) ** t)) for t in range(1, n_periods + 1))
-    mac_num += (n_periods / freq) * (face / ((1.0 + r) ** n_periods))
-    mac_dur = mac_num / clean_price_pct
+    mac_num = sum(((w + idx) / freq) * (c_per_period / ((1.0 + r) ** (w + idx))) for idx in range(n_coupons))
+    mac_num += ((w + n_coupons - 1) / freq) * (face / ((1.0 + r) ** (w + n_coupons - 1)))
+    mac_dur = mac_num / dirty_price_pct
     mod_dur = mac_dur / (1.0 + r)
 
-    conv_num = sum((t * (t + 1)) * (c_per_period / ((1.0 + r) ** (t + 2))) for t in range(1, n_periods + 1))
-    conv_num += (n_periods * (n_periods + 1)) * (face / ((1.0 + r) ** (n_periods + 2)))
-    convexity = conv_num / (clean_price_pct * (freq ** 2))
+    conv_num = sum(
+        ((w + idx) * (w + idx + 1.0)) * (c_per_period / ((1.0 + r) ** (w + idx + 2.0)))
+        for idx in range(n_coupons)
+    )
+    conv_num += ((w + n_coupons - 1.0) * (w + n_coupons)) * (face / ((1.0 + r) ** (w + n_coupons + 1.0)))
+    convexity = conv_num / (dirty_price_pct * (freq ** 2))
 
-    # Simulasi Total Return Horizon (mis. 12 bulan): Kupon Bersih berbasis dirty price + Perubahan Harga
+    # B07: Cap horizon agar tidak melebihi sisa tenor jatuh tempo
+    max_horizon_m = years_to_mat * 12.0
+    horizon_adjusted = horizon_months > max_horizon_m
+    eff_horizon_months = round(min(float(horizon_months), max_horizon_m), 2)
+
+    # Carry kupon bersih berbasis dirty price pada effective horizon
     net_coupon_yield_pct = (coupon_rate_pct * (1.0 - tax_rate)) * (100.0 / dirty_price_pct)
-    horizon_frac = horizon_months / 12.0
+    horizon_frac = eff_horizon_months / 12.0
     carry_pct = net_coupon_yield_pct * horizon_frac
 
-    def price_chg_pct(dy_bps: float) -> float:
-        dy = dy_bps / 10000.0
-        return (-mod_dur * dy + 0.5 * convexity * (dy ** 2)) * 100.0
+    # B08: Full repricing untuk stabilitas numerik bahkan pada yield shock ekstrem
+    def exact_price_chg_pct(dy_bps: float) -> float:
+        shifted_y = ytm + (dy_bps / 10000.0)
+        if shifted_y / freq <= -0.95:
+            shifted_y = -0.95 * freq
+        new_dirty = pv_dirty(shifted_y)
+        return ((new_dirty / dirty_price_pct) - 1.0) * 100.0
 
-    # Target skenario (yield turun -> harga naik; kena pajak capital gain 10% jika positif)
-    target_cap_gain = price_chg_pct(target_yield_bps)
+    # Target skenario (yield turun -> harga naik; kena pajak capital gain jika positif)
+    target_cap_gain = exact_price_chg_pct(target_yield_bps)
     target_cap_gain_net = target_cap_gain * (1.0 - tax_rate) if target_cap_gain > 0 else target_cap_gain
     target_total_return_pct = carry_pct + target_cap_gain_net
 
     # Stop skenario (yield naik -> harga turun)
-    stop_cap_loss = price_chg_pct(stop_yield_bps)
-    # Risiko harga murni (mark-to-market shock jangka pendek tanpa menunggu kupon 1 tahun penuh)
+    stop_cap_loss = exact_price_chg_pct(stop_yield_bps)
     mtm_stop_shock_pct = abs(stop_cap_loss)
-    # R:R memakai Total Return Target Horizon vs Mark-to-Market Downside pada Stop Yield
-    rr_ratio = round(target_total_return_pct / mtm_stop_shock_pct, 2) if mtm_stop_shock_pct > 0 else None
+    stop_horizon_total_return_pct = carry_pct + stop_cap_loss
+
+    # AQ-06: Same-horizon instant price-to-price R:R (0M target price gain net / 0M stop MTM shock)
+    rr_instant = round(target_cap_gain_net / mtm_stop_shock_pct, 2) if (mtm_stop_shock_pct > 0 and target_cap_gain_net > 0) else 0.0
+    # Pisahkan secara eksplisit rasio 12M total return terhadap instant MTM shock agar tidak menyamarkan horizon
+    carry_to_shock_ratio = round(target_total_return_pct / mtm_stop_shock_pct, 2) if mtm_stop_shock_pct > 0 else None
+
+    is_staged_buy = bool(
+        rr_instant >= 1.25
+        and target_total_return_pct >= 8.0
+        and stop_horizon_total_return_pct > 0
+    )
 
     return {
         "ticker": series_code,
@@ -1313,9 +1455,15 @@ def calculate_sbn_bond_math(
         "source_url": source_url,
         "bond_specs": {
             "clean_price_pct": round(clean_price_pct, 3),
-            "accrued_interest_pct": round(accrued_interest_pct, 3),
+            "accrued_interest_pct": round(eff_ai, 3),
+            "computed_accrued_interest_pct": round(computed_ai, 3),
             "dirty_price_pct": round(dirty_price_pct, 3),
             "coupon_rate_pct": coupon_rate_pct,
+            "coupon_frequency": freq,
+            "coupon_count": n_coupons,
+            "next_coupon_date": next_cpn.isoformat(),
+            "fractional_period_w": round(w, 4),
+            "day_count_convention": "ACT/ACT_ICMA",
             "maturity_date": maturity_date_str,
             "years_to_maturity": round(years_to_mat, 2),
             "tax_rate_pct": round(tax_rate * 100, 1),
@@ -1331,22 +1479,27 @@ def calculate_sbn_bond_math(
             "note": "STOCK/HOLDING bulanan DJPPR, bukan weekly net flow.",
         },
         "scenario_math": {
-            "horizon_months": horizon_months,
+            "horizon_months": eff_horizon_months,
+            "horizon_adjusted_to_maturity": horizon_adjusted,
+            "rr_methodology": "SAME_HORIZON_INSTANT_SHOCK",
             "target_yield_shift_bps": target_yield_bps,
             "target_yield_pct": round((ytm * 100) + (target_yield_bps / 100.0), 3),
+            "target_instant_cap_gain_net_pct": round(target_cap_gain_net, 2),
             "target_total_return_net_pct": round(target_total_return_pct, 2),
             "stop_yield_shift_bps": stop_yield_bps,
             "stop_yield_pct": round((ytm * 100) + (stop_yield_bps / 100.0), 3),
             "stop_mtm_drawdown_pct": round(stop_cap_loss, 2),
-            "risk_reward_ratio": rr_ratio,
+            "stop_horizon_total_return_net_pct": round(stop_horizon_total_return_pct, 2),
+            "risk_reward_ratio": rr_instant,
+            "carry_to_mtm_shock_ratio": carry_to_shock_ratio,
         },
         "scores": {
-            "opportunity_score": 78 if (rr_ratio and rr_ratio >= 2.5) else 68,
+            "opportunity_score": 78 if is_staged_buy else 68,
             "momentum_score": 60,
             "risk_score": round(clamp(mod_dur * 7.5 + 15.0, 15, 85), 1),  # Eksplisit mencerminkan risiko durasi!
             "evidence_confidence": "MEDIUM",
         },
-        "verdict": "BUY CANDIDATE (STAGED, IDR BASIS)" if (rr_ratio and rr_ratio >= 2.0) else "WATCH",
+        "verdict": "BUY CANDIDATE (STAGED, IDR BASIS)" if is_staged_buy else "WATCH",
         "warning": "BUKAN CASH EQUIVALENT: Memiliki risiko durasi dan fluktuasi harga mark-to-market.",
     }
 
@@ -1363,9 +1516,17 @@ def compute_atr(df: pd.DataFrame, window: int = 14) -> float:
     return float(tr.rolling(window).mean().iloc[-1])
 
 
-def compute_relative_strength(asset_close: pd.Series, bench_close: Optional[pd.Series]) -> Dict[str, Optional[float]]:
-    """Menghitung Relative Strength (outperformance %) pada 20D, 60D, 120D."""
-    out: Dict[str, Optional[float]] = {"rs_20d": None, "rs_60d": None, "rs_120d": None, "rs_composite_score": 50.0}
+def compute_relative_strength(asset_close: pd.Series, bench_close: Optional[pd.Series]) -> Dict[str, Any]:
+    """Menghitung Relative Strength (outperformance %) pada 20D, 60D, 120D dengan status kelengkapan horizon (AQ-07)."""
+    out: Dict[str, Any] = {
+        "rs_20d": None,
+        "rs_60d": None,
+        "rs_120d": None,
+        "rs_composite_score": 50.0,
+        "benchmark_available": False,
+        "available_horizons": [],
+        "rs_completeness": "UNAVAILABLE",
+    }
     if bench_close is None or len(asset_close) < 25:
         return out
 
@@ -1373,15 +1534,24 @@ def compute_relative_strength(asset_close: pd.Series, bench_close: Optional[pd.S
     if len(aligned) < 25:
         return out
 
+    out["benchmark_available"] = True
+
     def ret(s: pd.Series, n: int) -> Optional[float]:
         if len(s) <= n:
             return None
         return float((s.iloc[-1] / s.iloc[-1 - n] - 1.0) * 100.0)
 
-    for label, n in [("rs_20d", 20), ("rs_60d", 60), ("rs_120d", 120)]:
+    avail_horizons: List[str] = []
+    for label, tag, n in [("rs_20d", "20D", 20), ("rs_60d", "60D", 60), ("rs_120d", "120D", 120)]:
         ra, rb = ret(aligned["a"], n), ret(aligned["b"], n)
         if ra is not None and rb is not None:
             out[label] = round(ra - rb, 2)
+            avail_horizons.append(tag)
+
+    out["available_horizons"] = avail_horizons
+    out["rs_completeness"] = (
+        "FULL" if len(avail_horizons) == 3 else ("PARTIAL" if len(avail_horizons) > 0 else "UNAVAILABLE")
+    )
 
     weights = [("rs_20d", 0.20), ("rs_60d", 0.40), ("rs_120d", 0.40)]
     total_w, weighted_rs = 0.0, 0.0
@@ -1584,17 +1754,19 @@ def analyze_instrument(
     obs_date = df.index[-1].strftime("%Y-%m-%d")
     bdays_old, is_stale = trading_days_stale(obs_date, ref_date=ref_date)
 
-    # Teknikal
+    # Teknikal (AQ-02: dilarang menyubstitusi SMA50 dengan EMA20 atau SMA200 dengan SMA50 saat histori pendek!)
+    history_bars = len(df)
+    history_status = "FULL" if history_bars >= 200 else "INSUFFICIENT_HISTORY"
     ema20 = float(close.ewm(span=20, adjust=False).mean().iloc[-1])
     sma50_series = close.rolling(50).mean()
-    sma50 = float(sma50_series.iloc[-1]) if len(df) >= 50 else ema20
-    sma50_prev = float(sma50_series.iloc[-6]) if len(df) >= 56 else sma50
-    sma200 = float(close.rolling(200).mean().iloc[-1]) if len(df) >= 200 else sma50
+    sma50: Optional[float] = float(sma50_series.iloc[-1]) if history_bars >= 50 else None
+    sma50_prev: Optional[float] = float(sma50_series.iloc[-6]) if history_bars >= 56 else None
+    sma200: Optional[float] = float(close.rolling(200).mean().iloc[-1]) if history_bars >= 200 else None
     atr14 = compute_atr(df, 14)
 
     swing_low_20 = float(df["Low"].tail(20).min())
     swing_high_20 = float(df["High"].tail(20).max())
-    swing_high_60 = float(df["High"].tail(60).max()) if len(df) >= 60 else swing_high_20
+    swing_high_60 = float(df["High"].tail(60).max()) if history_bars >= 60 else swing_high_20
 
     # Realized Volatility 60D Annualized (365 hari untuk kripto, 252 untuk bursa tradisional)
     rets = close.pct_change().dropna().tail(60)
@@ -1604,20 +1776,31 @@ def analyze_instrument(
     # ADTV 20D (Average Daily Traded Value) untuk Liquidity Risk PRD §6B.3
     adtv_20d = float((df["Close"] * df["Volume"]).tail(20).mean()) if "Volume" in df.columns else 0.0
 
-    # Relative Strength
+    # Relative Strength (AQ-07: dilengkapi benchmark_available & available_horizons)
     rs = compute_relative_strength(close, bench_df["Close"] if bench_df is not None else None)
 
-    # Trend Structure Score (PRD v1.1 §6B.1: 15+20+15+10 = 60, dinormalisasi ke 0-100)
+    # Trend Structure Score (PRD v1.1 §6B.1: 15+20+15+10 = 60, dinormalisasi HANYA atas indikator tersedia!)
     trend_raw = 0.0
+    available_trend_weight = 15.0
+    available_trend_indicators = ["EMA20"]
     if last_close > ema20:
         trend_raw += 15.0
-    if last_close > sma50:
-        trend_raw += 20.0
-    if last_close > sma200:
-        trend_raw += 15.0
-    if sma50 > sma50_prev:
-        trend_raw += 10.0
-    trend_score = round((trend_raw / 60.0) * 100.0, 1)
+    if sma50 is not None:
+        available_trend_weight += 20.0
+        available_trend_indicators.append("SMA50")
+        if last_close > sma50:
+            trend_raw += 20.0
+    if sma200 is not None:
+        available_trend_weight += 15.0
+        available_trend_indicators.append("SMA200")
+        if last_close > sma200:
+            trend_raw += 15.0
+    if sma50 is not None and sma50_prev is not None:
+        available_trend_weight += 10.0
+        available_trend_indicators.append("SMA50_SLOPE")
+        if sma50 > sma50_prev:
+            trend_raw += 10.0
+    trend_score = round((trend_raw / available_trend_weight) * 100.0, 1)
 
     # 1. MOMENTUM SCORE (50% RS + 50% Trend Structure)
     momentum_score = round(0.50 * rs["rs_composite_score"] + 0.50 * trend_score, 1)
@@ -1704,7 +1887,9 @@ def analyze_instrument(
     elif (
         meta.get("cot_market")
         and meta["cot_market"] in cot_data
-        and "divergence_score" in cot_data[meta["cot_market"]]
+        and cot_data[meta["cot_market"]].get("divergence_score") is not None
+        and cot_data[meta["cot_market"]].get("managed_money_52w_index") is not None
+        and cot_data[meta["cot_market"]].get("producers_52w_index") is not None
         and not cot_data[meta["cot_market"]].get("is_stale")
     ):
         c = cot_data[meta["cot_market"]]
@@ -1750,7 +1935,7 @@ def analyze_instrument(
     if (
         meta.get("cot_market")
         and meta["cot_market"] in cot_data
-        and "managed_money_52w_index" in cot_data[meta["cot_market"]]
+        and cot_data[meta["cot_market"]].get("managed_money_52w_index") is not None
         and not cot_data[meta["cot_market"]].get("is_stale")
     ):
         mm_idx = cot_data[meta["cot_market"]]["managed_money_52w_index"]
@@ -1769,13 +1954,19 @@ def analyze_instrument(
 
     risk_score = round(0.40 * vol_risk + 0.30 * policy_fx_risk + 0.30 * crowding_risk, 1)
 
-    # 4. EVIDENCE CONFIDENCE (PRD v1.1 §6B.4 + P0 freshness & liquidity guards)
+    # 4. EVIDENCE CONFIDENCE (PRD v1.1 §6B.4 + P0 freshness/liquidity + P1 AQ-02/AQ-07 completeness guards)
+    rs_incomplete = (
+        bucket != "CAPITAL_PRESERVATION"
+        and (not rs.get("benchmark_available") or rs.get("rs_completeness") != "FULL")
+    )
     if is_stale:
         confidence = "LOW"
     elif (
         flow_source_note.startswith("Default netral")
         or flow_freshness in ("AGING", "STALE", "CARRIED_FORWARD")
         or liquidity_status == "UNKNOWN"
+        or history_status != "FULL"
+        or rs_incomplete
         or bdays_old > 1
     ):
         confidence = "MEDIUM"
@@ -1826,9 +2017,12 @@ def analyze_instrument(
             "trading_days_old": bdays_old,
             "is_stale": is_stale,
             "data_freshness": inst_freshness,
+            "history_bars": history_bars,
+            "history_status": history_status,
+            "available_trend_indicators": available_trend_indicators,
             "ema20": round(ema20, 2),
-            "sma50": round(sma50, 2),
-            "sma200": round(sma200, 2),
+            "sma50": round(sma50, 2) if sma50 is not None else None,
+            "sma200": round(sma200, 2) if sma200 is not None else None,
             "atr14": round(atr14, 2),
             "realized_vol_60d_pct": round(ann_vol_pct, 2),
             "adtv_20d": round(adtv_20d, 0),

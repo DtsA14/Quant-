@@ -36,7 +36,9 @@ class TestRadarEnginePRDv11(unittest.TestCase):
         self.assertAlmostEqual(specs["dirty_price_pct"], 94.07, places=2)
         self.assertGreater(specs["ytm_gross_pct"], 7.5)
         self.assertGreater(specs["modified_duration_yrs"], 5.5)
-        self.assertGreater(res["scenario_math"]["risk_reward_ratio"], 2.0)
+        self.assertEqual(res["scenario_math"]["rr_methodology"], "SAME_HORIZON_INSTANT_SHOCK")
+        self.assertGreater(res["scenario_math"]["risk_reward_ratio"], 1.2)
+        self.assertGreater(res["scenario_math"]["carry_to_mtm_shock_ratio"], 2.5)
 
         with self.assertRaises(ValueError):
             calculate_sbn_bond_math(
