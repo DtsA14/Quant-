@@ -150,6 +150,12 @@ Perintah reproduksi (offline, deterministik, dari `global-money-flow-radar/backe
 - [x] **`AQ-04` & `AQ-05`:** Upgrade `calculate_sbn_bond_math()` ke jadwal kupon aktual Act/Act, dirty-price YTM/Duration/Convexity solver (bisection terjamin konvergen), serta validasi adversarial B01–B08.
 - [x] **`AQ-06`:** Selaraskan horizon R:R Bond Math (tampilkan same-horizon R:R secara eksplisit + pertahankan instant MTM shock & carry-to-shock terpisah).
 
+### P1.1 — Residual Verification *(Temuan Review Pasca-P1 — Dicatat, Belum Dieksekusi)*
+- [ ] **`P1.1-01` (`BONUS-01` Residual — Override Timestamp Kosong/Rusak/Masa Depan):** Saat `updated_at_utc` kosong (`None`/`""`), tidak bisa diparse, atau bertanggal masa depan (`> ref_date`), jangan dianggap `FRESH` — tandai `UNKNOWN_TIMESTAMP` / `AGING`, turunkan `evidence_confidence` maksimal `MEDIUM`, dan tambahkan regression test-nya.
+- [ ] **`P1.1-02` (`AQ-04/05` Residual — Benchmark Independen Bond Math & Guard AI Manual):** Verifikasi `calculate_sbn_bond_math()` terhadap benchmark/library obligasi yang benar-benar terpisah (bukan helper duplikat), dan munculkan warning + provenance eksplisit bila `accrued_interest_pct` manual menyimpang di luar toleransi dari `computed_accrued_interest_pct`.
+- [ ] **`P1.1-03` (`QA-10` Residual — Guard Urutan Tanggal CFTC):** Sort eksplisit baris CFTC COT & TFF berdasarkan `report_date_as_yyyy_mm_dd DESC` di sisi Python sebelum memakai `series[0]`, agar kebal jika urutan respons Socrata API berubah.
+- [ ] **`P1.1-04` (`AQ-02` UI Clarity — Tampilkan Kelengkapan Indikator Momentum):** Tampilkan status kelengkapan indikator (`available_trend_indicators` / `history_status`) berdampingan dengan angka Momentum Score di UI agar histori pendek (`<200` bar) tidak disalahartikan sebagai konfirmasi lengkap.
+
 ### P2 — Evidence & Corroboration Integrity
 - [ ] **`AI-02`:** Verifikasi deterministik nominal `net_flow_usd_b` di `evidence_quote` (`fund_flow`) dan konteks arus dana/asing pada `flow_override`.
 - [ ] **`AI-03`:** Terapkan unique root domain sebagai syarat minimum Lapisan A + pemeriksaan 6 dimensi klaim (*instrumen, arah, nominal/mata uang, periode, definisi metrik, independensi sumber primer*).
@@ -182,13 +188,17 @@ Setiap patch di Wave 2 **wajib** melewati 5 tahap berikut sebelum status diubah 
 | **W1-01** | P0 | CONDITIONAL (Code fail-open) | `c57020d` | `test_w1_01_all_16_mutation_endpoints_fail_closed` (16/16 → `401`) | Live Cloud Run probes (`POST /refresh`, `/flows/override`, `/quarantine/clear`, `DELETE /universe/custom/TLKM.JK` → **HTTP 401**) | **PASS / CLOSED** |
 | **W1-02** | P0 | FAIL (Code defect) | `c57020d` | `test_w1_02_yahoo_yield_fallback_writes_curve_10y_3m_*` **PASS** | Live snapshot `00025-b4x`: `curve_10y_2y=0.16%` terpisah dari `curve_10y_3m=0.57%` | **PASS / CLOSED** |
 | **AI-01** | P0 | FAIL (Exp 5A/5D) | `c57020d` | `test_ai01_unknown_and_fetched_dates_quarantined` + Exp 5A/5D → `QUARANTINE` | `FETCHED_AT` / `UNKNOWN_DATE` tidak pernah auto-`PASS` | **PASS / CLOSED** |
-| **BONUS-01** | P0 | FAIL (No TTL) | `c57020d` | `test_bonus01_flow_override_ttl_decay_and_expiry` (2d FRESH / 18d AGING→MEDIUM / 30d STALE→neutral) | Live `BBCA.JK` `flow_freshness: FRESH` | **PASS / CLOSED** |
+| **BONUS-01** | P0 | FAIL (No TTL) | `c57020d` | `test_bonus01_flow_override_ttl_decay_and_expiry` (2d FRESH / 18d AGING→MEDIUM / 30d STALE→neutral) | Live `BBCA.JK` `flow_freshness: FRESH` *(residual missing/future ts → `P1.1-01`)* | **PASS / CLOSED** |
 | **AQ-03** | P0 | FAIL (Fallback 30.0) | `c57020d` | `test_aq03_missing_volume_liquidity_fallback_is_conservative` (`LiqCrowd(65.0)`, `UNKNOWN`, `MEDIUM`) | Live `BBCA.JK` `liquidity_status: VERIFIED` | **PASS / CLOSED** |
-| **AQ-02** | P1 | FAIL (Exp 2) | `dc055a7` | `test_aq02_short_history_*` + `wave1_5_repro.py` Exp 2 **PASS** | Live `BBCA.JK` (`history_bars: 240`, `FULL`); `<200` bar → `sma200=None`, `MEDIUM` | **PASS / CLOSED** |
+| **AQ-02** | P1 | FAIL (Exp 2) | `dc055a7` | `test_aq02_short_history_*` + `wave1_5_repro.py` Exp 2 **PASS** | Live `BBCA.JK` (`history_bars: 240`, `FULL`); `<200` bar → `sma200=None`, `MEDIUM` *(UI label → `P1.1-04`)* | **PASS / CLOSED** |
 | **AQ-07** | P1 | FAIL (Exp 2) | `dc055a7` | `test_aq07_relative_strength_*` + Exp 2 **PASS** | Live `BBCA.JK` (`benchmark_available: true`, `["20D","60D","120D"]`); missing bench → `MEDIUM` | **PASS / CLOSED** |
-| **QA-10** | P1 | FAIL (Exp 3) | `dc055a7` | `test_qa10_cftc_cot_and_tff_*` + `wave1_5_repro.py` Exp 3 **PASS** | Live `CFTC GOLD` `00026-std` (`160w`, `MIN_MAX_RANGE_INDEX` 31.2 vs `percentile` 50.0%) | **PASS / CLOSED** |
-| **AQ-04 / AQ-05** | P1 | FAIL (Exp 4 ModDur, Mid-YTM, B01–B02) | `dc055a7` | `test_aq04_05_06_*` + `test_bond_math_adversarial_cases_b01_to_b08` + Exp 4 **PASS** | Exact Act/Act benchmark: `diff = 0.0 bps` YTM & `0.00y` ModDur (near & mid-coupon); live `FR0103` `00026-std` (`n=18`, `AI=2.935%`, `YTM=8.199%`, `ModDur=6.08y`) | **PASS / CLOSED** |
+| **QA-10** | P1 | FAIL (Exp 3) | `dc055a7` | `test_qa10_cftc_cot_and_tff_*` + `wave1_5_repro.py` Exp 3 **PASS** | Live `CFTC GOLD` `00026-std` (`160w`, `MIN_MAX_RANGE_INDEX` 31.2 vs `percentile` 50.0%) *(explicit sort guard → `P1.1-03`)* | **PASS / CLOSED** |
+| **AQ-04 / AQ-05** | P1 | FAIL (Exp 4 ModDur, Mid-YTM, B01–B02) | `dc055a7` | `test_aq04_05_06_*` + `test_bond_math_adversarial_cases_b01_to_b08` + Exp 4 **PASS** | Live `FR0103` `00026-std` (`n=18`, `AI=2.935%`, `YTM=8.199%`, `ModDur=6.08y`) *(independent lib check & manual AI guard → `P1.1-02`)* | **PASS / CLOSED** |
 | **AQ-06** | P1 | FAIL (Exp 4 R:R) | `dc055a7` | `test_aq04_05_06_*` + `test_radar_engine.py` **PASS** | Live `FR0103` `00026-std`: `SAME_HORIZON_INSTANT_SHOCK` R:R `1.42` terpisah dari `carry_to_mtm_shock_ratio` `3.58` & 12M stop return `+3.47%` | **PASS / CLOSED** |
+| **P1.1-01** | P1.1 | OPEN (Missing/future `updated_at_utc` → FRESH) | `pending` | `pending` | `pending` | `OPEN` |
+| **P1.1-02** | P1.1 | OPEN (Independent Bond lib + manual AI warning) | `pending` | `pending` | `pending` | `OPEN` |
+| **P1.1-03** | P1.1 | OPEN (CFTC explicit `DESC` sort guard) | `pending` | `pending` | `pending` | `OPEN` |
+| **P1.1-04** | P1.1 | OPEN (UI momentum completeness label) | `pending` | `pending` | `pending` | `OPEN` |
 | **AI-02** | P2 | FAIL (Exp 5B) | `pending` | `pending` | `pending` | `OPEN` |
 | **AI-03** | P2 | FAIL (Exp 5A/5B) | `pending` | `pending` | `pending` | `OPEN` |
 | **AI-04** | P2 | OPEN (No URL binding) | `pending` | `pending` | `pending` | `OPEN` |
