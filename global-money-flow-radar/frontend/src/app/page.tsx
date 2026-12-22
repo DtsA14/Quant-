@@ -2,34 +2,26 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  Activity,
   AlertTriangle,
   ArrowRight,
   ArrowUpRight,
-  BarChart3,
   Bell,
-  Building2,
   Calculator,
   Calendar,
   CheckSquare,
   ChevronLeft,
   ChevronRight,
   Database,
-  Globe,
   LogIn,
   LogOut,
   Menu,
   Monitor,
   Moon,
   RefreshCw,
-  Rss,
   Search,
   Settings,
   Shield,
-  ShieldCheck,
   Sliders,
-  Sparkles,
-  Star,
   Sun,
   Upload,
   X,
@@ -63,11 +55,9 @@ import {
   cleanAiBriefText,
   cleanAlertMessage,
   cleanBackendNote,
-  cleanFormulaText,
   cleanMatrixText,
   cleanTicker,
   formatAlertTypeLabel,
-  formatBucketLabel,
   formatConfidenceLabel,
   formatFlowStatusLabel,
   formatFundAssetClassLabel,
@@ -87,8 +77,17 @@ import {
   formatWibTime,
   isIndonesianInstrument,
   parseCalendarImpact,
+  verdictBadgeClass,
 } from "@/lib/format";
 import { momentumCompleteness } from "@/lib/momentum";
+import {
+  ALL_VIEW_META,
+  CHECKLIST_ITEMS,
+  DRAWER_GROUPS,
+  PRIMARY_NAV,
+  type SortKey,
+  type ViewId,
+} from "@/lib/navigation";
 import { useAIWorkspace } from "@/hooks/useAIWorkspace";
 import { useThemePreference, type ThemePreference } from "@/hooks/useThemePreference";
 import {
@@ -99,6 +98,7 @@ import {
   AIWatchlistSection,
 } from "@/components/AISections";
 import { FlowReconciliationChart, RadarScoresChart } from "@/components/RadarCharts";
+import { InstrumentDetailModal } from "@/components/InstrumentDetailModal";
 import { PullToRefresh } from "@/components/PullToRefresh";
 import type {
   BaseCurrency,
@@ -112,79 +112,6 @@ import type {
   SnapshotHistoryItem,
 } from "@/types/radar";
 
-type ViewId =
-  | "brief"
-  | "radar"
-  | "indonesia"
-  | "flows"
-  | "macro"
-  | "crypto"
-  | "calendar"
-  | "rss"
-  | "news"
-  | "watchlist"
-  | "checklist"
-  | "alerts"
-  | "settings";
-
-type SortKey = "opportunity" | "momentum" | "risk_low";
-
-interface NavDef {
-  id: ViewId;
-  label: string;
-  shortLabel: string;
-  desc: string;
-  icon: React.ComponentType<{ className?: string }>;
-}
-
-const PRIMARY_NAV: NavDef[] = [
-  { id: "brief", label: "AI Brief", shortLabel: "AI Brief", desc: "Ringkasan eksekutif & rezim pasar hari ini", icon: Sparkles },
-  { id: "radar", label: "Radar", shortLabel: "Radar", desc: "Screener peluang lintas aset & area beli", icon: Activity },
-  { id: "indonesia", label: "BEI & SBN", shortLabel: "BEI & SBN", desc: "IHSG, aliran asing BEI, & simulasi FR0103", icon: Building2 },
-  { id: "flows", label: "Arus Dana", shortLabel: "Arus Dana", desc: "Rekonsiliasi aliran dana institusi global", icon: BarChart3 },
-];
-
-const DRAWER_GROUPS: { title: string; items: NavDef[] }[] = [
-  {
-    title: "Riset Pasar Lanjutan",
-    items: [
-      { id: "macro", label: "Makro & CFTC COT", shortLabel: "Makro & COT", desc: "Matriks 4D, COT komoditas, TFF, & indikator resmi", icon: Globe },
-      { id: "crypto", label: "Kripto & Derivatif", shortLabel: "Kripto 24J", desc: "Harga real-time 24 jam, funding rate, & OI", icon: Zap },
-      { id: "calendar", label: "Kalender & Risiko BEI", shortLabel: "Kalender BEI", desc: "Jadwal BI/indeks & 14 daftar konsentrasi tinggi", icon: Calendar },
-    ],
-  },
-  {
-    title: "Kurasi Berita & Saham",
-    items: [
-      { id: "rss", label: "Berita Pasar (RSS)", shortLabel: "Berita RSS", desc: "Feed berita finansial global, RI, & komoditas", icon: Rss },
-      { id: "news", label: "Pusat Berita & Validasi", shortLabel: "Validasi AI", desc: "Verifikasi otomatis 3 lapis & ekstraktor manual", icon: ShieldCheck },
-      { id: "watchlist", label: "Watchlist & Saran Aset", shortLabel: "Watchlist", desc: "Aset kustom lintas kategori (maks. 12) & saran AI", icon: Star },
-    ],
-  },
-  {
-    title: "Disiplin Investor",
-    items: [
-      { id: "checklist", label: "Checklist & Riwayat", shortLabel: "Checklist", desc: "Evaluasi otomatis harian/mingguan & riwayat data", icon: CheckSquare },
-    ],
-  },
-];
-
-const ALL_VIEW_META: Record<ViewId, { label: string; desc: string }> = {
-  brief: { label: "AI Brief", desc: "Ringkasan makro & rezim pasar" },
-  radar: { label: "Radar Peluang", desc: "Screener 31+ aset & level eksekusi" },
-  indonesia: { label: "BEI & SBN", desc: "IHSG, arus asing BEI, & FR0103" },
-  flows: { label: "Arus Dana Global", desc: "EPFR, Lipper, & ICI mingguan" },
-  macro: { label: "Makro & CFTC COT", desc: "Matriks 4D, COT komoditas, & TFF" },
-  crypto: { label: "Kripto & Derivatif", desc: "Live 24 jam, funding rate, & OI" },
-  calendar: { label: "Kalender & Risiko BEI", desc: "Jadwal indeks & 14 daftar HSC" },
-  rss: { label: "Berita Pasar (RSS)", desc: "Global, Indonesia, Komoditas, & Kripto" },
-  news: { label: "Pusat Berita & Validasi", desc: "Verifikasi 3 lapis & riset manual" },
-  watchlist: { label: "Watchlist & Saran Aset", desc: "Aset kustom (12 slot) & saran AI" },
-  checklist: { label: "Checklist & Riwayat", desc: "Evaluasi otomatis 12 indikator rutin" },
-  alerts: { label: "Peringatan Aktif", desc: "Level pullback & batas stop terdekat" },
-  settings: { label: "Pengaturan & Akun", desc: "Akun, tema, push, AI, & CSV BEI" },
-};
-
 function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuffer> {
   const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
   const base64 = (base64String + padding).replace(/-/g, "+").replace(/_/g, "/");
@@ -196,27 +123,6 @@ function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuffer> {
   }
   return outputArray;
 }
-
-const CHECKLIST_ITEMS = {
-  daily: [
-    { id: "m1", text: "Pantau Yield Obligasi AS 10 Thn (ambang 4,70% – 5,15%) & kurva 10Y–2Y" },
-    { id: "m2", text: "Cek ketegangan likuiditas dolar (Spread SOFR–IORB < 20 bps)" },
-    { id: "m3", text: "Tinjau arus asing harian BEI (konfirmasi minimal 5 sesi di bank besar & komoditas)" },
-    { id: "m4", text: "Periksa kurs USD/IDR & pastikan harga saham watchlist sudah terbaru" },
-  ],
-  weekly: [
-    { id: "m5", text: "Laporan Dana Pasar Uang AS (ICI, Kamis): pisahkan total saldo vs arus mingguan" },
-    { id: "m6", text: "Bandingkan arus dana global BofA (EPFR) vs LSEG (Lipper) setiap Jumat" },
-    { id: "m7", text: "Cek posisi institusi CFTC (52 minggu & 3 tahun) di Emas, Tembaga, dan Minyak" },
-    { id: "m8", text: "Pantau pertumbuhan kapitalisasi Stablecoin global & risiko kredit global" },
-  ],
-  monthly: [
-    { id: "m9", text: "Data DJPPR Kemenkeu: kepemilikan asing di SBN & perubahan bulanannya" },
-    { id: "m10", text: "Bank Indonesia: cadangan devisa, keputusan BI-Rate & imbal hasil SRBI" },
-    { id: "m11", text: "World Gold Council: tren pembelian emas bank sentral & arus ETF emas" },
-    { id: "m12", text: "Kalender review indeks MSCI Indonesia & FTSE Russell" },
-  ],
-};
 
 const CHECKLIST_STORAGE_KEY = "gm_radar_prd11_checklist";
 const BASE_CURRENCY_STORAGE_KEY = "gm_radar_base_currency";
@@ -994,14 +900,6 @@ export default function HomePage() {
     }
   };
 
-  const selectedMomentum = selectedInst ? momentumCompleteness(selectedInst) : null;
-
-  const verdictBadge = (verdict: string) => {
-    if (verdict.startsWith("BUY")) return "bg-emerald-500/15 text-emerald-300 border-emerald-500/30";
-    if (verdict.startsWith("WATCH")) return "bg-sky-500/15 text-sky-300 border-sky-500/30";
-    return "bg-rose-500/15 text-rose-300 border-rose-500/30";
-  };
-
   const plumbingOrder = [
     { key: "ust_10y", label: "Obligasi AS 10Y", suffix: "%", stress: (v: number) => v >= 5.0 },
     { key: "curve_10y_2y", label: "Kurva 10Y–2Y", suffix: "%", stress: (v: number) => v < 0 },
@@ -1575,7 +1473,7 @@ export default function HomePage() {
                               <p className="text-xs text-slate-400 truncate mt-0.5">{inst.name}</p>
                             </div>
                             <span
-                              className={`shrink-0 px-2.5 py-1 rounded-full text-[11px] font-semibold border whitespace-nowrap ${verdictBadge(
+                              className={`shrink-0 px-2.5 py-1 rounded-full text-[11px] font-semibold border whitespace-nowrap ${verdictBadgeClass(
                                 inst.verdict
                               )}`}
                             >
@@ -1716,7 +1614,7 @@ export default function HomePage() {
                                 </td>
                                 <td className="py-3.5 px-4 text-right">
                                   <span
-                                    className={`inline-block px-2.5 py-1 rounded-full text-[11px] font-semibold border whitespace-nowrap ${verdictBadge(
+                                    className={`inline-block px-2.5 py-1 rounded-full text-[11px] font-semibold border whitespace-nowrap ${verdictBadgeClass(
                                       inst.verdict
                                     )}`}
                                   >
@@ -1912,7 +1810,7 @@ export default function HomePage() {
                                 )}
                               </div>
                               <span
-                                className={`px-2 py-0.5 rounded-full text-[11px] font-semibold border whitespace-nowrap ${verdictBadge(
+                                className={`px-2 py-0.5 rounded-full text-[11px] font-semibold border whitespace-nowrap ${verdictBadgeClass(
                                   st.verdict
                                 )}`}
                               >
@@ -2000,7 +1898,7 @@ export default function HomePage() {
                                 </td>
                                 <td className="py-3 px-2.5 text-right">
                                   <span
-                                    className={`px-2 py-0.5 rounded-full text-[11px] font-semibold border whitespace-nowrap ${verdictBadge(
+                                    className={`px-2 py-0.5 rounded-full text-[11px] font-semibold border whitespace-nowrap ${verdictBadgeClass(
                                       st.verdict
                                     )}`}
                                   >
@@ -2111,7 +2009,7 @@ export default function HomePage() {
                           </p>
                         </div>
                         <span
-                          className={`px-2.5 py-1 rounded-full text-xs font-semibold border ${verdictBadge(
+                          className={`px-2.5 py-1 rounded-full text-xs font-semibold border ${verdictBadgeClass(
                             bondResult.verdict
                           )}`}
                         >
@@ -2920,7 +2818,7 @@ export default function HomePage() {
                             <div className="flex justify-between items-center gap-2">
                               <span className="font-mono font-bold text-sm text-white">{cleanTicker(al.ticker)}</span>
                               <span
-                                className={`px-2 py-0.5 rounded-full text-[11px] font-semibold border ${verdictBadge(
+                                className={`px-2 py-0.5 rounded-full text-[11px] font-semibold border ${verdictBadgeClass(
                                   al.verdict
                                 )}`}
                               >
@@ -3348,177 +3246,7 @@ export default function HomePage() {
       )}
 
       {/* ==================== INSTRUMENT DETAIL MODAL (Bottom Sheet on Mobile, Centered on Desktop) ==================== */}
-      {selectedInst && (
-        <div
-          onClick={() => setSelectedInst(null)}
-          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
-        >
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-label={`Detail ${cleanTicker(selectedInst.ticker)}`}
-            onClick={(e) => e.stopPropagation()}
-            className="surface-card rounded-t-2xl sm:rounded-2xl max-w-2xl w-full max-h-[88vh] overflow-y-auto slim-scroll p-5 sm:p-6 border border-slate-700/80 space-y-4 sm:space-y-5 text-xs"
-          >
-            <div className="flex justify-between items-start gap-3 border-b border-slate-800 pb-4">
-              <div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <h3 className="text-lg font-bold text-white font-mono">{cleanTicker(selectedInst.ticker)}</h3>
-                  <span
-                    className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold border ${verdictBadge(
-                      selectedInst.verdict
-                    )}`}
-                  >
-                    {formatVerdictLabel(selectedInst.verdict)}
-                  </span>
-                </div>
-                <p className="text-sm text-slate-200 mt-0.5">{selectedInst.name}</p>
-                <p className="text-xs text-slate-400 mt-1">
-                  {formatBucketLabel(selectedInst.bucket)} · {selectedInst.fx_exposure_note}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setSelectedInst(null)}
-                aria-label="Tutup detail"
-                className="w-8 h-8 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white flex items-center justify-center transition shrink-0"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="grid grid-cols-3 gap-2.5 sm:gap-3 font-mono tabular-nums">
-              <div className="p-3 rounded-xl bg-slate-900/75 border border-slate-800">
-                <span className="text-slate-400 block text-[11px] font-sans">Area Beli Pullback</span>
-                <span className="text-emerald-400 font-bold text-sm sm:text-base block mt-0.5">
-                  {selectedInst.execution_levels.pullback_entry != null
-                    ? formatPrice(selectedInst.execution_levels.pullback_entry, selectedInst.currency)
-                    : "N/A"}
-                </span>
-                <span className="block text-[11px] text-slate-400 mt-0.5">
-                  R:R {selectedInst.execution_levels.rr_pullback ?? "-"}
-                </span>
-              </div>
-              <div className="p-3 rounded-xl bg-slate-900/75 border border-slate-800">
-                <span className="text-slate-400 block text-[11px] font-sans">Area Breakout</span>
-                <span className="text-sky-300 font-bold text-sm sm:text-base block mt-0.5">
-                  {selectedInst.execution_levels.breakout_entry != null
-                    ? formatPrice(selectedInst.execution_levels.breakout_entry, selectedInst.currency)
-                    : "N/A"}
-                </span>
-                <span className="block text-[11px] text-slate-400 mt-0.5">
-                  R:R {selectedInst.execution_levels.rr_breakout ?? "-"}
-                </span>
-              </div>
-              <div className="p-3 rounded-xl bg-slate-900/75 border border-slate-800">
-                <span className="text-slate-400 block text-[11px] font-sans">Batas Stop / Target</span>
-                <span className="text-rose-400 font-bold text-sm sm:text-base block mt-0.5">
-                  {selectedInst.execution_levels.stop_loss != null
-                    ? formatPrice(selectedInst.execution_levels.stop_loss, selectedInst.currency)
-                    : "N/A"}
-                </span>
-                <span className="block text-[11px] text-emerald-300 mt-0.5">
-                  Target:{" "}
-                  {selectedInst.execution_levels.target_2 != null
-                    ? formatPrice(selectedInst.execution_levels.target_2, selectedInst.currency)
-                    : "-"}
-                </span>
-              </div>
-            </div>
-
-            <div className="p-4 rounded-xl bg-slate-900/65 border border-slate-800 space-y-1.5">
-              <span className="text-slate-400 font-semibold block">Catatan Arus Dana &amp; Posisi</span>
-              <p className="text-slate-200 leading-relaxed">
-                {cleanBackendNote(selectedInst.flow_and_positioning.detail)}
-              </p>
-            </div>
-
-            {selectedMomentum && (
-              <div className="p-4 rounded-xl bg-slate-900/65 border border-slate-800 space-y-1.5">
-                <span className="text-slate-400 font-semibold block">
-                  Skor Momentum{" "}
-                  <span className="font-mono tabular-nums text-sky-300">{selectedInst.scores.momentum_score}</span>
-                  <span className={selectedMomentum.isComplete ? "text-slate-400" : "text-amber-300"}>
-                    {" "}
-                    · {selectedMomentum.shortLabel}
-                  </span>
-                </span>
-                <p className="text-slate-200 leading-relaxed">{selectedMomentum.detail}</p>
-              </div>
-            )}
-
-            {selectedInst.scores.risk_gate_triggered && (
-              <p className="p-4 rounded-xl bg-rose-950/20 border border-rose-500/25 text-rose-200 leading-relaxed">
-                Skor risiko {selectedInst.scores.risk_score} mencapai batas 80, jadi rekomendasi Beli tidak diberikan.
-              </p>
-            )}
-
-            {selectedInst.fx_carry_simulation && (
-              <div className="p-4 rounded-xl bg-amber-950/20 border border-amber-500/25 space-y-2.5">
-                <span className="text-amber-200 font-semibold block">
-                  Simulasi Dampak Kurs {selectedInst.fx_carry_simulation.pair} (Asumsi Imbal Hasil{" "}
-                  {formatPctId(selectedInst.fx_carry_simulation.assumed_asset_carry_pct, false, 1)})
-                </span>
-                <div className="grid grid-cols-3 gap-2 font-mono tabular-nums">
-                  {selectedInst.fx_carry_simulation.scenarios.map((sc) => (
-                    <div key={sc.label} className="p-2.5 rounded-lg bg-slate-900/80">
-                      <span className="text-slate-400 block text-[11px] font-sans">{sc.label}</span>
-                      <span
-                        className={`font-bold text-sm block mt-0.5 ${
-                          sc.net_return_in_base_pct >= 0 ? "text-emerald-400" : "text-rose-400"
-                        }`}
-                      >
-                        {formatPctId(sc.net_return_in_base_pct, true, 1)}
-                      </span>
-                      {sc.projected_rate && (
-                        <span className="block text-[10px] text-slate-400">
-                          Rp {Math.round(sc.projected_rate).toLocaleString("id-ID")}
-                        </span>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            <details className="disclosure">
-              <summary className="text-xs font-semibold text-slate-300 hover:text-white">
-                Lihat Rincian Teknikal &amp; Rumus Penilaian
-              </summary>
-              <div className="px-4 pb-4 pt-3 border-t border-slate-800/70 space-y-2 font-mono text-[11px] text-slate-300">
-                <p>
-                  EMA 20: {formatPrice(selectedInst.price_action.ema20, selectedInst.currency)} · SMA 50:{" "}
-                  {formatPrice(selectedInst.price_action.sma50, selectedInst.currency)} · SMA 200:{" "}
-                  {formatPrice(selectedInst.price_action.sma200, selectedInst.currency)}
-                </p>
-                <p>
-                  ATR(14): {formatPrice(selectedInst.price_action.atr14, selectedInst.currency)} · Volatilitas 60H:{" "}
-                  {formatPctId(selectedInst.price_action.realized_vol_60d_pct, false, 1)}
-                </p>
-                <p className="text-sky-300">
-                  Kekuatan Relatif (20H / 60H / 120H):{" "}
-                  {formatPctId(selectedInst.price_action.relative_strength?.rs_20d, true, 1)} /{" "}
-                  {formatPctId(selectedInst.price_action.relative_strength?.rs_60d, true, 1)} /{" "}
-                  {formatPctId(selectedInst.price_action.relative_strength?.rs_120d, true, 1)}
-                </p>
-                {selectedInst.formula_breakdown && (
-                  <div className="pt-2 border-t border-slate-800 space-y-1 text-slate-400 font-sans">
-                    {selectedInst.formula_breakdown.opportunity && (
-                      <p>Peluang: {cleanFormulaText(selectedInst.formula_breakdown.opportunity)}</p>
-                    )}
-                    {selectedInst.formula_breakdown.momentum && (
-                      <p>Momentum: {cleanFormulaText(selectedInst.formula_breakdown.momentum)}</p>
-                    )}
-                    {selectedInst.formula_breakdown.risk && (
-                      <p>Risiko: {cleanFormulaText(selectedInst.formula_breakdown.risk)}</p>
-                    )}
-                  </div>
-                )}
-              </div>
-            </details>
-          </div>
-        </div>
-      )}
+      {selectedInst && <InstrumentDetailModal inst={selectedInst} onClose={() => setSelectedInst(null)} />}
     </div>
   );
 }

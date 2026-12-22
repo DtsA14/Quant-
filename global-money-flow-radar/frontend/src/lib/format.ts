@@ -137,6 +137,12 @@ export function formatVerdictLabel(verdict: string): string {
   return "Tunggu";
 }
 
+export function verdictBadgeClass(verdict: string): string {
+  if (verdict.startsWith("BUY")) return "bg-emerald-500/15 text-emerald-300 border-emerald-500/30";
+  if (verdict.startsWith("WATCH")) return "bg-sky-500/15 text-sky-300 border-sky-500/30";
+  return "bg-rose-500/15 text-rose-300 border-rose-500/30";
+}
+
 export function formatFlowStatusLabel(status: string): string {
   const s = (status || "").toUpperCase();
   if (s === "POSITIVE") return "Arus Masuk";

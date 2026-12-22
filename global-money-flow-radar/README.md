@@ -13,7 +13,13 @@ global-money-flow-radar/
 ├── backend/                      # Fase 1 (Quant Engine) + Fase 2 (FastAPI + DB + Cache + WS)
 │   ├── app/
 │   │   ├── main.py               # REST API & WebSocket /ws/live
-│   │   ├── radar_engine.py       # Quant Core (FRED, CFTC Socrata, DefiLlama, yfinance, Bond Math SBN)
+│   │   ├── radar_engine.py       # Pintu masuk Quant Core (re-export modul di bawah + CLI/demo)
+│   │   ├── radar_universe.py     # Universe instrumen & daftar HSC
+│   │   ├── radar_freshness.py    # Provenance, umur data, & pengaman verdict
+│   │   ├── radar_fetchers.py     # FRED, CFTC Socrata, DefiLlama, yfinance, dll
+│   │   ├── bond_math.py          # Bond Math SBN
+│   │   ├── quant_scoring.py      # Teknikal, R:R, skoring 4D, gatekeeper
+│   │   ├── radar_builders.py     # Penyusun modul snapshot
 │   │   ├── database.py           # SQLAlchemy (SQLite lokal / PostgreSQL production)
 │   │   ├── cache.py              # Redis dengan auto-fallback in-memory
 │   │   ├── scheduler.py          # APScheduler refresh berkala (WIB)
