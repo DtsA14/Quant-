@@ -15,7 +15,7 @@ from app.radar_engine import (
 class TestRadarEnginePRDv11(unittest.TestCase):
     def test_universe_contains_rdpu_algo_and_deep_research_tickers(self) -> None:
         tickers = {m["ticker"] for m in INSTRUMENT_UNIVERSE}
-        self.assertEqual(len(INSTRUMENT_UNIVERSE), 24)
+        self.assertEqual(len(INSTRUMENT_UNIVERSE), 31)
         for tk in ("RDPU_IDR", "ALGO-USD", "NEAR-USD", "SGOV", "EWT", "ADRO.JK", "TINS.JK", "MDKA.JK", "MEDC.JK", "BBRI.JK"):
             self.assertIn(tk, tickers)
         self.assertEqual(len(IDX_HSC_BLACKLIST), 14)
@@ -107,7 +107,7 @@ class TestRadarEnginePRDv11(unittest.TestCase):
         self.assertIn("managed_money_3y_index", snap["cftc_cot"]["GOLD"])
         self.assertIn("SP500_EMINI", snap["cftc_tff"])
         self.assertEqual(len(snap["indonesia_deep_dive"]["hsc_blacklist"]), 14)
-        self.assertEqual(len(snap["instruments"]), 24)
+        self.assertEqual(len(snap["instruments"]), 31)
 
     def test_ai_url_ssrf_guard(self) -> None:
         self.assertFalse(_is_safe_public_url("http://127.0.0.1:8000/api/v1/health"))
@@ -132,14 +132,16 @@ class TestRadarEnginePRDv11(unittest.TestCase):
         self.assertEqual(classify_source_tier("https://unknown-mirror.example/news", "", authority=3), "TIER_2")
         self.assertEqual(classify_source_tier("https://random-blog-xyz.example/post"), "TIER_3")
 
+        today_iso = date.today().isoformat()
+
         # HSC Blacklist must always be REJECTED
         hsc_res = validate_flow_override_deterministic(
             {"ticker": "BRIS.JK", "flow_score": 80, "flow_20d_status": "POSITIVE", "evidence_quote": "Asing beli Rp50M"},
-            [{"title": "BRIS net buy", "url": "https://kontan.co.id/x", "published": "fetched"}],
+            [{"title": "BRIS net buy", "url": "https://kontan.co.id/x", "published": today_iso}],
         )
         self.assertEqual(hsc_res["status"], "REJECT")
 
-        # Tier-1 official source with consistent score & numeric quote passes deterministic guard
+        # Tier-1 official source with consistent score, numeric quote & valid published_at passes deterministic guard
         t1_res = validate_flow_override_deterministic(
             {
                 "ticker": "ADRO.JK",
@@ -148,7 +150,7 @@ class TestRadarEnginePRDv11(unittest.TestCase):
                 "source_url": "https://www.idx.co.id/summary",
                 "evidence_quote": "ADRO mencatat net buy asing Rp125 miliar hari ini",
             },
-            [{"title": "ADRO net buy", "url": "https://www.idx.co.id/summary", "published": "fetched"}],
+            [{"title": "ADRO net buy", "url": "https://www.idx.co.id/summary", "published": today_iso}],
         )
         self.assertEqual(t1_res["status"], "PASS")
 
@@ -169,8 +171,8 @@ class TestRadarEnginePRDv11(unittest.TestCase):
                 "evidence_quote": "crypto funds lost $700 million",
             },
             [
-                {"title": "BTC crypto flow 1", "url": "https://www.reuters.com/crypto", "published": "fetched"},
-                {"title": "BTC crypto flow 2", "url": "https://www.coindesk.com/btc", "published": "fetched"},
+                {"title": "BTC crypto flow 1", "url": "https://www.reuters.com/crypto", "published": today_iso},
+                {"title": "BTC crypto flow 2", "url": "https://www.coindesk.com/btc", "published": today_iso},
             ],
         )
         self.assertNotEqual(mismatch_neutral["status"], "PASS")
@@ -186,14 +188,14 @@ class TestRadarEnginePRDv11(unittest.TestCase):
                 "evidence_quote": "Investors withdrew a net $8.1 billion in outflows",
             },
             [
-                {"title": "Reuters fund flows 1", "url": "https://www.reuters.com/markets/", "published": "fetched"},
-                {"title": "Bloomberg fund flows 2", "url": "https://www.bloomberg.com/markets/", "published": "fetched"},
+                {"title": "Reuters fund flows 1", "url": "https://www.reuters.com/markets/", "published": today_iso},
+                {"title": "Bloomberg fund flows 2", "url": "https://www.bloomberg.com/markets/", "published": today_iso},
             ],
         )
         self.assertNotEqual(sign_mismatch_ff["status"], "PASS")
         self.assertTrue(any("tanda" in r.lower() for r in sign_mismatch_ff["reasons"]))
 
-        # Valid outflow quote with negative net_flow_usd_b must PASS
+        # Valid outflow quote with negative net_flow_usd_b and valid published_at must PASS
         valid_outflow_ff = validate_fund_flow_deterministic(
             {
                 "provider": "LSEG (Lipper)",
@@ -203,8 +205,8 @@ class TestRadarEnginePRDv11(unittest.TestCase):
                 "evidence_quote": "Investors withdrew a net $8.1 billion from US equity funds",
             },
             [
-                {"title": "Reuters fund flows 1", "url": "https://www.reuters.com/markets/", "published": "fetched"},
-                {"title": "Bloomberg fund flows 2", "url": "https://www.bloomberg.com/markets/", "published": "fetched"},
+                {"title": "Reuters fund flows 1", "url": "https://www.reuters.com/markets/", "published": today_iso},
+                {"title": "Bloomberg fund flows 2", "url": "https://www.bloomberg.com/markets/", "published": today_iso},
             ],
         )
         self.assertEqual(valid_outflow_ff["status"], "PASS")
@@ -219,8 +221,8 @@ class TestRadarEnginePRDv11(unittest.TestCase):
                 "evidence_quote": "Technology funds drew $12.54 billion in weekly net purchases",
             },
             [
-                {"title": "Reuters fund flows 1", "url": "https://www.reuters.com/markets/", "published": "fetched"},
-                {"title": "Bloomberg fund flows 2", "url": "https://www.bloomberg.com/markets/", "published": "fetched"},
+                {"title": "Reuters fund flows 1", "url": "https://www.reuters.com/markets/", "published": today_iso},
+                {"title": "Bloomberg fund flows 2", "url": "https://www.bloomberg.com/markets/", "published": today_iso},
             ],
         )
         self.assertNotEqual(inverted_inflow_ff["status"], "PASS")
@@ -285,8 +287,9 @@ class TestRadarEnginePRDv11(unittest.TestCase):
         self.assertIn(month_en, q_gl)
 
         self.assertEqual(normalize_bei_ticker("tlkm"), "TLKM.JK")
-        # Non-BEI rejected
-        self.assertFalse(validate_bei_ticker_candidate({"ticker": "XLK"}, verify_live_price=False)["valid"])
+        # Malformed ticker rejected; valid multi-asset US ETF accepted
+        self.assertFalse(validate_bei_ticker_candidate({"ticker": "BAD!TICKER"}, verify_live_price=False)["valid"])
+        self.assertTrue(validate_bei_ticker_candidate({"ticker": "XLK", "name": "Tech Select SPDR"}, verify_live_price=False)["valid"])
         # HSC Blacklist rejected
         self.assertFalse(validate_bei_ticker_candidate({"ticker": "BRIS.JK"}, verify_live_price=False)["valid"])
         # Core universe duplicate rejected
@@ -299,7 +302,7 @@ class TestRadarEnginePRDv11(unittest.TestCase):
         )
         # Valid BEI candidate accepted
         ok_bei = validate_bei_ticker_candidate(
-            {"ticker": "TLKM", "name": "Telkom Indonesia Tbk", "reason": "Inflow asing Rp150M"},
+            {"ticker": "TLKM.JK", "name": "Telkom Indonesia Tbk", "reason": "Inflow asing Rp150M"},
             existing_tickers=VALID_UNIVERSE_SET,
             verify_live_price=False,
         )

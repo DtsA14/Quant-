@@ -19,6 +19,7 @@ class Settings:
     firebase_project_id: str = os.getenv("FIREBASE_PROJECT_ID", "")
     firestore_database_id: str = os.getenv("FIRESTORE_DATABASE_ID", "money-flow-radar-db")
     owner_email: str = os.getenv("OWNER_EMAIL", "")
+    allow_unauthenticated_local_dev: bool = os.getenv("ALLOW_UNAUTHENTICATED_LOCAL_DEV", "false").lower() in ("1", "true", "yes")
     github_oidc_repo: str = os.getenv("GITHUB_OIDC_REPO", "DtsA14/Quant-")
     github_oidc_audience: str = os.getenv(
         "GITHUB_OIDC_AUDIENCE",

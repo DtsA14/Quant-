@@ -139,9 +139,12 @@ def verify_mutation_auth(
                 raise HTTPException(status_code=401, detail=f"GitHub OIDC Token tidak valid: {exc}")
 
     if not settings.firebase_project_id:
-        if settings.admin_api_key:
-            raise HTTPException(status_code=401, detail="Unauthorized: X-API-Key atau Firebase ID Token diperlukan.")
-        return None
+        if settings.allow_unauthenticated_local_dev and not settings.admin_api_key:
+            return {"auth_type": "local_dev_unauthenticated"}
+        raise HTTPException(
+            status_code=401,
+            detail="Unauthorized: Autentikasi mutasi aktif (fail-closed). Diperlukan Firebase ID Token, GitHub OIDC, atau X-API-Key.",
+        )
 
     if not authorization or not authorization.startswith("Bearer "):
         raise HTTPException(status_code=401, detail="Sign in dengan Google terlebih dahulu untuk mengubah data.")

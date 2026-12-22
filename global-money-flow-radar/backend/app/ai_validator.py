@@ -215,22 +215,35 @@ def classify_source_tier(url: Optional[str], title_or_source: str = "", authorit
     return "TIER_3"
 
 
-def _parse_age_days(published_str: str) -> Optional[int]:
-    if not published_str or published_str == "fetched":
-        return 0
-    s = published_str.strip()
+def _parse_pub_age(published_str: str) -> Tuple[Optional[int], str]:
+    """
+    AI-01: Memisahkan PUBLISHED_AT, FETCHED_AT, dan UNKNOWN_DATE.
+    - 'fetched' atau kosong -> (None, 'FETCHED_AT') — TIDAK pernah dianggap 0 hari fresh.
+    - Tanggal valid (RFC2822 / ISO YYYY-MM-DD) -> (age_days_utc, 'PUBLISHED_AT').
+    - Format rusak / tidak bisa diparse -> (None, 'UNKNOWN_DATE').
+    """
+    raw = (published_str or "").strip()
+    if not raw or raw.lower() == "fetched":
+        return None, "FETCHED_AT"
+    now_utc = datetime.now(timezone.utc)
     try:
-        dt = parsedate_to_datetime(s)
+        dt = parsedate_to_datetime(raw)
         if dt.tzinfo is None:
             dt = dt.replace(tzinfo=timezone.utc)
-        return max(0, (datetime.now(timezone.utc) - dt).days)
+        return max(0, (now_utc - dt).days), "PUBLISHED_AT"
     except Exception:
         pass
     try:
-        dt = datetime.fromisoformat(s[:10]).replace(tzinfo=timezone.utc)
-        return max(0, (datetime.now(timezone.utc) - dt).days)
+        dt = datetime.fromisoformat(raw[:10]).replace(tzinfo=timezone.utc)
+        return max(0, (now_utc - dt).days), "PUBLISHED_AT"
     except Exception:
-        return None
+        return None, "UNKNOWN_DATE"
+
+
+def _parse_age_days(published_str: str) -> Optional[int]:
+    """Wrapper kompatibilitas: mengembalikan umur hari (UTC) hanya jika PUBLISHED_AT valid, selain itu None."""
+    age_days, _ = _parse_pub_age(published_str)
+    return age_days
 
 
 def _evidence_has_number(quote: str) -> bool:
@@ -275,14 +288,18 @@ def validate_flow_override_deterministic(
     if tier == "TIER_3":
         reasons.append("Sumber belum termasuk whitelist resmi/media finansial Tier-1/Tier-2.")
 
-    # 3. Freshness Guard
-    age_days = _parse_age_days(src_pub)
+    # 3. Freshness Guard (AI-01: unknown/fetched publication date wajib masuk QUARANTINE, bukan dianggap fresh!)
+    age_days, pub_status = _parse_pub_age(src_pub)
     if age_days is not None and age_days > max_age_days:
         return {
             "status": "REJECT",
             "source_tier": tier,
+            "published_date_status": pub_status,
+            "published_age_days": age_days,
             "reasons": [f"Artikel terlalu lama ({age_days} hari > batas {max_age_days} hari)."],
         }
+    if pub_status != "PUBLISHED_AT":
+        reasons.append(f"Tanggal publikasi sumber belum terverifikasi ({pub_status}) — perlu review freshness.")
 
     # 4. Sign & Score Consistency Guard (ketat untuk semua 3 status: POSITIVE >=60, NEUTRAL 40-60, NEGATIVE <=40)
     if status == "POSITIVE" and score < 60.0:
@@ -303,19 +320,30 @@ def validate_flow_override_deterministic(
     )
 
     if len(reasons) >= 2:
-        return {"status": "REJECT", "source_tier": tier, "corroborating_sources": corroborating, "reasons": reasons}
+        return {
+            "status": "REJECT",
+            "source_tier": tier,
+            "published_date_status": pub_status,
+            "published_age_days": age_days,
+            "corroborating_sources": corroborating,
+            "reasons": reasons,
+        }
     if reasons or (tier != "TIER_1" and corroborating < 2):
         if not reasons:
             reasons.append(f"Sumber {tier} tunggal ({corroborating} sitasi) — perlu konfirmasi/review.")
         return {
             "status": "QUARANTINE",
             "source_tier": tier,
+            "published_date_status": pub_status,
+            "published_age_days": age_days,
             "corroborating_sources": corroborating,
             "reasons": reasons,
         }
     return {
         "status": "PASS",
         "source_tier": tier,
+        "published_date_status": pub_status,
+        "published_age_days": age_days,
         "corroborating_sources": corroborating,
         "reasons": [f"Lolos rule guard ({tier}, {corroborating} sitasi terkonfirmasi, angka & tanda konsisten)."],
     }
@@ -380,18 +408,22 @@ def validate_fund_flow_deterministic(
     elif has_in and not has_out and net_b < 0:
         reasons.append(f"Inkonsistensi tanda: kutipan menyatakan inflow tapi net_flow_usd_b negatif (${net_b}B).")
 
-    # 3. Source Tier & Freshness (termasuk DeepSeek Search authority >= 3)
+    # 3. Source Tier & Freshness (AI-01: unknown/fetched date masuk QUARANTINE, bukan fresh 0 hari)
     tier = classify_source_tier(src_url, f"{src_title} {item.get('provider', '')}", authority=src_auth)
     if tier == "TIER_3":
         reasons.append("Sumber belum termasuk whitelist Tier-1/Tier-2.")
 
-    age_days = _parse_age_days(src_pub)
+    age_days, pub_status = _parse_pub_age(src_pub)
     if age_days is not None and age_days > max_age_days:
         return {
             "status": "REJECT",
             "source_tier": tier,
+            "published_date_status": pub_status,
+            "published_age_days": age_days,
             "reasons": [f"Laporan fund flow terlalu lama ({age_days} hari > batas {max_age_days} hari)."],
         }
+    if pub_status != "PUBLISHED_AT":
+        reasons.append(f"Tanggal publikasi laporan belum terverifikasi ({pub_status}) — perlu review freshness.")
 
     if not quote or not _evidence_has_number(quote):
         reasons.append("Kutipan bukti (evidence_quote) tidak memuat angka eksplisit.")
@@ -406,19 +438,30 @@ def validate_fund_flow_deterministic(
     )
 
     if len(reasons) >= 2:
-        return {"status": "REJECT", "source_tier": tier, "corroborating_sources": corroborating, "reasons": reasons}
+        return {
+            "status": "REJECT",
+            "source_tier": tier,
+            "published_date_status": pub_status,
+            "published_age_days": age_days,
+            "corroborating_sources": corroborating,
+            "reasons": reasons,
+        }
     if reasons or (tier != "TIER_1" and corroborating < 2):
         if not reasons:
             reasons.append(f"Sumber {tier} tunggal — masuk antrean review sebelum auto-apply.")
         return {
             "status": "QUARANTINE",
             "source_tier": tier,
+            "published_date_status": pub_status,
+            "published_age_days": age_days,
             "corroborating_sources": corroborating,
             "reasons": reasons,
         }
     return {
         "status": "PASS",
         "source_tier": tier,
+        "published_date_status": pub_status,
+        "published_age_days": age_days,
         "corroborating_sources": corroborating,
         "reasons": [f"Lolos rule guard ({tier}, {corroborating} sitasi terkonfirmasi, skala & tanda valid)."],
     }

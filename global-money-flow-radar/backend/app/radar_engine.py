@@ -20,6 +20,7 @@ Penggunaan:
 from __future__ import annotations
 
 import argparse
+import copy
 import csv
 import io
 import json
@@ -381,6 +382,39 @@ FRED_SERIES = {
 # 2. DATA PROVENANCE & HELPER UTILS
 # ==============================================================================
 
+# Source-specific freshness SLA thresholds (calendar days from observed_at in UTC)
+MACRO_SLA_DAYS: Dict[str, int] = {
+    "dxy": 4,
+    "usdidr": 4,
+    "stablecoin_mcap": 4,
+    "ust_3m": 5,
+    "ust_2y": 5,
+    "ust_10y": 5,
+    "ust_30y": 5,
+    "curve_10y_2y": 5,
+    "curve_10y_3m": 5,
+    "on_rrp": 5,
+    "sofr": 6,
+    "effr": 6,
+    "sofr_effr_spread_bps": 6,
+    "sofr_iorb_spread_bps": 6,
+    "ofr_fsi": 7,
+    "ofr_credit": 7,
+    "ofr_funding": 7,
+    "ofr_volatility": 7,
+    "ofr_em": 7,
+    "us_mmf_ici": 14,
+}
+CFTC_MAX_AGE_DAYS: int = 21
+FLOW_OVERRIDE_DECAY_DAYS: int = 14
+FLOW_OVERRIDE_MAX_AGE_DAYS: int = 21
+
+
+def utc_today() -> date:
+    """Mengembalikan tanggal hari ini dalam UTC agar evaluasi freshness konsisten lintas timezone."""
+    return datetime.now(timezone.utc).date()
+
+
 def make_provenance_metric(
     metric_id: str,
     dimension: str,
@@ -393,14 +427,15 @@ def make_provenance_metric(
     weekly_flow: Optional[float] = None,
     max_stale_days: int = 5,
 ) -> Dict[str, Any]:
-    """Membuat kontrak data provenance seragam sesuai PRD Bagian 5A."""
+    """Membuat kontrak data provenance seragam dengan 3-timestamp UTC (observed_at, published_at, fetched_at)."""
     now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    eff_max_stale = MACRO_SLA_DAYS.get(metric_id, max_stale_days)
     is_stale = True
     if observation_date and value is not None:
         try:
             obs_dt = datetime.strptime(observation_date[:10], "%Y-%m-%d").date()
-            age_days = (date.today() - obs_dt).days
-            is_stale = age_days > max_stale_days
+            age_days = (utc_today() - obs_dt).days
+            is_stale = age_days > eff_max_stale
         except ValueError:
             is_stale = True
 
@@ -412,9 +447,12 @@ def make_provenance_metric(
         "unit": unit,
         "weekly_flow": round(float(weekly_flow), 4) if weekly_flow is not None else None,
         "observation_date": observation_date,
-        "published_at": published_at or now_iso,
+        "observed_at": observation_date or None,
+        "published_at": published_at,
+        "fetched_at": now_iso,
         "source_url": source_url,
         "is_stale": is_stale,
+        "data_freshness": "STALE" if is_stale else "LIVE",
     }
 
 
@@ -423,8 +461,8 @@ def clamp(val: float, lo: float = 0.0, hi: float = 100.0) -> float:
 
 
 def trading_days_stale(obs_date_str: str, ref_date: Optional[date] = None) -> Tuple[int, bool]:
-    """Menghitung selisih hari kerja (Senin-Jumat) untuk Staleness Guard (>2 hari bursa = stale)."""
-    ref = ref_date or date.today()
+    """Menghitung selisih hari kerja (Senin-Jumat) dalam UTC untuk Staleness Guard (>2 hari bursa = stale)."""
+    ref = ref_date or utc_today()
     obs = datetime.strptime(obs_date_str[:10], "%Y-%m-%d").date()
     if obs >= ref:
         return 0, False
@@ -432,6 +470,97 @@ def trading_days_stale(obs_date_str: str, ref_date: Optional[date] = None) -> Tu
     bdays = int(np.busday_count(obs, ref))
     # Jika hari ini Sabtu/Minggu dan obs adalah Jumat, busday_count = 1 (tidak stale)
     return bdays, bdays > 2
+
+
+def reevaluate_carried_forward_metric(
+    metric: Dict[str, Any],
+    metric_key: str,
+    ref_date: Optional[date] = None,
+) -> Dict[str, Any]:
+    """Menghitung ulang freshness metrik makro carry-forward dari observed_at terhadap tanggal UTC aktual."""
+    cloned = copy.deepcopy(metric)
+    ref = ref_date or utc_today()
+    max_age = MACRO_SLA_DAYS.get(metric_key, 5)
+    obs_str = str(cloned.get("observed_at") or cloned.get("observation_date") or "")[:10]
+    is_stale = True
+    if obs_str and cloned.get("value") is not None:
+        try:
+            obs_dt = datetime.strptime(obs_str, "%Y-%m-%d").date()
+            is_stale = (ref - obs_dt).days > max_age
+        except ValueError:
+            is_stale = True
+    cloned["observed_at"] = obs_str or None
+    cloned["is_stale"] = is_stale
+    cloned["data_freshness"] = "STALE" if is_stale else "CARRIED_FORWARD"
+    return cloned
+
+
+def reevaluate_carried_forward_cftc(
+    entry: Dict[str, Any],
+    max_stale_days: int = CFTC_MAX_AGE_DAYS,
+    ref_date: Optional[date] = None,
+) -> Dict[str, Any]:
+    """Menghitung ulang freshness CFTC COT/TFF carry-forward (hard max 21 hari kalender dari observed_at)."""
+    cloned = copy.deepcopy(entry)
+    ref = ref_date or utc_today()
+    obs_str = str(cloned.get("observed_at") or cloned.get("observation_date") or "")[:10]
+    is_stale = True
+    if obs_str:
+        try:
+            obs_dt = datetime.strptime(obs_str, "%Y-%m-%d").date()
+            is_stale = (ref - obs_dt).days > max_stale_days
+        except ValueError:
+            is_stale = True
+    cloned["observed_at"] = obs_str or None
+    cloned["is_stale"] = is_stale
+    cloned["data_freshness"] = "STALE" if is_stale else "CARRIED_FORWARD"
+    return cloned
+
+
+def reevaluate_carried_forward_instrument(
+    inst: Dict[str, Any],
+    ref_date: Optional[date] = None,
+) -> Dict[str, Any]:
+    """
+    Menghitung ulang freshness instrumen carry-forward dari observation_date terhadap tanggal UTC aktual.
+    - Jika sudah melewati batas hari bursa -> paksa is_stale=True, confidence='LOW', verdict='WAIT — STALE DATA'.
+    - Jika masih dalam batas SLA tapi berasal dari carry-forward -> tandai CARRIED_FORWARD & batasi confidence <= MEDIUM.
+    """
+    cloned = copy.deepcopy(inst)
+    ref = ref_date or utc_today()
+    pa = cloned.get("price_action")
+    if not isinstance(pa, dict):
+        pa = {}
+        cloned["price_action"] = pa
+    scores = cloned.get("scores")
+    if not isinstance(scores, dict):
+        scores = {}
+        cloned["scores"] = scores
+
+    obs_str = str(pa.get("observed_at") or pa.get("observation_date") or "")[:10]
+    if obs_str:
+        try:
+            bdays, is_stale = trading_days_stale(obs_str, ref_date=ref)
+        except ValueError:
+            bdays, is_stale = 999, True
+    else:
+        bdays, is_stale = 999, True
+
+    freshness = "STALE" if is_stale else "CARRIED_FORWARD"
+    pa["observed_at"] = obs_str or None
+    pa["trading_days_old"] = bdays
+    pa["is_stale"] = is_stale
+    pa["data_freshness"] = freshness
+    cloned["data_freshness"] = freshness
+
+    if is_stale:
+        scores["evidence_confidence"] = "LOW"
+        cloned["verdict"] = "WAIT — STALE DATA"
+        cloned["alert_status"] = "STALE_DATA"
+    elif scores.get("evidence_confidence") == "HIGH":
+        scores["evidence_confidence"] = "MEDIUM"
+
+    return cloned
 
 
 # ==============================================================================
@@ -1538,15 +1667,40 @@ def analyze_instrument(
         else:
             alert_status = "MONITORING"
 
-    # Flow & Positioning Score (0-100)
+    # Flow & Positioning Score (0-100) + BONUS-01: Internal TTL guard untuk flow_override berbasis UTC
     flow_20d_status = "NEUTRAL"
     flow_score = 50.0
     flow_source_note = "Default netral (belum ada input flow spesifik)"
+    flow_freshness = "DEFAULT_NEUTRAL"
+    active_flow_override: Optional[Dict[str, Any]] = None
+    expired_override_note: Optional[str] = None
 
     if flow_override:
-        flow_score = float(flow_override.get("flow_score", 50.0))
-        flow_20d_status = flow_override.get("flow_20d_status", "NEUTRAL")
-        flow_source_note = flow_override.get("note", "External flow feed")
+        ov_ts = flow_override.get("updated_at_utc") or flow_override.get("observed_at")
+        ov_age_days: Optional[int] = None
+        if ov_ts:
+            try:
+                ov_dt = datetime.strptime(str(ov_ts)[:10], "%Y-%m-%d").date()
+                ov_age_days = max(0, ((ref_date or utc_today()) - ov_dt).days)
+            except ValueError:
+                ov_age_days = None
+
+        if ov_age_days is not None and ov_age_days > FLOW_OVERRIDE_MAX_AGE_DAYS:
+            flow_freshness = "STALE"
+            expired_override_note = f"Override arus dana kedaluwarsa ({ov_age_days} hari > batas {FLOW_OVERRIDE_MAX_AGE_DAYS} hari) — kembali ke netral."
+        else:
+            active_flow_override = flow_override
+            if ov_age_days is not None and ov_age_days > FLOW_OVERRIDE_DECAY_DAYS:
+                flow_freshness = "AGING"
+            elif ov_ts and ov_age_days is None:
+                flow_freshness = "AGING"
+            else:
+                flow_freshness = "FRESH"
+
+    if active_flow_override:
+        flow_score = float(active_flow_override.get("flow_score", 50.0))
+        flow_20d_status = active_flow_override.get("flow_20d_status", "NEUTRAL")
+        flow_source_note = active_flow_override.get("note", "External flow feed")
     elif (
         meta.get("cot_market")
         and meta["cot_market"] in cot_data
@@ -1562,16 +1716,20 @@ def analyze_instrument(
             flow_score = round(clamp(50.0 + (c["divergence_score"] * 0.45)), 1)
         flow_20d_status = "POSITIVE" if flow_score >= 65 else ("NEGATIVE" if flow_score <= 35 else "NEUTRAL")
         flow_source_note = f"CFTC COT {meta['cot_market']} (MM 52W: {mm_idx}, Prod 52W: {pr_idx})"
+        flow_freshness = str(c.get("data_freshness") or "LIVE")
     elif bucket == "CAPITAL_PRESERVATION":
         flow_score = 80.0
         flow_20d_status = "POSITIVE"
         flow_source_note = "Instrumen preservasi T-Bills (carry tinggi, durasi sangat pendek)"
+        flow_freshness = "PRESERVATION_BENCHMARK"
+    elif expired_override_note:
+        flow_source_note = expired_override_note
 
     # Fundamental / Carry Score
     if bucket == "CAPITAL_PRESERVATION":
         fund_score = 88.0
-    elif flow_override and flow_override.get("fundamental_score") is not None:
-        fund_score = float(flow_override["fundamental_score"])
+    elif active_flow_override and active_flow_override.get("fundamental_score") is not None:
+        fund_score = float(active_flow_override["fundamental_score"])
     else:
         fund_score = 60.0
 
@@ -1597,17 +1755,29 @@ def analyze_instrument(
     ):
         mm_idx = cot_data[meta["cot_market"]]["managed_money_52w_index"]
         crowding_risk = 85.0 if mm_idx >= 85 else (20.0 if mm_idx <= 20 else 45.0)
+        liquidity_status = "COT_POSITIONING"
     elif adtv_20d > 0:
         crowding_risk = _adtv_to_liquidity_risk(adtv_20d, meta["currency"])
+        liquidity_status = "VERIFIED"
+    elif bucket == "CAPITAL_PRESERVATION":
+        crowding_risk = 20.0
+        liquidity_status = "PRESERVATION_BENCHMARK"
     else:
-        crowding_risk = 30.0
+        # AQ-03: Data likuiditas/volume kosong tidak boleh diasumsikan aman (konservatif 65.0)
+        crowding_risk = 65.0
+        liquidity_status = "UNKNOWN"
 
     risk_score = round(0.40 * vol_risk + 0.30 * policy_fx_risk + 0.30 * crowding_risk, 1)
 
-    # 4. EVIDENCE CONFIDENCE (PRD v1.1 §6B.4)
+    # 4. EVIDENCE CONFIDENCE (PRD v1.1 §6B.4 + P0 freshness & liquidity guards)
     if is_stale:
         confidence = "LOW"
-    elif flow_source_note.startswith("Default netral") or bdays_old > 1:
+    elif (
+        flow_source_note.startswith("Default netral")
+        or flow_freshness in ("AGING", "STALE", "CARRIED_FORWARD")
+        or liquidity_status == "UNKNOWN"
+        or bdays_old > 1
+    ):
         confidence = "MEDIUM"
     else:
         confidence = "HIGH"
@@ -1636,6 +1806,8 @@ def analyze_instrument(
     if assumed_carry == 0.0 and target_2 and last_close > 0:
         assumed_carry = round(((target_2 - last_close) / last_close) * 100.0, 2)
     fx_sim = _build_fx_carry_simulation(meta["currency"], base_currency, assumed_carry, usdidr_rate)
+    fetched_at_utc = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    inst_freshness = "STALE" if is_stale else "LIVE"
 
     return {
         "ticker": ticker,
@@ -1643,24 +1815,30 @@ def analyze_instrument(
         "bucket": bucket,
         "currency": meta["currency"],
         "is_custom": bool(meta.get("is_custom", False)),
+        "data_freshness": inst_freshness,
         "fx_exposure_note": f"Kena risiko kurs {meta['currency']}/{base_currency}" if meta["currency"] != base_currency else "Sesuai mata uang dasar",
         "fx_carry_simulation": fx_sim,
         "price_action": {
             "last_close": round(last_close, 4 if last_close < 2.0 else 2),
             "observation_date": obs_date,
+            "observed_at": obs_date,
+            "fetched_at": fetched_at_utc,
             "trading_days_old": bdays_old,
             "is_stale": is_stale,
+            "data_freshness": inst_freshness,
             "ema20": round(ema20, 2),
             "sma50": round(sma50, 2),
             "sma200": round(sma200, 2),
             "atr14": round(atr14, 2),
             "realized_vol_60d_pct": round(ann_vol_pct, 2),
             "adtv_20d": round(adtv_20d, 0),
+            "liquidity_status": liquidity_status,
             "relative_strength": rs,
         },
         "flow_and_positioning": {
             "flow_20d_status": flow_20d_status,
             "flow_score": flow_score,
+            "flow_freshness": flow_freshness,
             "detail": flow_source_note,
         },
         "execution_levels": {
@@ -2231,27 +2409,7 @@ def build_data_health_audit(
                 )
 
     # 4. Makro Plumbing (FRED, US Treasury, NY Fed, OFR FSI, FX, DefiLlama)
-    macro_sla_days = {
-        "dxy": 4,
-        "usdidr": 4,
-        "stablecoin_mcap": 4,
-        "ust_3m": 5,
-        "ust_2y": 5,
-        "ust_10y": 5,
-        "ust_30y": 5,
-        "curve_10y_2y": 5,
-        "on_rrp": 5,
-        "sofr": 6,
-        "effr": 6,
-        "sofr_effr_spread_bps": 6,
-        "sofr_iorb_spread_bps": 6,
-        "ofr_fsi": 7,
-        "ofr_credit": 7,
-        "ofr_funding": 7,
-        "ofr_volatility": 7,
-        "ofr_em": 7,
-        "us_mmf_ici": 14,
-    }
+    macro_sla_days = MACRO_SLA_DAYS
     required_core_macro = {"ofr_fsi", "ust_10y", "sofr", "effr", "stablecoin_mcap", "dxy", "usdidr"}
     macro_issues: List[str] = []
     seen_groups = set()
@@ -2579,10 +2737,16 @@ def evaluate_monitoring_checklist(
     slv = inst_map.get("SLV")
     if gld:
         g_ver = gld.get("verdict", "-")
-        g_opp = gld.get("scores", {}).get("opportunity_score", 0)
-        s_txt = f" | SLV {slv.get('verdict')} (Opp {slv.get('scores', {}).get('opportunity_score', 0):.0f})" if slv else ""
+        g_opp = (gld.get("scores") or {}).get("opportunity_score")
+        g_opp_str = f"{float(g_opp):.0f}" if g_opp is not None else "N/A"
+        if slv:
+            s_opp = (slv.get("scores") or {}).get("opportunity_score")
+            s_opp_str = f"{float(s_opp):.0f}" if s_opp is not None else "N/A"
+            s_txt = f" | SLV {slv.get('verdict', '-')} (Opp {s_opp_str})"
+        else:
+            s_txt = ""
         st11 = "OK" if "BUY" in str(g_ver).upper() else "WATCH"
-        items.append({"id": "m11", "cadence": "monthly", "status": st11, "auto_checked": True, "summary": f"GLD {g_ver} (Opp {g_opp:.0f}){s_txt}."})
+        items.append({"id": "m11", "cadence": "monthly", "status": st11, "auto_checked": True, "summary": f"GLD {g_ver} (Opp {g_opp_str}){s_txt}."})
     else:
         items.append({"id": "m11", "cadence": "monthly", "status": "WATCH", "auto_checked": False, "summary": "Instrumen GLD belum tersedia pada snapshot."})
 

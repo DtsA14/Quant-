@@ -29,7 +29,11 @@ from app.radar_engine import (
     fetch_ohlcv_yfinance,
     fetch_us_treasury_yield_curve,
     make_provenance_metric,
+    reevaluate_carried_forward_cftc,
+    reevaluate_carried_forward_instrument,
+    reevaluate_carried_forward_metric,
     run_demo_mode,
+    utc_today,
 )
 
 logger = logging.getLogger("radar.scheduler")
@@ -94,15 +98,17 @@ def build_radar_snapshot(base_currency: str = "IDR") -> Dict[str, Any]:
         ohlcv = f_ohlcv.result()
         fred = f_fred.result() if f_fred else {}
 
-    # Carry-forward CFTC COT & TFF sehat jika 1 pasar mengalami timeout sesaat (tanggal observasi asli tetap dipertahankan!)
+    today_utc = utc_today()
+
+    # Carry-forward CFTC COT & TFF jika timeout sesaat — WAJIB hitung ulang is_stale terhadap tanggal UTC aktual (QA-09)
     for k, prev_v in prev_cot.items():
         cur_v = cot.get(k) if isinstance(cot, dict) else None
         if isinstance(prev_v, dict) and "error" not in prev_v and (not isinstance(cur_v, dict) or "error" in cur_v):
-            cot[k] = prev_v
+            cot[k] = reevaluate_carried_forward_cftc(prev_v, ref_date=today_utc)
     for k, prev_v in prev_tff.items():
         cur_v = tff.get(k) if isinstance(tff, dict) else None
         if isinstance(prev_v, dict) and "error" not in prev_v and (not isinstance(cur_v, dict) or "error" in cur_v):
-            tff[k] = prev_v
+            tff[k] = reevaluate_carried_forward_cftc(prev_v, ref_date=today_utc)
 
     prev_usdidr = (prev_macro.get("usdidr") or {}).get("value") if isinstance(prev_macro.get("usdidr"), dict) else None
     usdidr_rate = (
@@ -121,11 +127,12 @@ def build_radar_snapshot(base_currency: str = "IDR") -> Dict[str, Any]:
             cot_data=cot,
             flow_override=db_overrides.get(m["ticker"]),
             base_currency=base_ccy,
+            ref_date=today_utc,
             usdidr_rate=usdidr_rate,
         )
-        # Jika Yahoo sempat 429/timeout sesaat pada 1 ticker, pertahankan snapshot sehat sebelumnya agar kartu tidak kosong
+        # QA-09: Jika carry-forward dari prev_inst_map, WAJIB hitung ulang is_stale & paksa downgrade bila kedaluwarsa!
         if (item.get("price_action") or {}).get("last_close") is None and m["ticker"] in prev_inst_map:
-            analyzed.append(prev_inst_map[m["ticker"]])
+            analyzed.append(reevaluate_carried_forward_instrument(prev_inst_map[m["ticker"]], ref_date=today_utc))
         else:
             analyzed.append(item)
 
@@ -134,7 +141,7 @@ def build_radar_snapshot(base_currency: str = "IDR") -> Dict[str, Any]:
         clean_price_pct=91.20,
         coupon_rate_pct=6.75,
         maturity_date_str="2035-07-15",
-        settlement_date_str=date.today().strftime("%Y-%m-%d"),
+        settlement_date_str=today_utc.strftime("%Y-%m-%d"),
         tax_rate=0.10,
         target_yield_bps=-75.0,
         stop_yield_bps=50.0,
@@ -152,11 +159,13 @@ def build_radar_snapshot(base_currency: str = "IDR") -> Dict[str, Any]:
     if isinstance(stablecoins, dict) and stablecoins.get("value") is not None:
         macro_plumbing["stablecoin_mcap"] = stablecoins
     elif isinstance(prev_macro.get("stablecoin_mcap"), dict) and prev_macro["stablecoin_mcap"].get("value") is not None:
-        macro_plumbing["stablecoin_mcap"] = prev_macro["stablecoin_mcap"]
+        macro_plumbing["stablecoin_mcap"] = reevaluate_carried_forward_metric(
+            prev_macro["stablecoin_mcap"], "stablecoin_mcap", ref_date=today_utc
+        )
     else:
         macro_plumbing["stablecoin_mcap"] = stablecoins
 
-    today_str = date.today().strftime("%Y-%m-%d")
+    today_str = today_utc.strftime("%Y-%m-%d")
 
     # Fallback LIVE Treasury Yield dari Yahoo (^TNX = 10Y, ^IRX = 3M T-Bill) jika US Treasury CSV tidak merespons
     if "ust_10y" not in macro_plumbing and "^TNX" in ohlcv:
@@ -175,10 +184,17 @@ def build_radar_snapshot(base_currency: str = "IDR") -> Dict[str, Any]:
             "ust_3m", "PRICE_ACTION", "YAHOO_TREASURY", irx_val, "PERCENT",
             irx_df.index[-1].strftime("%Y-%m-%d"), "https://finance.yahoo.com/quote/%5EIRX",
         )
-    if "curve_10y_2y" not in macro_plumbing and "ust_10y" in macro_plumbing and "ust_3m" in macro_plumbing:
-        c_val = round(macro_plumbing["ust_10y"]["value"] - macro_plumbing["ust_3m"]["value"], 2)
+    # W1-02: Hanya hitung curve_10y_2y jika ust_2y benar-benar tersedia; simpan 10Y-3M terpisah di curve_10y_3m!
+    if "curve_10y_2y" not in macro_plumbing and "ust_10y" in macro_plumbing and "ust_2y" in macro_plumbing:
+        c2_val = round(macro_plumbing["ust_10y"]["value"] - macro_plumbing["ust_2y"]["value"], 2)
         macro_plumbing["curve_10y_2y"] = make_provenance_metric(
-            "curve_10y_3m", "PRICE_ACTION", "YAHOO_DERIVED", c_val, "PERCENT",
+            "curve_10y_2y", "PRICE_ACTION", "DERIVED_10Y_2Y", c2_val, "PERCENT",
+            macro_plumbing["ust_10y"]["observation_date"], macro_plumbing["ust_10y"].get("source_url", "https://home.treasury.gov/"),
+        )
+    if "curve_10y_3m" not in macro_plumbing and "ust_10y" in macro_plumbing and "ust_3m" in macro_plumbing:
+        c3_val = round(macro_plumbing["ust_10y"]["value"] - macro_plumbing["ust_3m"]["value"], 2)
+        macro_plumbing["curve_10y_3m"] = make_provenance_metric(
+            "curve_10y_3m", "PRICE_ACTION", "YAHOO_DERIVED", c3_val, "PERCENT",
             macro_plumbing["ust_10y"]["observation_date"], "https://finance.yahoo.com/quote/%5ETNX",
         )
 
@@ -189,16 +205,22 @@ def build_radar_snapshot(base_currency: str = "IDR") -> Dict[str, Any]:
         )
     if dxy_val is not None:
         macro_plumbing["dxy"] = make_provenance_metric("dxy", "PRICE_ACTION", "YAHOO", dxy_val, "INDEX", ohlcv["DX-Y.NYB"].index[-1].strftime("%Y-%m-%d"), "https://finance.yahoo.com/quote/DX-Y.NYB")
-    macro_plumbing["usdidr"] = make_provenance_metric(
-        "usdidr", "PRICE_ACTION", "YAHOO", usdidr_rate, "IDR",
-        ohlcv["IDR=X"].index[-1].strftime("%Y-%m-%d") if "IDR=X" in ohlcv else today_str,
-        "https://finance.yahoo.com/quote/IDR=X",
-    )
+    if "IDR=X" in ohlcv:
+        macro_plumbing["usdidr"] = make_provenance_metric(
+            "usdidr", "PRICE_ACTION", "YAHOO", usdidr_rate, "IDR",
+            ohlcv["IDR=X"].index[-1].strftime("%Y-%m-%d"),
+            "https://finance.yahoo.com/quote/IDR=X",
+        )
 
-    # Carry-forward seluruh metrik makro sehat sebelumnya (OFR FSI, UST 2Y/30Y, SOFR, dll.) bila API sesaat timeout
+    # Carry-forward seluruh metrik makro sehat sebelumnya — WAJIB hitung ulang is_stale terhadap tanggal UTC aktual (QA-09)
     for k, prev_v in prev_macro.items():
         if k not in macro_plumbing and isinstance(prev_v, dict) and prev_v.get("value") is not None:
-            macro_plumbing[k] = prev_v
+            macro_plumbing[k] = reevaluate_carried_forward_metric(prev_v, k, ref_date=today_utc)
+    if "usdidr" not in macro_plumbing:
+        macro_plumbing["usdidr"] = make_provenance_metric(
+            "usdidr", "PRICE_ACTION", "FALLBACK_DEFAULT", usdidr_rate, "IDR",
+            "", "https://finance.yahoo.com/quote/IDR=X",
+        )
 
     flow_reconciliation = custom_fund_flows if custom_fund_flows else build_default_flow_reconciliation()
     id_macro_override = get_indonesia_macro_override()
