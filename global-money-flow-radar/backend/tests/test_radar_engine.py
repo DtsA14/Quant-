@@ -207,8 +207,8 @@ class TestRadarEnginePRDv11(unittest.TestCase):
                 "evidence_quote": "Investors withdrew a net $8.1 billion from US equity funds",
             },
             [
-                {"title": "Reuters fund flows 1", "url": "https://www.reuters.com/markets/", "published": today_iso},
-                {"title": "Bloomberg fund flows 2", "url": "https://www.bloomberg.com/markets/", "published": today_iso},
+                {"title": "Reuters fund flows 1", "url": "https://www.reuters.com/markets/", "published": today_iso, "excerpt": "Investors withdrew a net $8.1 billion from US equity funds"},
+                {"title": "Bloomberg fund flows 2", "url": "https://www.bloomberg.com/markets/", "published": today_iso, "excerpt": "Outflows from US stock funds totalled $8.1 billion, separate data showed"},
             ],
         )
         self.assertEqual(valid_outflow_ff["status"], "PASS")

@@ -27,6 +27,7 @@ import io
 import json
 import math
 import os
+import re
 import time
 from dataclasses import dataclass, asdict
 from datetime import date, datetime, timedelta, timezone
@@ -408,6 +409,8 @@ MACRO_SLA_DAYS: Dict[str, int] = {
 }
 CFTC_MAX_AGE_DAYS: int = 21
 FLOW_OVERRIDE_DECAY_DAYS: int = 14
+# P1.1-02: toleransi AI manual vs hitungan Act/Act (poin % dari par); ~3 hari akrual pada kupon 6-7%
+ACCRUED_INTEREST_TOLERANCE_PCT: float = 0.05
 FLOW_OVERRIDE_MAX_AGE_DAYS: int = 21
 
 
@@ -471,6 +474,24 @@ def trading_days_stale(obs_date_str: str, ref_date: Optional[date] = None) -> Tu
     bdays = int(np.busday_count(obs, ref))
     # Jika hari ini Sabtu/Minggu dan obs adalah Jumat, busday_count = 1 (tidak stale)
     return bdays, bdays > 2
+
+
+def flow_override_age(raw_ts: Any, ref_date: date) -> Optional[int]:
+    """
+    P1.1-01: Umur flow_override dalam hari (UTC), atau None bila timestamp kosong, tidak bisa diparse,
+    atau bertanggal setelah ref_date. None berarti umur tidak diketahui dan tidak boleh dianggap FRESH.
+    """
+    raw = str(raw_ts or "").strip()
+    if not raw:
+        return None
+    try:
+        dt = datetime.fromisoformat(re.sub(r"[zZ]$", "+00:00", raw))
+    except ValueError:
+        return None
+    if dt.tzinfo is not None:
+        dt = dt.astimezone(timezone.utc)
+    age = (ref_date - dt.date()).days
+    return age if age >= 0 else None
 
 
 def reevaluate_carried_forward_metric(
@@ -723,6 +744,21 @@ def _cot_empirical_percentile(series: List[float], window: int) -> Optional[floa
     return round((sum(1 for v in sub if v <= cur) / len(sub)) * 100.0, 1)
 
 
+def _sort_cftc_rows_desc(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """
+    P1.1-03: Urutkan laporan CFTC terbaru dulu di sisi Python agar series[0] tidak bergantung pada urutan respons Socrata.
+    Baris tanpa tanggal valid dibuang karena posisinya dalam deret waktu tidak bisa dipastikan.
+    """
+    dated: List[Tuple[date, Dict[str, Any]]] = []
+    for r in rows:
+        try:
+            dated.append((datetime.strptime(str(r.get("report_date_as_yyyy_mm_dd") or "")[:10], "%Y-%m-%d").date(), r))
+        except ValueError:
+            continue
+    dated.sort(key=lambda x: x[0], reverse=True)
+    return [r for _, r in dated]
+
+
 def fetch_cftc_cot_disaggregated() -> Dict[str, Any]:
     """
     Menarik data CFTC Disaggregated Futures via Socrata API publik (gratis, tanpa API key)
@@ -757,7 +793,7 @@ def fetch_cftc_cot_disaggregated() -> Dict[str, Any]:
                 timeout=20,
             )
             resp.raise_for_status()
-            rows = resp.json()
+            rows = _sort_cftc_rows_desc(resp.json())
             if len(rows) < 10:
                 continue
 
@@ -1099,7 +1135,7 @@ def fetch_cftc_tff_financial() -> Dict[str, Any]:
                 timeout=15,
             )
             resp.raise_for_status()
-            rows = resp.json()
+            rows = _sort_cftc_rows_desc(resp.json())
             if len(rows) < 10:
                 continue
             am_nets = [float(r["asset_mgr_positions_long"]) - float(r["asset_mgr_positions_short"]) for r in rows]
@@ -1349,6 +1385,9 @@ def calculate_sbn_bond_math(
     w = 1.0 if settle == prev_cpn else (days_to_next / days_in_period)
 
     computed_ai = c_per_period * (days_accrued / days_in_period)
+    ai_source = "COMPUTED_ACT_ACT_ICMA"
+    ai_deviation: Optional[float] = None
+    ai_warning: Optional[str] = None
     if accrued_interest_pct is None:
         eff_ai = computed_ai
     else:
@@ -1358,6 +1397,14 @@ def calculate_sbn_bond_math(
         if accrued_interest_pct > max_ai + 1e-6:
             raise ValueError(f"Accrued interest ({accrued_interest_pct:.3f}%) melebihi satu periode kupon ({c_per_period:.3f}%).")
         eff_ai = float(accrued_interest_pct)
+        # P1.1-02: AI manual tetap dipakai, tetapi asal & penyimpangannya wajib terlihat
+        ai_source = "MANUAL_INPUT"
+        ai_deviation = eff_ai - computed_ai
+        if abs(ai_deviation) > ACCRUED_INTEREST_TOLERANCE_PCT:
+            ai_warning = (
+                f"Accrued interest manual ({eff_ai:.3f}%) menyimpang {ai_deviation:+.3f} poin dari perhitungan "
+                f"Act/Act ICMA ({computed_ai:.3f}%) — YTM, durasi & R:R memakai angka manual."
+            )
 
     dirty_price_pct = clean_price_pct + eff_ai
 
@@ -1457,6 +1504,10 @@ def calculate_sbn_bond_math(
             "clean_price_pct": round(clean_price_pct, 3),
             "accrued_interest_pct": round(eff_ai, 3),
             "computed_accrued_interest_pct": round(computed_ai, 3),
+            "accrued_interest_source": ai_source,
+            "accrued_interest_deviation_pct": round(ai_deviation, 3) if ai_deviation is not None else None,
+            "accrued_interest_tolerance_pct": ACCRUED_INTEREST_TOLERANCE_PCT,
+            "accrued_interest_warning": ai_warning,
             "dirty_price_pct": round(dirty_price_pct, 3),
             "coupon_rate_pct": coupon_rate_pct,
             "coupon_frequency": freq,
@@ -1500,7 +1551,8 @@ def calculate_sbn_bond_math(
             "evidence_confidence": "MEDIUM",
         },
         "verdict": "BUY CANDIDATE (STAGED, IDR BASIS)" if is_staged_buy else "WATCH",
-        "warning": "BUKAN CASH EQUIVALENT: Memiliki risiko durasi dan fluktuasi harga mark-to-market.",
+        "warning": "BUKAN CASH EQUIVALENT: Memiliki risiko durasi dan fluktuasi harga mark-to-market."
+        + (f" PERIKSA INPUT: {ai_warning}" if ai_warning else ""),
     }
 
 
@@ -1860,22 +1912,16 @@ def analyze_instrument(
 
     if flow_override:
         ov_ts = flow_override.get("updated_at_utc") or flow_override.get("observed_at")
-        ov_age_days: Optional[int] = None
-        if ov_ts:
-            try:
-                ov_dt = datetime.strptime(str(ov_ts)[:10], "%Y-%m-%d").date()
-                ov_age_days = max(0, ((ref_date or utc_today()) - ov_dt).days)
-            except ValueError:
-                ov_age_days = None
+        ov_age_days = flow_override_age(ov_ts, ref_date or utc_today())
 
         if ov_age_days is not None and ov_age_days > FLOW_OVERRIDE_MAX_AGE_DAYS:
             flow_freshness = "STALE"
             expired_override_note = f"Override arus dana kedaluwarsa ({ov_age_days} hari > batas {FLOW_OVERRIDE_MAX_AGE_DAYS} hari) — kembali ke netral."
         else:
             active_flow_override = flow_override
-            if ov_age_days is not None and ov_age_days > FLOW_OVERRIDE_DECAY_DAYS:
-                flow_freshness = "AGING"
-            elif ov_ts and ov_age_days is None:
+            if ov_age_days is None:
+                flow_freshness = "UNKNOWN_TIMESTAMP"
+            elif ov_age_days > FLOW_OVERRIDE_DECAY_DAYS:
                 flow_freshness = "AGING"
             else:
                 flow_freshness = "FRESH"
@@ -1963,7 +2009,7 @@ def analyze_instrument(
         confidence = "LOW"
     elif (
         flow_source_note.startswith("Default netral")
-        or flow_freshness in ("AGING", "STALE", "CARRIED_FORWARD")
+        or flow_freshness in ("AGING", "STALE", "CARRIED_FORWARD", "UNKNOWN_TIMESTAMP")
         or liquidity_status == "UNKNOWN"
         or history_status != "FULL"
         or rs_incomplete

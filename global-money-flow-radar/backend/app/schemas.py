@@ -11,7 +11,7 @@ class BondMathRequest(BaseModel):
     maturity_date: str = Field(..., pattern=r"^\d{4}-\d{2}-\d{2}$", examples=["2035-07-15"])
     settlement_date: Optional[str] = Field(None, pattern=r"^\d{4}-\d{2}-\d{2}$", examples=["2026-12-18"])
     tax_rate: float = Field(0.10, ge=0.0, le=0.30, description="PPh final obligasi (default 10% = 0.10)")
-    accrued_interest_pct: float = Field(0.0, ge=0.0, le=15.0, description="Bunga berjalan / accrued interest (% dari par)")
+    accrued_interest_pct: Optional[float] = Field(None, ge=0.0, le=15.0, description="Bunga berjalan manual (% dari par); kosongkan agar dihitung Act/Act ICMA")
     target_yield_bps: float = Field(-75.0, lt=0.0, description="Asumsi perubahan yield skenario target (bps, negatif = yield turun)")
     stop_yield_bps: float = Field(50.0, gt=0.0, description="Asumsi perubahan yield skenario stop (bps, positif = yield naik)")
     horizon_months: int = Field(12, ge=1, le=60)

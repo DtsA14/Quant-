@@ -20,6 +20,19 @@ from app.ai_assistant import (
     select_numeric_rss_for_extractor,
     select_rss_context_for_brief,
 )
+from app.evidence_claims import (
+    CLAIM_DIMENSIONS,
+    MATCH,
+    MISMATCH,
+    UNVERIFIED,
+    assess_corroboration,
+    check_fund_amount,
+    check_fund_direction,
+    check_override_direction,
+    has_flow_context,
+    is_syndicated_copy,
+    source_origin,
+)
 from app.radar_engine import IDX_HSC_BLACKLIST
 
 HSC_BLACKLIST_SET = {x["ticker"].upper() for x in IDX_HSC_BLACKLIST}
@@ -250,6 +263,16 @@ def _evidence_has_number(quote: str) -> bool:
     return bool(_NUM_RE.search(quote or ""))
 
 
+def _single_source_reason(tier: str, corro: Dict[str, Any]) -> str:
+    """Jelaskan mengapa sumber non-Tier-1 belum cukup terkonfirmasi (AI-03)."""
+    msg = f"Sumber {tier} belum dikonfirmasi penerbit independen ({corro['unique_root_domains']} domain unik)"
+    best = corro.get("best_corroboration")
+    if best:
+        gaps = [f"{d}={best['checks'][d]}" for d in CLAIM_DIMENSIONS if best["checks"][d] != MATCH]
+        msg += f"; pembanding terdekat kurang: {', '.join(gaps)}"
+    return msg + "."
+
+
 def validate_flow_override_deterministic(
     item: Dict[str, Any],
     citations: List[Dict[str, str]],
@@ -312,12 +335,19 @@ def validate_flow_override_deterministic(
     # 5. Evidence Quote Guard (wajib ada kutipan angka nyata)
     if not quote or not _evidence_has_number(quote):
         reasons.append("Kutipan bukti (evidence_quote) tidak memuat angka eksplisit.")
+    elif not has_flow_context(quote):
+        # AI-02: angka harga saham saja bukan bukti arus dana
+        reasons.append("Kutipan bukti hanya memuat angka tanpa konteks arus dana/asing (mis. harga saham).")
+    else:
+        dir_check = check_override_direction(item)
+        if dir_check == MISMATCH:
+            reasons.append(f"Inkonsistensi arah: kutipan menyatakan outflow tapi status {status}.")
+        elif dir_check == UNVERIFIED:
+            reasons.append(f"Arah arus pada kutipan belum mendukung status {status} — perlu review.")
 
-    # 6. Cross-source corroboration count (berapa sitasi yang menyebut ticker / kata kunci)
-    base_sym = ticker.split(".")[0].split("-")[0].lower()
-    corroborating = sum(
-        1 for c in citations if base_sym in (str(c.get("title", "")).lower() + " " + str(c.get("url", "")).lower())
-    )
+    # 6. AI-03: konfirmasi lintas penerbit pada 6 dimensi klaim (jumlah domain unik hanya syarat minimum)
+    corro = assess_corroboration("flow_override", item, citations, matched_cit, _parse_age_days, max_gap_days=max_age_days)
+    corroborating = corro["corroborating_sources"]
 
     if len(reasons) >= 2:
         return {
@@ -325,18 +355,18 @@ def validate_flow_override_deterministic(
             "source_tier": tier,
             "published_date_status": pub_status,
             "published_age_days": age_days,
-            "corroborating_sources": corroborating,
+            **corro,
             "reasons": reasons,
         }
     if reasons or (tier != "TIER_1" and corroborating < 2):
         if not reasons:
-            reasons.append(f"Sumber {tier} tunggal ({corroborating} sitasi) — perlu konfirmasi/review.")
+            reasons.append(_single_source_reason(tier, corro))
         return {
             "status": "QUARANTINE",
             "source_tier": tier,
             "published_date_status": pub_status,
             "published_age_days": age_days,
-            "corroborating_sources": corroborating,
+            **corro,
             "reasons": reasons,
         }
     return {
@@ -344,8 +374,8 @@ def validate_flow_override_deterministic(
         "source_tier": tier,
         "published_date_status": pub_status,
         "published_age_days": age_days,
-        "corroborating_sources": corroborating,
-        "reasons": [f"Lolos rule guard ({tier}, {corroborating} sitasi terkonfirmasi, angka & tanda konsisten)."],
+        **corro,
+        "reasons": [f"Lolos rule guard ({tier}, {corroborating} sumber terkonfirmasi, angka & tanda konsisten)."],
     }
 
 
@@ -427,15 +457,25 @@ def validate_fund_flow_deterministic(
 
     if not quote or not _evidence_has_number(quote):
         reasons.append("Kutipan bukti (evidence_quote) tidak memuat angka eksplisit.")
+    else:
+        # AI-02: nominal & arah yang diekstrak wajib benar-benar ada di kutipan
+        amt_check, amt_detail = check_fund_amount(item)
+        dir_check = check_fund_direction(item)
+        if amt_check == MISMATCH:
+            reasons.append(f"Inkonsistensi nominal: {amt_detail}.")
+        if dir_check == MISMATCH and not any("Inkonsistensi tanda" in r for r in reasons):
+            reasons.append("Inkonsistensi tanda: arah pada klausa nominal berlawanan dengan net_flow_usd_b.")
+        unverified = [
+            label
+            for label, chk in ((f"nominal ({amt_detail})", amt_check), ("arah arus", dir_check))
+            if chk == UNVERIFIED
+        ]
+        if unverified:
+            reasons.append(f"Klaim belum terverifikasi di kutipan: {', '.join(unverified)}.")
 
-    corroborating = sum(
-        1
-        for c in citations
-        if any(
-            kw in (str(c.get("title", "")).lower())
-            for kw in ("flow", "inflow", "outflow", "epfr", "lipper", "ici", "bofa", "fund")
-        )
-    )
+    # AI-03: konfirmasi lintas penerbit pada 6 dimensi klaim (jumlah domain unik hanya syarat minimum)
+    corro = assess_corroboration("fund_flow", item, citations, matched_cit, _parse_age_days, max_gap_days=7)
+    corroborating = corro["corroborating_sources"]
 
     if len(reasons) >= 2:
         return {
@@ -443,18 +483,18 @@ def validate_fund_flow_deterministic(
             "source_tier": tier,
             "published_date_status": pub_status,
             "published_age_days": age_days,
-            "corroborating_sources": corroborating,
+            **corro,
             "reasons": reasons,
         }
     if reasons or (tier != "TIER_1" and corroborating < 2):
         if not reasons:
-            reasons.append(f"Sumber {tier} tunggal — masuk antrean review sebelum auto-apply.")
+            reasons.append(_single_source_reason(tier, corro))
         return {
             "status": "QUARANTINE",
             "source_tier": tier,
             "published_date_status": pub_status,
             "published_age_days": age_days,
-            "corroborating_sources": corroborating,
+            **corro,
             "reasons": reasons,
         }
     return {
@@ -462,8 +502,8 @@ def validate_fund_flow_deterministic(
         "source_tier": tier,
         "published_date_status": pub_status,
         "published_age_days": age_days,
-        "corroborating_sources": corroborating,
-        "reasons": [f"Lolos rule guard ({tier}, {corroborating} sitasi terkonfirmasi, skala & tanda valid)."],
+        **corro,
+        "reasons": [f"Lolos rule guard ({tier}, {corroborating} sumber terkonfirmasi, skala & tanda valid)."],
     }
 
 
@@ -559,35 +599,6 @@ def _combine_decisions(det_status: str, critic_decision: str) -> Literal["PASS",
     return "QUARANTINE"
 
 
-_OFFICIAL_EXCHANGE_WIRE_DOMAINS = (
-    "euronext.com",
-    "londonstockexchange.com",
-    "nasdaq.com",
-    "nyse.com",
-    "sgx.com",
-    "hkex.com.hk",
-    "jpx.co.jp",
-    "deutsche-boerse.com",
-    "asx.com.au",
-    "tmx.com",
-)
-
-
-def _root_domain(url: Optional[str]) -> str:
-    if not url:
-        return ""
-    try:
-        host = (urlparse(url).hostname or "").lower()
-        if host.startswith("www."):
-            host = host[4:]
-        parts = [p for p in host.split(".") if p]
-        if len(parts) >= 3 and parts[-2] in ("co", "go", "or", "ac", "com", "net", "org"):
-            return ".".join(parts[-3:])
-        return ".".join(parts[-2:]) if len(parts) >= 2 else host
-    except Exception:
-        return ""
-
-
 def _has_hard_integrity_error(record: Dict[str, Any]) -> Optional[str]:
     """Cek ulang pelanggaran integritas keras (HSC blacklist, skor-status bentrok, tanda +/- terbalik)."""
     kind = str(record.get("kind", "")).lower()
@@ -632,6 +643,10 @@ def _has_hard_integrity_error(record: Dict[str, Any]) -> Optional[str]:
             return f"Inkonsistensi tanda: kutipan outflow tapi net_flow_usd_b positif (+${net_b}B)."
         if has_in and not has_out and net_b < 0:
             return f"Inkonsistensi tanda: kutipan inflow tapi net_flow_usd_b negatif (${net_b}B)."
+        # AI-02: dihitung ulang agar item antrean lama (sebelum guard ini ada) ikut tersaring
+        amt_check, amt_detail = check_fund_amount(data)
+        if amt_check == MISMATCH:
+            return f"Inkonsistensi nominal: {amt_detail}."
     return None
 
 
@@ -670,6 +685,16 @@ def _current_month_stamps() -> Tuple[str, str]:
     return f"{_ID_MONTHS[now.month]} {now.year}", f"{_EN_MONTHS[now.month]} {now.year}"
 
 
+LAYER_C_CHECKLIST = (
+    "instrument_match",
+    "direction_match",
+    "amount_currency_match",
+    "period_match",
+    "metric_match",
+    "independent_origin",
+)
+
+
 def _build_crosscheck_query(record: Dict[str, Any]) -> str:
     """Bangun query pencarian pembanding yang ringkas + stempel bulan/tahun berjalan otomatis."""
     month_id, month_en = _current_month_stamps()
@@ -692,6 +717,25 @@ def _build_crosscheck_query(record: Dict[str, Any]) -> str:
         return f"BEI IHSG net foreign buy sell mingguan {month_id}"
     asset = str(data.get("asset_class", "fund flows"))[:40]
     return f"{data.get('provider', '')} {asset} fund flows {month_en}".strip()
+
+
+def _record_origin(record: Dict[str, Any]) -> str:
+    """Penerbit asal item karantina; item lama tanpa source_origin diturunkan dari source_url."""
+    stored = str((record.get("validation") or {}).get("source_origin") or "")
+    return stored or source_origin((record.get("data") or {}).get("source_url"))
+
+
+def _verify_promotion(verdict: Dict[str, Any], indep: List[Dict[str, Any]]) -> Optional[str]:
+    """AI-04: None bila PROMOTE_PASS sah; selain itu alasan penolakannya. Putusan Judge saja tidak pernah cukup."""
+    if not indep:
+        return "belum ditemukan sumber independen TIER_1/TIER_2"
+    url = verdict.get("corroborating_url")
+    if not isinstance(url, str) or url not in {h["url"] for h in indep}:
+        return "corroborating_url tidak ada di daftar sumber independen hasil pencarian"
+    checklist = verdict.get("checklist") or {}
+    # Hanya boolean True asli yang diterima; "true"/1/null dianggap belum terverifikasi
+    missing = [k for k in LAYER_C_CHECKLIST if checklist.get(k) is not True]
+    return f"checklist belum terpenuhi ({', '.join(missing)})" if missing else None
 
 
 def run_layer_c_crosscheck(
@@ -782,7 +826,7 @@ def run_layer_c_crosscheck(
                         {
                             "title": str(r.get("title") or "")[:160],
                             "url": url,
-                            "domain": _root_domain(url),
+                            "domain": source_origin(url, str(r.get("title") or "")),
                             "tier": tier,
                             "date": str(r.get("date") or ""),
                             "snippet": str(r.get("content") or r.get("summary") or "")[:550],
@@ -799,10 +843,10 @@ def run_layer_c_crosscheck(
                         {
                             "title": str(r.get("title") or "")[:160],
                             "url": url,
-                            "domain": _root_domain(url),
+                            "domain": source_origin(url, str(r.get("title") or "")),
                             "tier": tier,
                             "date": str(r.get("published") or ""),
-                            "snippet": str(r.get("summary") or r.get("title") or "")[:400],
+                            "snippet": str(r.get("snippet") or r.get("title") or "")[:400],
                         }
                     )
         return q, hits
@@ -818,10 +862,18 @@ def run_layer_c_crosscheck(
     for c in candidates:
         cid = str(c.get("id"))
         data = c.get("data") or {}
-        orig_dom = _root_domain(data.get("source_url"))
+        orig_dom = _record_origin(c)
         q = query_by_id[cid]
         all_hits = search_results.get(q) or []
-        indep = [h for h in all_hits if h["domain"] and h["domain"] != orig_dom][:4]
+        # Tanpa identitas penerbit asal, independensi tidak bisa dibuktikan -> tidak ada kandidat pembanding
+        indep = [
+            h
+            for h in all_hits
+            if orig_dom
+            and h["domain"]
+            and h["domain"] != orig_dom
+            and not is_syndicated_copy(orig_dom, str(data.get("evidence_quote") or ""), f"{h['title']}. {h['snippet']}")
+        ][:4]
         indep_hits_by_id[cid] = indep
         judge_items.append(
             {
@@ -840,14 +892,17 @@ def run_layer_c_crosscheck(
         "Setiap kandidat di bawah ini sudah lolos AI Critic (isi kutipan awal valid), tetapi masih tertahan di Quarantine "
         "karena berasal dari sumber tunggal (TIER_2 tunggal) atau sumber belum di-whitelist (TIER_3).\n"
         "Tugasmu memeriksa `independent_credible_sources` (media TIER_1/TIER_2 dari domain berbeda yang baru dicari):\n"
-        "1. Putuskan `PROMOTE_PASS` JIKA: minimal 1 sumber independen TIER_1/TIER_2 mengonfirmasi angka, arah (+/-), dan periode terbaru yang sejalan "
-        "(ATAU untuk fund_flow yang berasal dari wire bursa resmi seperti euronext.com/nasdaq.com/londonstockexchange.com dan tidak bertentangan dengan sumber independen).\n"
+        "1. Putuskan `PROMOTE_PASS` HANYA JIKA satu sumber independen yang sama mengonfirmasi KEENAM hal berikut, dan isi masing-masing sebagai boolean di `checklist`:\n"
+        "   - instrument_match: ticker/kelas aset & wilayah sama; - direction_match: arah inflow/outflow sama;\n"
+        "   - amount_currency_match: nominal DAN mata uang sama; - period_match: periode pelaporan sama (harian/mingguan/YTD tidak tertukar);\n"
+        "   - metric_match: definisi metrik sama (FLOW vs STOCK); - independent_origin: bukan sindikasi, kutipan, atau rilis pers yang sama dengan sumber awal.\n"
+        "   Isi false jika tidak disebut di title/snippet. `corroborating_url` WAJIB disalin persis dari `independent_credible_sources`.\n"
         "2. Putuskan `REJECT` JIKA: sumber independen membantah angka/arahnya, ATAU ternyata data hanya 1 hari (1D) / kumulatif YTD / proksi agregat yang tidak spesifik untuk ticker.\n"
         "3. Putuskan `KEEP_QUARANTINE` JIKA: belum ada sumber independen yang mengonfirmasi maupun membantah, namun data tampak wajar untuk dicek manual.\n"
         "Balas HANYA dalam JSON valid:\n"
         "{\n"
         '  "verdicts": [\n'
-        '    {"id": "...", "decision": "PROMOTE_PASS | REJECT | KEEP_QUARANTINE", "corroborating_url": "https://... atau null", "reason": "Alasan singkat 1 kalimat Bahasa Indonesia"}\n'
+        '    {"id": "...", "decision": "PROMOTE_PASS | REJECT | KEEP_QUARANTINE", "corroborating_url": "https://... atau null", "checklist": {"instrument_match": false, "direction_match": false, "amount_currency_match": false, "period_match": false, "metric_match": false, "independent_origin": false}, "reason": "Alasan singkat 1 kalimat Bahasa Indonesia"}\n'
         "  ]\n"
         "}"
     )
@@ -872,6 +927,7 @@ def run_layer_c_crosscheck(
                 verdict_map[str(v["id"])] = {
                     "decision": dec,
                     "corroborating_url": v.get("corroborating_url"),
+                    "checklist": v.get("checklist") if isinstance(v.get("checklist"), dict) else {},
                     "reason": str(v.get("reason") or "Verifikasi silang Lapisan C selesai.")[:240],
                 }
     except Exception as exc:
@@ -897,26 +953,22 @@ def run_layer_c_crosscheck(
     for c in candidates:
         cid = str(c.get("id"))
         val = c.get("validation") or {}
-        data = c.get("data") or {}
-        orig_dom = _root_domain(data.get("source_url"))
         indep = indep_hits_by_id.get(cid) or []
         v = verdict_map.get(
             cid,
             {"decision": "KEEP_QUARANTINE", "corroborating_url": None, "reason": "Tidak ada putusan Lapisan C."},
         )
         dec = v["decision"]
-        is_official_exchange_wire = c.get("kind") == "fund_flow" and any(
-            orig_dom == d or orig_dom.endswith("." + d) for d in _OFFICIAL_EXCHANGE_WIRE_DOMAINS
-        )
+        block_reason = _verify_promotion(v, indep) if dec == "PROMOTE_PASS" else None
+        val["layer_c_checklist"] = {k: (v.get("checklist") or {}).get(k) is True for k in LAYER_C_CHECKLIST}
 
-        # Safety Guard: PROMOTE_PASS wajib punya bukti sumber independen TIER_1/TIER_2 (atau official exchange wire untuk fund_flow)
-        if dec == "PROMOTE_PASS" and (len(indep) >= 1 or is_official_exchange_wire):
-            corrob_url = v.get("corroborating_url") or (indep[0]["url"] if indep else data.get("source_url"))
+        if dec == "PROMOTE_PASS" and block_reason is None:
             val["final_decision"] = "PASS"
             val["layer_c_decision"] = "PROMOTE_PASS"
             val["layer_c_reason"] = v["reason"]
-            val["layer_c_corroborating_url"] = corrob_url
-            val["corroborating_sources"] = max(int(val.get("corroborating_sources") or 0), len(indep) + 1)
+            val["layer_c_corroborating_url"] = v["corroborating_url"]
+            # Sumber asal + satu sumber yang terverifikasi; hit pencarian lain belum tentu mengonfirmasi
+            val["corroborating_sources"] = max(int(val.get("corroborating_sources") or 0), 2)
             promoted.append(c)
         elif dec == "REJECT":
             val["final_decision"] = "REJECT"
@@ -929,7 +981,7 @@ def run_layer_c_crosscheck(
             val["layer_c_reason"] = (
                 v["reason"]
                 if dec != "PROMOTE_PASS"
-                else "Belum ditemukan sumber independen TIER_1/TIER_2 untuk promosi otomatis — tetap di karantina."
+                else f"Promosi otomatis ditahan: {block_reason} — tetap di karantina."
             )
             remaining.append(c)
 
@@ -1316,6 +1368,9 @@ def run_validated_auto_pipeline(
                     "deterministic_status": det["status"],
                     "source_tier": det.get("source_tier", "UNKNOWN"),
                     "corroborating_sources": det.get("corroborating_sources", 0),
+                    "unique_root_domains": det.get("unique_root_domains", 0),
+                    "source_origin": det.get("source_origin", ""),
+                    "best_corroboration": det.get("best_corroboration"),
                     "deterministic_reasons": det.get("reasons", []),
                     "critic_decision": crit["decision"],
                     "critic_reason": crit["reason"],
@@ -1345,6 +1400,9 @@ def run_validated_auto_pipeline(
                     "deterministic_status": det["status"],
                     "source_tier": det.get("source_tier", "UNKNOWN"),
                     "corroborating_sources": det.get("corroborating_sources", 0),
+                    "unique_root_domains": det.get("unique_root_domains", 0),
+                    "source_origin": det.get("source_origin", ""),
+                    "best_corroboration": det.get("best_corroboration"),
                     "deterministic_reasons": det.get("reasons", []),
                     "critic_decision": crit["decision"],
                     "critic_reason": crit["reason"],

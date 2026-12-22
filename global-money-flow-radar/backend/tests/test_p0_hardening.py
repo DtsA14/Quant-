@@ -142,7 +142,7 @@ class TestWave2P0Hardening(unittest.TestCase):
             df_day1,
             df_day1,
             {},
-            {"flow_score": 85.0, "flow_20d_status": "POSITIVE", "fundamental_score": 80.0, "note": "Inflow ETF"},
+            {"flow_score": 85.0, "flow_20d_status": "POSITIVE", "fundamental_score": 80.0, "note": "Inflow ETF", "updated_at_utc": f"{day1.isoformat()}T01:00:00Z"},
             ref_date=day1,
         )
         self.assertEqual(inst_day1["scores"]["evidence_confidence"], "HIGH")

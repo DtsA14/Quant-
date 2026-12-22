@@ -627,7 +627,7 @@ def run_ai_extract(
             fetched = fetch_public_url_text(u, max_chars=5000)
         if fetched.get("text"):
             gathered_blocks.append(f"[FETCHED URL: {u}]\n{fetched['text']}")
-            citations.append({"title": fetched.get("title") or u, "url": u, "published": "fetched"})
+            citations.append({"title": fetched.get("title") or u, "url": u, "published": "fetched", "excerpt": str(fetched["text"])[:600]})
         elif fetched.get("error"):
             gathered_blocks.append(f"[URL FETCH WARNING: {u}] {fetched['error']}")
 
@@ -654,6 +654,7 @@ def run_ai_extract(
                                 "url": url,
                                 "published": pub,
                                 "authority": auth,
+                                "excerpt": body[:600],
                             }
                         )
                 if blocks:
@@ -667,7 +668,7 @@ def run_ai_extract(
             for h in rss_hits[:8]:
                 lines.append(f"- ({h['published']}) [{h['source']}] {h['title']} | {h['snippet']} | URL: {h['link']}")
                 if h["link"] not in seen_urls:
-                    citations.append({"title": h["title"], "url": h["link"], "published": h["published"], "authority": -1})
+                    citations.append({"title": h["title"], "url": h["link"], "published": h["published"], "authority": -1, "excerpt": h["snippet"]})
                     seen_urls.add(h["link"])
             gathered_blocks.append(f"[LIVE PUBLIC NEWS RSS FOR: {query.strip()}]\n" + "\n".join(lines))
 
@@ -684,7 +685,7 @@ def run_ai_extract(
                 f"- ({h.get('published', '')}) [{h.get('source', 'RSS')}] {title} | {h.get('snippet', '')} | URL: {link}"
             )
             if link not in seen_urls:
-                citations.append({"title": title, "url": link, "published": str(h.get("published", "")), "authority": -1})
+                citations.append({"title": title, "url": link, "published": str(h.get("published", "")), "authority": -1, "excerpt": str(h.get("snippet") or "")})
                 seen_urls.add(link)
         if curated_lines:
             gathered_blocks.append("[CURATED NUMERIC RSS FEED FROM MARKET NEWS]\n" + "\n".join(curated_lines))
