@@ -970,11 +970,13 @@ def fetch_ohlcv_http_single(ticker: str, period: str = "1y") -> Optional[pd.Data
         if not results:
             return None
         res = results[0]
+        meta = res.get("meta") or {}
+        gmtoff = int(meta.get("gmtoffset") or 0)
         timestamps = res.get("timestamp") or []
         quote = (res.get("indicators", {}).get("quote") or [{}])[0]
         if not timestamps or not quote:
             return None
-        idx = pd.to_datetime(timestamps, unit="s", utc=True).tz_convert(None).normalize()
+        idx = pd.to_datetime([int(t) + gmtoff for t in timestamps], unit="s", utc=True).tz_convert(None).normalize()
         df = pd.DataFrame(
             {
                 "Open": quote.get("open"),
@@ -985,8 +987,43 @@ def fetch_ohlcv_http_single(ticker: str, period: str = "1y") -> Optional[pd.Data
             },
             index=idx,
         )
-        df = df[~df.index.duplicated(keep="last")].dropna(subset=["Open", "High", "Low", "Close"])
+        df = df[~df.index.duplicated(keep="last")].dropna(subset=["Open", "High", "Low", "Close"]).sort_index()
         df["Volume"] = df["Volume"].fillna(0.0)
+
+        # Yahoo Chart API sering meninggalkan bar harian terbaru sebagai null di array quote[]
+        # selama berjam-jam setelah tutup bursa, padahal meta.regularMarketPrice & regularMarketTime sudah terisi!
+        reg_price = meta.get("regularMarketPrice")
+        reg_time = meta.get("regularMarketTime")
+        if reg_price is not None and reg_time is not None and len(df) >= 2:
+            try:
+                rp = float(reg_price)
+                rt = int(reg_time)
+                if rp > 0 and rt > 0:
+                    reg_date = pd.to_datetime(rt + gmtoff, unit="s", utc=True).tz_convert(None).normalize()
+                    last_date = df.index[-1]
+                    raw_high = meta.get("regularMarketDayHigh")
+                    raw_low = meta.get("regularMarketDayLow")
+                    day_high = float(raw_high) if (raw_high is not None and float(raw_high) > 0) else rp
+                    day_low = float(raw_low) if (raw_low is not None and float(raw_low) > 0) else rp
+                    day_high = max(day_high, rp)
+                    day_low = min(day_low, rp)
+                    day_vol = float(meta.get("regularMarketVolume") or 0.0)
+                    if reg_date > last_date:
+                        prev_close = float(df["Close"].iloc[-1])
+                        day_open = min(max(prev_close, day_low), day_high)
+                        df.loc[reg_date] = [day_open, day_high, day_low, rp, day_vol]
+                    elif reg_date == last_date:
+                        cur_high = float(df.loc[reg_date, "High"])
+                        cur_low = float(df.loc[reg_date, "Low"])
+                        cur_vol = float(df.loc[reg_date, "Volume"])
+                        df.loc[reg_date, "High"] = max(cur_high, day_high)
+                        df.loc[reg_date, "Low"] = min(cur_low, day_low)
+                        df.loc[reg_date, "Close"] = rp
+                        if day_vol > cur_vol:
+                            df.loc[reg_date, "Volume"] = day_vol
+            except Exception:
+                pass
+
         return df if len(df) >= 30 else None
     except Exception:
         return None
@@ -1582,7 +1619,7 @@ def analyze_instrument(
         "fx_exposure_note": f"Kena risiko kurs {meta['currency']}/{base_currency}" if meta["currency"] != base_currency else "Sesuai mata uang dasar",
         "fx_carry_simulation": fx_sim,
         "price_action": {
-            "last_close": round(last_close, 2),
+            "last_close": round(last_close, 4 if last_close < 2.0 else 2),
             "observation_date": obs_date,
             "trading_days_old": bdays_old,
             "is_stale": is_stale,
