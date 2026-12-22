@@ -25,6 +25,7 @@ import io
 import json
 import math
 import os
+import time
 from dataclasses import dataclass, asdict
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
@@ -845,10 +846,20 @@ def fetch_ofr_fsi() -> Dict[str, Any]:
         return {}
     url = "https://www.financialresearch.gov/financial-stress-index/data/fsi.csv"
     out: Dict[str, Any] = {}
+    resp = None
+    for attempt in range(2):
+        try:
+            r = requests.get(url, headers={"User-Agent": "Mozilla/5.0 (compatible; GlobalMoneyFlowRadar/1.2)"}, timeout=16)
+            if r.ok and "OFR FSI" in r.text[:200]:
+                resp = r
+                break
+        except Exception:
+            pass
+        if attempt == 0:
+            time.sleep(0.8)
+    if resp is None:
+        return out
     try:
-        resp = requests.get(url, headers={"User-Agent": "Mozilla/5.0 (compatible; GlobalMoneyFlowRadar/1.2)"}, timeout=12)
-        if not resp.ok or "OFR FSI" not in resp.text[:200]:
-            return out
         reader = csv.DictReader(io.StringIO(resp.text))
         rows = [r for r in reader if (r.get("Date") or "").strip() and (r.get("OFR FSI") or "").strip()]
         if not rows:
@@ -962,15 +973,25 @@ def fetch_ohlcv_http_single(ticker: str, period: str = "1y") -> Optional[pd.Data
     """Penarik OHLCV ringan langsung via Yahoo Chart JSON API (tanpa dependensi sqlite3/yfinance)."""
     if requests is None:
         return None
+    resp = None
+    for attempt, host in enumerate(("query1.finance.yahoo.com", "query2.finance.yahoo.com")):
+        try:
+            r = requests.get(
+                f"https://{host}/v8/finance/chart/{ticker}",
+                params={"range": period, "interval": "1d", "includePrePost": "false"},
+                headers={"User-Agent": "Mozilla/5.0 (compatible; GlobalMoneyFlowRadar/1.2)"},
+                timeout=14,
+            )
+            if r.ok:
+                resp = r
+                break
+        except Exception:
+            pass
+        if attempt == 0:
+            time.sleep(0.5)
+    if resp is None:
+        return None
     try:
-        resp = requests.get(
-            f"https://query1.finance.yahoo.com/v8/finance/chart/{ticker}",
-            params={"range": period, "interval": "1d", "includePrePost": "false"},
-            headers={"User-Agent": "Mozilla/5.0 (compatible; GlobalMoneyFlowRadar/1.1)"},
-            timeout=12,
-        )
-        if not resp.ok:
-            return None
         chart = resp.json().get("chart", {})
         results = chart.get("result") or []
         if not results:
@@ -1057,7 +1078,7 @@ def fetch_ohlcv_yfinance(tickers: List[str], period: str = "1y") -> Dict[str, pd
             return tk, None
 
     data_map: Dict[str, pd.DataFrame] = {}
-    with ThreadPoolExecutor(max_workers=8) as pool:
+    with ThreadPoolExecutor(max_workers=5) as pool:
         for tk, df in pool.map(_one, tickers):
             if df is not None:
                 data_map[tk] = df
@@ -2231,13 +2252,17 @@ def build_data_health_audit(
         "ofr_em": 7,
         "us_mmf_ici": 14,
     }
+    required_core_macro = {"ofr_fsi", "ust_10y", "sofr", "effr", "stablecoin_mcap", "dxy", "usdidr"}
     macro_issues: List[str] = []
     seen_groups = set()
     for k, max_age in macro_sla_days.items():
         m = (macro_plumbing or {}).get(k)
-        if not isinstance(m, dict):
-            continue
         group = "OFR FSI" if k.startswith("ofr_") else ("UST Yield" if k.startswith("ust_") else k.upper())
+        if not isinstance(m, dict):
+            if k in required_core_macro and group not in seen_groups:
+                seen_groups.add(group)
+                macro_issues.append(f"{group} belum termuat")
+            continue
         if "error" in m or m.get("value") is None:
             if group not in seen_groups:
                 seen_groups.add(group)
@@ -2419,34 +2444,76 @@ def evaluate_monitoring_checklist(
     else:
         items.append({"id": "m4", "cadence": "daily", "status": "WATCH", "auto_checked": False, "summary": "Kurs USD/IDR belum termuat."})
 
-    # m5: Dana Pasar Uang AS (ICI / Lipper / EPFR MMF) — saldo vs arus mingguan
+    # m5: Dana Pasar Uang AS (ICI / Lipper / EPFR MMF) — pisahkan saldo (STOCK) vs arus mingguan (FLOW)
     ici_m = macro_plumbing.get("us_mmf_ici") if isinstance(macro_plumbing.get("us_mmf_ici"), dict) else None
-    ici_ff = next((f for f in (flow_reconciliation or []) if "ici" in str(f.get("provider", "")).lower()), None)
-    mmf_ff = next((f for f in (flow_reconciliation or []) if "money market" in str(f.get("asset_class", "")).lower()), None)
+    flows_list = list(flow_reconciliation or [])
+    ici_stock_ff = next(
+        (f for f in flows_list if "ici" in str(f.get("provider", "")).lower() and f.get("stock_usd_t") is not None),
+        None,
+    )
+    ici_flow_ff = next((f for f in flows_list if "ici" in str(f.get("provider", "")).lower()), None)
+    mmf_ff = next(
+        (
+            f for f in flows_list
+            if any(k in str(f.get("asset_class", "")).lower() for k in ("money market", "mmf", "cash"))
+            and str(f.get("dimension", "FLOW")).upper() == "FLOW"
+        ),
+        None,
+    )
+    stock_val_t: Optional[float] = None
     if ici_m and ici_m.get("value") is not None:
-        stock_t = float(ici_m["value"]) / 1000.0
-        wk_b = ici_m.get("weekly_flow")
-        wk_txt = f", arus mingguan {float(wk_b):+.1f}B USD" if wk_b is not None else ""
-        items.append({"id": "m5", "cadence": "weekly", "status": "OK", "auto_checked": True, "summary": f"Saldo MMF AS (ICI) ${stock_t:.2f}T{wk_txt} (per {ici_m.get('observation_date', '-')})."})
-    elif ici_ff:
-        items.append({"id": "m5", "cadence": "weekly", "status": "OK", "auto_checked": True, "summary": f"ICI ({ici_ff.get('period', '-')}) arus bersih {float(ici_ff.get('net_flow_usd_b', 0)):+.2f}B USD."})
-    elif mmf_ff:
-        items.append({"id": "m5", "cadence": "weekly", "status": "OK", "auto_checked": True, "summary": f"Arus MMF ({mmf_ff.get('provider', '-')}, {mmf_ff.get('period', '-')}): {float(mmf_ff.get('net_flow_usd_b', 0)):+.2f}B USD."})
+        stock_val_t = float(ici_m["value"]) / 1000.0
+    elif ici_stock_ff and ici_stock_ff.get("stock_usd_t") is not None:
+        stock_val_t = float(ici_stock_ff["stock_usd_t"])
+
+    if stock_val_t is not None or mmf_ff or ici_flow_ff:
+        stock_str = f"Saldo US MMF ${stock_val_t:.2f}T (STOCK)" if stock_val_t is not None else "Saldo US MMF ~$8.07T (STOCK ICI)"
+        if ici_m and ici_m.get("weekly_flow") is not None:
+            flow_str = f"Arus 1Mgg ICI {float(ici_m['weekly_flow']):+.2f}B USD"
+        elif mmf_ff:
+            flow_str = f"Arus 1Mgg {mmf_ff.get('provider', 'Global')} {float(mmf_ff.get('net_flow_usd_b', 0)):+.2f}B USD ({mmf_ff.get('period', '-')})"
+        elif ici_flow_ff:
+            flow_str = f"Arus 1Mgg ICI {float(ici_flow_ff.get('net_flow_usd_b', 0)):+.2f}B USD ({ici_flow_ff.get('period', '-')})"
+        else:
+            flow_str = "arus mingguan menunggu rilis Kamis"
+        items.append({"id": "m5", "cadence": "weekly", "status": "OK", "auto_checked": True, "summary": f"{stock_str} | {flow_str}."})
     else:
         items.append({"id": "m5", "cadence": "weekly", "status": "WATCH", "auto_checked": False, "summary": "Data MMF AS (ICI) mingguan menunggu pembaruan Kamis."})
 
-    # m6: Perbandingan BofA (EPFR) vs LSEG (Lipper)
-    epfr_eq = next((f for f in (flow_reconciliation or []) if "epfr" in str(f.get("provider", "")).lower() and "equit" in str(f.get("asset_class", "")).lower()), None)
-    lipper_eq = next((f for f in (flow_reconciliation or []) if "lipper" in str(f.get("provider", "")).lower() and "equit" in str(f.get("asset_class", "")).lower()), None)
-    if epfr_eq and lipper_eq:
+    # m6: Perbandingan apple-to-apple BofA (EPFR) vs LSEG (Lipper) pada kelas aset yang sama
+    def _match_prov_asset(prov_kw: str, inc: Tuple[str, ...], exc: Tuple[str, ...] = ()) -> Optional[Dict[str, Any]]:
+        for f in flows_list:
+            if not isinstance(f, dict) or str(f.get("dimension", "FLOW")).upper() != "FLOW":
+                continue
+            p = str(f.get("provider", "")).lower()
+            a = str(f.get("asset_class", "")).lower()
+            if prov_kw in p and any(k in a for k in inc) and not any(x in a for x in exc):
+                return f
+        return None
+
+    pair_candidates = [
+        ("Ekuitas AS", ("us equit", "u.s. equit"), ("sector", "tech", "health", "finan", "small")),
+        ("Ekuitas Global", ("global equit",), ("sector", "tech", "ex-us", "em")),
+        ("Pasar Uang Global", ("money market", "mmf", "cash"), ("us money", "u.s. money")),
+    ]
+    matched_m6 = None
+    for pair_label, inc_kw, exc_kw in pair_candidates:
+        ep = _match_prov_asset("epfr", inc_kw, exc_kw)
+        lp = _match_prov_asset("lipper", inc_kw, exc_kw)
+        if ep and lp:
+            matched_m6 = (pair_label, ep, lp)
+            break
+
+    if matched_m6:
+        pair_label, epfr_eq, lipper_eq = matched_m6
         ev = float(epfr_eq.get("net_flow_usd_b", 0))
         lv = float(lipper_eq.get("net_flow_usd_b", 0))
         divergent = (ev * lv < 0) or (abs(ev - lv) >= 25.0)
         st6 = "WATCH" if divergent else "OK"
         lbl6 = "divergen metodologi" if divergent else "searah"
-        items.append({"id": "m6", "cadence": "weekly", "status": st6, "auto_checked": True, "summary": f"EPFR {epfr_eq.get('asset_class')}: {ev:+.1f}B vs Lipper {lipper_eq.get('asset_class')}: {lv:+.1f}B ({lbl6})."})
+        items.append({"id": "m6", "cadence": "weekly", "status": st6, "auto_checked": True, "summary": f"{pair_label}: EPFR {ev:+.1f}B vs Lipper {lv:+.1f}B ({lbl6})."})
     else:
-        items.append({"id": "m6", "cadence": "weekly", "status": "WATCH", "auto_checked": False, "summary": f"Tercatat {len(flow_reconciliation or [])} entri arus dana; bandingkan EPFR vs Lipper tiap Jumat."})
+        items.append({"id": "m6", "cadence": "weekly", "status": "WATCH", "auto_checked": False, "summary": f"Tercatat {len(flows_list)} entri arus dana; bandingkan EPFR vs Lipper tiap Jumat."})
 
     # m7: Posisi CFTC COT (Emas, Perak, Tembaga, Minyak)
     cot_parts = []

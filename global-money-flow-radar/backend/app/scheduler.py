@@ -8,7 +8,7 @@ from apscheduler.schedulers.background import BackgroundScheduler
 
 from app.cache import cache
 from app.config import settings
-from app.database import get_all_flow_overrides, list_fund_flow_entries, save_snapshot
+from app.database import get_all_flow_overrides, get_latest_snapshot_from_db, list_fund_flow_entries, save_snapshot
 from app.firestore_state import get_custom_universe, get_indonesia_macro_override
 from app.radar_engine import (
     INSTRUMENT_UNIVERSE,
@@ -50,6 +50,17 @@ def build_radar_snapshot(base_currency: str = "IDR") -> Dict[str, Any]:
             custom_fund_flows=custom_fund_flows if custom_fund_flows else None,
         )
 
+    # Ambil snapshot sehat terakhir sebagai jaring pengaman carry-forward bila 1-2 API publik timeout sesaat
+    prev_snap = cache.get_json(f"radar:snapshot:{base_ccy}") or get_latest_snapshot_from_db(base_ccy) or {}
+    prev_macro = prev_snap.get("macro_plumbing") if isinstance(prev_snap.get("macro_plumbing"), dict) else {}
+    prev_cot = prev_snap.get("cftc_cot") if isinstance(prev_snap.get("cftc_cot"), dict) else {}
+    prev_tff = prev_snap.get("cftc_tff") if isinstance(prev_snap.get("cftc_tff"), dict) else {}
+    prev_inst_map = {
+        str(x.get("ticker")): x
+        for x in (prev_snap.get("instruments") or [])
+        if isinstance(x, dict) and x.get("ticker") and (x.get("price_action") or {}).get("last_close")
+    }
+
     # LIVE MODE (eksekusi paralel seluruh endpoint publik resmi gratis: US Treasury, NY Fed, OFR FSI, CFTC, DefiLlama, Yahoo)
     from concurrent.futures import ThreadPoolExecutor
 
@@ -64,7 +75,7 @@ def build_radar_snapshot(base_currency: str = "IDR") -> Dict[str, Any]:
         | {m["benchmark"] for m in active_universe if m.get("benchmark")}
         | {"IDR=X", "DX-Y.NYB", "^TNX", "^IRX", "^FVX", "^JKSE"}
     )
-    with ThreadPoolExecutor(max_workers=8) as pool:
+    with ThreadPoolExecutor(max_workers=6) as pool:
         f_treasury = pool.submit(fetch_us_treasury_yield_curve)
         f_nyfed = pool.submit(fetch_nyfed_rates_and_rrp)
         f_ofr = pool.submit(fetch_ofr_fsi)
@@ -83,11 +94,27 @@ def build_radar_snapshot(base_currency: str = "IDR") -> Dict[str, Any]:
         ohlcv = f_ohlcv.result()
         fred = f_fred.result() if f_fred else {}
 
-    usdidr_rate = float(ohlcv["IDR=X"]["Close"].iloc[-1]) if "IDR=X" in ohlcv else 18448.0
+    # Carry-forward CFTC COT & TFF sehat jika 1 pasar mengalami timeout sesaat (tanggal observasi asli tetap dipertahankan!)
+    for k, prev_v in prev_cot.items():
+        cur_v = cot.get(k) if isinstance(cot, dict) else None
+        if isinstance(prev_v, dict) and "error" not in prev_v and (not isinstance(cur_v, dict) or "error" in cur_v):
+            cot[k] = prev_v
+    for k, prev_v in prev_tff.items():
+        cur_v = tff.get(k) if isinstance(tff, dict) else None
+        if isinstance(prev_v, dict) and "error" not in prev_v and (not isinstance(cur_v, dict) or "error" in cur_v):
+            tff[k] = prev_v
+
+    prev_usdidr = (prev_macro.get("usdidr") or {}).get("value") if isinstance(prev_macro.get("usdidr"), dict) else None
+    usdidr_rate = (
+        float(ohlcv["IDR=X"]["Close"].iloc[-1])
+        if "IDR=X" in ohlcv
+        else (float(prev_usdidr) if prev_usdidr else 18448.0)
+    )
     dxy_val = float(ohlcv["DX-Y.NYB"]["Close"].iloc[-1]) if "DX-Y.NYB" in ohlcv else None
 
-    analyzed = [
-        analyze_instrument(
+    analyzed = []
+    for m in active_universe:
+        item = analyze_instrument(
             meta=m,
             df=ohlcv.get(m["ticker"]),
             bench_df=ohlcv.get(m.get("benchmark")),
@@ -96,8 +123,11 @@ def build_radar_snapshot(base_currency: str = "IDR") -> Dict[str, Any]:
             base_currency=base_ccy,
             usdidr_rate=usdidr_rate,
         )
-        for m in active_universe
-    ]
+        # Jika Yahoo sempat 429/timeout sesaat pada 1 ticker, pertahankan snapshot sehat sebelumnya agar kartu tidak kosong
+        if (item.get("price_action") or {}).get("last_close") is None and m["ticker"] in prev_inst_map:
+            analyzed.append(prev_inst_map[m["ticker"]])
+        else:
+            analyzed.append(item)
 
     sbn_fr0103 = calculate_sbn_bond_math(
         series_code="FR0103",
@@ -119,7 +149,13 @@ def build_radar_snapshot(base_currency: str = "IDR") -> Dict[str, Any]:
         for k, v in src.items():
             if isinstance(v, dict) and v.get("value") is not None:
                 macro_plumbing[k] = v
-    macro_plumbing["stablecoin_mcap"] = stablecoins
+    if isinstance(stablecoins, dict) and stablecoins.get("value") is not None:
+        macro_plumbing["stablecoin_mcap"] = stablecoins
+    elif isinstance(prev_macro.get("stablecoin_mcap"), dict) and prev_macro["stablecoin_mcap"].get("value") is not None:
+        macro_plumbing["stablecoin_mcap"] = prev_macro["stablecoin_mcap"]
+    else:
+        macro_plumbing["stablecoin_mcap"] = stablecoins
+
     today_str = date.today().strftime("%Y-%m-%d")
 
     # Fallback LIVE Treasury Yield dari Yahoo (^TNX = 10Y, ^IRX = 3M T-Bill) jika US Treasury CSV tidak merespons
@@ -158,6 +194,11 @@ def build_radar_snapshot(base_currency: str = "IDR") -> Dict[str, Any]:
         ohlcv["IDR=X"].index[-1].strftime("%Y-%m-%d") if "IDR=X" in ohlcv else today_str,
         "https://finance.yahoo.com/quote/IDR=X",
     )
+
+    # Carry-forward seluruh metrik makro sehat sebelumnya (OFR FSI, UST 2Y/30Y, SOFR, dll.) bila API sesaat timeout
+    for k, prev_v in prev_macro.items():
+        if k not in macro_plumbing and isinstance(prev_v, dict) and prev_v.get("value") is not None:
+            macro_plumbing[k] = prev_v
 
     flow_reconciliation = custom_fund_flows if custom_fund_flows else build_default_flow_reconciliation()
     id_macro_override = get_indonesia_macro_override()

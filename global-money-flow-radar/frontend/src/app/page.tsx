@@ -1766,8 +1766,14 @@ export default function HomePage() {
                     </div>
 
                     <div className="surface-card rounded-xl p-3.5 sm:p-4">
-                      <span className="text-xs text-slate-400 block">Arus Asing BEI</span>
-                      <span className="text-base sm:text-lg font-bold font-mono tabular-nums text-rose-400 mt-0.5 block">
+                      <span className="text-xs text-slate-400 block">Arus Asing BEI (All Market)</span>
+                      <span
+                        className={`text-base sm:text-lg font-bold font-mono tabular-nums mt-0.5 block ${
+                          snapshot.indonesia_deep_dive.macro_kpis.net_foreign_1d_idr_b >= 0
+                            ? "text-emerald-400"
+                            : "text-rose-400"
+                        }`}
+                      >
                         {formatIdrBillions(snapshot.indonesia_deep_dive.macro_kpis.net_foreign_1d_idr_b)}
                       </span>
                       <span className="block text-[11px] text-slate-400 mt-0.5 font-mono tabular-nums">
