@@ -40,7 +40,8 @@ export async function calculateBondMath(payload: {
   coupon_rate_pct: number;
   maturity_date: string;
   tax_rate: number;
-  accrued_interest_pct: number;
+  /** null = dihitung otomatis (Act/Act) oleh backend. */
+  accrued_interest_pct: number | null;
   target_yield_bps: number;
   stop_yield_bps: number;
   horizon_months: number;

@@ -11,6 +11,7 @@ import {
   Tooltip,
 } from "chart.js";
 import { cleanTicker, formatFundAssetClassLabel, formatUsdBillions } from "@/lib/format";
+import { momentumCompleteness } from "@/lib/momentum";
 import type { ResolvedTheme } from "@/hooks/useThemePreference";
 import type { FlowReconciliationItem, InstrumentItem } from "@/types/radar";
 
@@ -32,7 +33,7 @@ export function RadarScoresChart({
     const chart = new Chart(canvasRef.current, {
       type: "bar",
       data: {
-        labels: top.map((i) => cleanTicker(i.ticker)),
+        labels: top.map((i) => cleanTicker(i.ticker) + (momentumCompleteness(i)?.isComplete === false ? "*" : "")),
         datasets: [
           {
             label: "Peluang",

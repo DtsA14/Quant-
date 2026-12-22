@@ -412,6 +412,8 @@ FLOW_OVERRIDE_DECAY_DAYS: int = 14
 # P1.1-02: toleransi AI manual vs hitungan Act/Act (poin % dari par); ~3 hari akrual pada kupon 6-7%
 ACCRUED_INTEREST_TOLERANCE_PCT: float = 0.05
 FLOW_OVERRIDE_MAX_AGE_DAYS: int = 21
+# AQ-08: risk_score >= ambang ini menahan verdict BUY menjadi WATCH
+RISK_GATE_THRESHOLD: float = 80.0
 
 
 def utc_today() -> date:
@@ -492,6 +494,27 @@ def flow_override_age(raw_ts: Any, ref_date: date) -> Optional[int]:
         dt = dt.astimezone(timezone.utc)
     age = (ref_date - dt.date()).days
     return age if age >= 0 else None
+
+
+def combine_evidence_dimensions(dimensions: Dict[str, str]) -> str:
+    """
+    AQ-08: Gabungkan empat dimensi bukti (price, technical, flow, liquidity) menjadi evidence_confidence.
+    HIGH bila semua dimensi HIGH; LOW bila ada dimensi LOW atau tiga dimensi lebih yang lemah; selain itu MEDIUM.
+    """
+    levels = list(dimensions.values())
+    weak = sum(1 for lv in levels if lv != "HIGH")
+    if "LOW" in levels or weak >= 3:
+        return "LOW"
+    return "MEDIUM" if weak else "HIGH"
+
+
+def apply_buy_guards(verdict: str, risk_score: Optional[float], confidence: str) -> str:
+    """AQ-08: BUY tidak boleh bertahan saat risiko ekstrem (atau tidak diketahui) maupun bukti LOW."""
+    if not verdict.startswith("BUY"):
+        return verdict
+    if risk_score is None or risk_score >= RISK_GATE_THRESHOLD or confidence == "LOW":
+        return "WATCH"
+    return verdict
 
 
 def reevaluate_carried_forward_metric(
@@ -575,12 +598,22 @@ def reevaluate_carried_forward_instrument(
     pa["data_freshness"] = freshness
     cloned["data_freshness"] = freshness
 
+    dims = scores.get("evidence_dimensions")
+    if isinstance(dims, dict) and dims:
+        dims["price"] = "LOW" if is_stale else "MEDIUM"
+
     if is_stale:
         scores["evidence_confidence"] = "LOW"
         cloned["verdict"] = "WAIT — STALE DATA"
         cloned["alert_status"] = "STALE_DATA"
-    elif scores.get("evidence_confidence") == "HIGH":
-        scores["evidence_confidence"] = "MEDIUM"
+    else:
+        if isinstance(dims, dict) and dims:
+            scores["evidence_confidence"] = combine_evidence_dimensions(dims)
+        elif scores.get("evidence_confidence") == "HIGH":
+            scores["evidence_confidence"] = "MEDIUM"
+        cloned["verdict"] = apply_buy_guards(
+            str(cloned.get("verdict") or ""), scores.get("risk_score"), str(scores.get("evidence_confidence"))
+        )
 
     return cloned
 
@@ -1486,6 +1519,8 @@ def calculate_sbn_bond_math(
     # Pisahkan secara eksplisit rasio 12M total return terhadap instant MTM shock agar tidak menyamarkan horizon
     carry_to_shock_ratio = round(target_total_return_pct / mtm_stop_shock_pct, 2) if mtm_stop_shock_pct > 0 else None
 
+    bond_risk_score = round(clamp(mod_dur * 7.5 + 15.0, 15, 85), 1)
+    bond_risk_gate = bond_risk_score >= RISK_GATE_THRESHOLD
     is_staged_buy = bool(
         rr_instant >= 1.25
         and target_total_return_pct >= 8.0
@@ -1547,11 +1582,19 @@ def calculate_sbn_bond_math(
         "scores": {
             "opportunity_score": 78 if is_staged_buy else 68,
             "momentum_score": 60,
-            "risk_score": round(clamp(mod_dur * 7.5 + 15.0, 15, 85), 1),  # Eksplisit mencerminkan risiko durasi!
+            "risk_score": bond_risk_score,  # Eksplisit mencerminkan risiko durasi!
             "evidence_confidence": "MEDIUM",
+            "risk_gate_triggered": bond_risk_gate,
         },
-        "verdict": "BUY CANDIDATE (STAGED, IDR BASIS)" if is_staged_buy else "WATCH",
+        "verdict": apply_buy_guards(
+            "BUY CANDIDATE (STAGED, IDR BASIS)" if is_staged_buy else "WATCH", bond_risk_score, "MEDIUM"
+        ),
         "warning": "BUKAN CASH EQUIVALENT: Memiliki risiko durasi dan fluktuasi harga mark-to-market."
+        + (
+            f" Skor risiko {bond_risk_score:g} mencapai batas {RISK_GATE_THRESHOLD:g}: verdict BUY ditahan menjadi WATCH."
+            if is_staged_buy and bond_risk_gate
+            else ""
+        )
         + (f" PERIKSA INPUT: {ai_warning}" if ai_warning else ""),
     }
 
@@ -1561,11 +1604,20 @@ def calculate_sbn_bond_math(
 # ==============================================================================
 
 def compute_atr(df: pd.DataFrame, window: int = 14) -> float:
+    """
+    AQ-09: ATR dengan Wilder's smoothing (alpha = 1/window).
+    Nilai awal = rata-rata sederhana `window` True Range pertama (definisi asli Wilder), bukan TR bar pertama,
+    supaya satu bar awal yang ekstrem tidak mendominasi saat histori pendek.
+    """
     high = df["High"]
     low = df["Low"]
     prev_close = df["Close"].shift(1)
     tr = pd.concat([high - low, (high - prev_close).abs(), (low - prev_close).abs()], axis=1).max(axis=1)
-    return float(tr.rolling(window).mean().iloc[-1])
+    tr = tr.dropna()
+    if tr.empty:
+        return float("nan")
+    seeded = pd.concat([pd.Series([tr.iloc[:window].mean()]), tr.iloc[window:]], ignore_index=True)
+    return float(seeded.ewm(alpha=1.0 / window, adjust=False).mean().iloc[-1])
 
 
 def compute_relative_strength(asset_close: pd.Series, bench_close: Optional[pd.Series]) -> Dict[str, Any]:
@@ -1618,20 +1670,25 @@ def compute_relative_strength(asset_close: pd.Series, bench_close: Optional[pd.S
     return out
 
 
+# AQ-01: titik simpul (R:R, skor); skor pada 1.5 / 2.0 / 2.5 / 3.0 sama dengan tabel PRD v1.1
+RR_SCORE_KNOTS: List[Tuple[float, float]] = [
+    (0.0, 0.0),
+    (1.0, 20.0),
+    (1.5, 50.0),
+    (2.0, 75.0),
+    (2.5, 85.0),
+    (3.0, 95.0),
+]
+
+
 def rr_to_score(rr: Optional[float], bucket: str) -> float:
+    """AQ-01: skor R:R kontinu (interpolasi linear antar simpul), tanpa lompatan di batas tier."""
     if bucket == "CAPITAL_PRESERVATION":
         return 85.0
     if rr is None or rr <= 0:
         return 0.0
-    if rr >= 3.0:
-        return 95.0
-    if rr >= 2.5:
-        return 85.0
-    if rr >= 2.0:
-        return 75.0
-    if rr >= 1.5:
-        return 50.0
-    return 20.0
+    xs, ys = zip(*RR_SCORE_KNOTS)
+    return round(float(np.interp(rr, xs, ys)), 1)
 
 
 def _vol_to_risk_score(ann_vol_pct: float) -> float:
@@ -1772,6 +1829,7 @@ def analyze_instrument(
                 "momentum_score": 70.0,
                 "risk_score": risk_score,
                 "evidence_confidence": "HIGH",
+                "risk_gate_triggered": False,
             },
             "formula_breakdown": {
                 "opportunity": f"0.35*Flow({flow_score}) + 0.35*RR(85) + 0.30*Fund({fund_score}) = {opp_score}",
@@ -2005,19 +2063,19 @@ def analyze_instrument(
         bucket != "CAPITAL_PRESERVATION"
         and (not rs.get("benchmark_available") or rs.get("rs_completeness") != "FULL")
     )
-    if is_stale:
-        confidence = "LOW"
-    elif (
-        flow_source_note.startswith("Default netral")
-        or flow_freshness in ("AGING", "STALE", "CARRIED_FORWARD", "UNKNOWN_TIMESTAMP")
-        or liquidity_status == "UNKNOWN"
-        or history_status != "FULL"
-        or rs_incomplete
-        or bdays_old > 1
-    ):
-        confidence = "MEDIUM"
-    else:
-        confidence = "HIGH"
+    evidence_dimensions = {
+        "price": "LOW" if is_stale else ("MEDIUM" if bdays_old > 1 else "HIGH"),
+        # Histori pendek otomatis memangkas horizon RS, jadi keduanya dihitung sebagai satu dimensi
+        "technical": "MEDIUM" if (history_status != "FULL" or rs_incomplete) else "HIGH",
+        "flow": (
+            "MEDIUM"
+            if flow_source_note.startswith("Default netral")
+            or flow_freshness in ("AGING", "STALE", "CARRIED_FORWARD", "UNKNOWN_TIMESTAMP")
+            else "HIGH"
+        ),
+        "liquidity": "MEDIUM" if liquidity_status == "UNKNOWN" else "HIGH",
+    }
+    confidence = combine_evidence_dimensions(evidence_dimensions)
 
     # GATEKEEPER VERDICT (PRD v1.1 §6D)
     if is_stale:
@@ -2037,6 +2095,8 @@ def analyze_instrument(
         verdict = "WATCH"
     else:
         verdict = "WAIT — NO VALID ENTRY"
+    risk_gate_triggered = risk_score >= RISK_GATE_THRESHOLD
+    verdict = apply_buy_guards(verdict, risk_score, confidence)
 
     # FX Carry Simulation (PRD §4B) untuk instrumen berbeda dari base currency
     assumed_carry = float(meta.get("sec_yield_pct", 0.0))
@@ -2097,6 +2157,8 @@ def analyze_instrument(
             "momentum_score": momentum_score,
             "risk_score": risk_score,
             "evidence_confidence": confidence,
+            "evidence_dimensions": evidence_dimensions,
+            "risk_gate_triggered": risk_gate_triggered,
         },
         "formula_breakdown": {
             "opportunity": f"0.35*Flow({flow_score}) + 0.35*RR({rr_score_val}) + 0.30*Fund({fund_score}) = {opportunity_score}",

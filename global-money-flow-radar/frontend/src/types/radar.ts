@@ -56,9 +56,12 @@ export interface InstrumentItem {
     observation_date?: string;
     trading_days_old?: number;
     is_stale: boolean;
+    history_bars?: number;
+    history_status?: "FULL" | "INSUFFICIENT_HISTORY";
+    available_trend_indicators?: string[];
     ema20?: number;
-    sma50?: number;
-    sma200?: number;
+    sma50?: number | null;
+    sma200?: number | null;
     atr14?: number;
     realized_vol_60d_pct?: number;
     adtv_20d?: number | null;
@@ -67,6 +70,7 @@ export interface InstrumentItem {
       rs_60d: number | null;
       rs_120d: number | null;
       rs_composite_score: number;
+      available_horizons?: string[];
     };
   };
   flow_and_positioning: {
@@ -90,6 +94,7 @@ export interface InstrumentItem {
     momentum_score: number | null;
     risk_score: number | null;
     evidence_confidence: "HIGH" | "MEDIUM" | "LOW";
+    risk_gate_triggered?: boolean;
   };
   formula_breakdown?: {
     opportunity?: string;

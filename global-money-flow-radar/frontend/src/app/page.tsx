@@ -88,6 +88,7 @@ import {
   isIndonesianInstrument,
   parseCalendarImpact,
 } from "@/lib/format";
+import { momentumCompleteness } from "@/lib/momentum";
 import { useAIWorkspace } from "@/hooks/useAIWorkspace";
 import { useThemePreference, type ThemePreference } from "@/hooks/useThemePreference";
 import {
@@ -275,7 +276,7 @@ export default function HomePage() {
     coupon_rate_pct: 6.75,
     maturity_date: "2035-07-15",
     tax_rate: 0.1,
-    accrued_interest_pct: 2.87,
+    accrued_interest_pct: null as number | null,
     target_yield_bps: -75,
     stop_yield_bps: 50,
     horizon_months: 12,
@@ -993,6 +994,8 @@ export default function HomePage() {
     }
   };
 
+  const selectedMomentum = selectedInst ? momentumCompleteness(selectedInst) : null;
+
   const verdictBadge = (verdict: string) => {
     if (verdict.startsWith("BUY")) return "bg-emerald-500/15 text-emerald-300 border-emerald-500/30";
     if (verdict.startsWith("WATCH")) return "bg-sky-500/15 text-sky-300 border-sky-500/30";
@@ -1524,6 +1527,11 @@ export default function HomePage() {
                     <span className="text-xs text-slate-400">Skala 0–100 (Risiko lebih rendah lebih aman)</span>
                   </div>
                   <RadarScoresChart instruments={filteredInstruments} theme={resolvedTheme} />
+                  {filteredInstruments.slice(0, 10).some((i) => momentumCompleteness(i)?.isComplete === false) && (
+                    <p className="text-[11px] text-amber-300 mt-2">
+                      * Momentum parsial: riwayat harga atau data pembanding belum lengkap.
+                    </p>
+                  )}
                 </div>
               )}
 
@@ -1539,6 +1547,7 @@ export default function HomePage() {
                     {filteredInstruments.map((inst) => {
                       const live = liveTicks[inst.ticker] || inst.live_tick;
                       const dispPrice = live ? live.price : inst.price_action.last_close;
+                      const momentum = momentumCompleteness(inst);
                       return (
                         <button
                           key={inst.ticker}
@@ -1604,6 +1613,18 @@ export default function HomePage() {
                               </span>
                             </div>
                           </div>
+                          {momentum && (
+                            <p className="text-[11px] text-slate-400">
+                              Momentum{" "}
+                              <span className="font-mono tabular-nums font-semibold text-sky-300">
+                                {inst.scores.momentum_score}
+                              </span>
+                              <span className={momentum.isComplete ? "text-slate-400" : "text-amber-300"}>
+                                {" "}
+                                · {momentum.shortLabel}
+                              </span>
+                            </p>
+                          )}
                         </button>
                       );
                     })}
@@ -1628,6 +1649,7 @@ export default function HomePage() {
                           {filteredInstruments.map((inst) => {
                             const live = liveTicks[inst.ticker] || inst.live_tick;
                             const dispPrice = live ? live.price : inst.price_action.last_close;
+                            const momentum = momentumCompleteness(inst);
                             return (
                               <tr
                                 key={inst.ticker}
@@ -1665,6 +1687,11 @@ export default function HomePage() {
                                   <span className="text-sky-300">{inst.scores.momentum_score ?? "-"}</span>
                                   <span className="text-slate-600 mx-1">/</span>
                                   <span className="text-rose-400">{inst.scores.risk_score ?? "-"}</span>
+                                  {momentum && !momentum.isComplete && (
+                                    <span className="block text-[11px] font-sans text-amber-300 mt-0.5" title={momentum.detail}>
+                                      Momentum {momentum.shortLabel.toLowerCase()}
+                                    </span>
+                                  )}
                                 </td>
                                 <td className="py-3.5 px-4">
                                   <span
@@ -1730,7 +1757,8 @@ export default function HomePage() {
                     <p className="font-semibold text-rose-300 mb-1">Skor Risiko &amp; Pengaman</p>
                     <p>
                       Memperhitungkan volatilitas/durasi, risiko kebijakan &amp; nilai tukar, serta likuiditas. Instrumen
-                      dengan R:R di bawah 1,5 atau data tertunda otomatis ditahan ke status Tunggu.
+                      dengan R:R di bawah 1,5 atau data tertunda otomatis ditahan ke status Tunggu. Skor risiko 80 ke atas
+                      menahan rekomendasi Beli menjadi Pantau.
                     </p>
                   </div>
                 </div>
@@ -2020,8 +2048,14 @@ export default function HomePage() {
                       <input
                         type="number"
                         step="0.01"
-                        value={bondForm.accrued_interest_pct}
-                        onChange={(e) => setBondForm({ ...bondForm, accrued_interest_pct: +e.target.value })}
+                        placeholder="Otomatis"
+                        value={bondForm.accrued_interest_pct ?? ""}
+                        onChange={(e) =>
+                          setBondForm({
+                            ...bondForm,
+                            accrued_interest_pct: e.target.value === "" ? null : +e.target.value,
+                          })
+                        }
                         className="w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-white font-mono"
                       />
                     </label>
@@ -3398,6 +3432,26 @@ export default function HomePage() {
                 {cleanBackendNote(selectedInst.flow_and_positioning.detail)}
               </p>
             </div>
+
+            {selectedMomentum && (
+              <div className="p-4 rounded-xl bg-slate-900/65 border border-slate-800 space-y-1.5">
+                <span className="text-slate-400 font-semibold block">
+                  Skor Momentum{" "}
+                  <span className="font-mono tabular-nums text-sky-300">{selectedInst.scores.momentum_score}</span>
+                  <span className={selectedMomentum.isComplete ? "text-slate-400" : "text-amber-300"}>
+                    {" "}
+                    · {selectedMomentum.shortLabel}
+                  </span>
+                </span>
+                <p className="text-slate-200 leading-relaxed">{selectedMomentum.detail}</p>
+              </div>
+            )}
+
+            {selectedInst.scores.risk_gate_triggered && (
+              <p className="p-4 rounded-xl bg-rose-950/20 border border-rose-500/25 text-rose-200 leading-relaxed">
+                Skor risiko {selectedInst.scores.risk_score} mencapai batas 80, jadi rekomendasi Beli tidak diberikan.
+              </p>
+            )}
 
             {selectedInst.fx_carry_simulation && (
               <div className="p-4 rounded-xl bg-amber-950/20 border border-amber-500/25 space-y-2.5">
