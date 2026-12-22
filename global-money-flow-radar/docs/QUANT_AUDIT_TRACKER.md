@@ -3,11 +3,11 @@
 - **Repository:** `DtsA14/Quant-` (`global-money-flow-radar`)
 - **Branch:** `main`
 - **Audit Date:** 22 Desember 2026
-- **Baseline Commit:** `c91c4cf` → **Latest P0 Commit:** `c57020d` (Backend rev `00025-b4x`, Frontend rev `00029-m64`)
-- **Audit Scope:** Quant Engine (`radar_engine.py`), Scheduler & Carry-Forward (`scheduler.py`), Authentication (`auth.py`), AI Multi-Layer Validator (`ai_validator.py`), Regression Tests (`test_radar_engine.py`, `test_p0_hardening.py`)
+- **Baseline Commit:** `c91c4cf` → **P0:** `c57020d` → **Latest P1 Commit:** `dc055a7` (Backend rev `00026-std`, Frontend rev `00029-m64`)
+- **Audit Scope:** Quant Engine (`radar_engine.py`), Scheduler & Carry-Forward (`scheduler.py`), Authentication (`auth.py`), AI Multi-Layer Validator (`ai_validator.py`), Regression Tests (`test_radar_engine.py`, `test_p0_hardening.py`, `test_p1_quant_math.py`)
 - **Repro Script:** [`docs/repro/wave1_5_repro.py`](./repro/wave1_5_repro.py) (offline-deterministic, zero network calls)
 - **Test Environment:** Python `3.12.16` | `pandas 3.1.2` | Linux
-- **Current Verdict:** **IN PROGRESS — Wave 2 Batch P0 CLOSED (7/7 PASS)** *(P1–P3 masih OPEN; status Decision-Grade menyusul pasca P1+P2)*
+- **Current Verdict:** **IN PROGRESS — Wave 2 Batch P0 (7/7) & Batch P1 (5/5) CLOSED (`4/5` Wave 1.5 Exp PASS, `21/21` unittest OK)** *(tersisa P2 AI Evidence & P3 Refinement)*
 
 ---
 
@@ -93,42 +93,36 @@ Perintah reproduksi (offline, deterministik, dari `global-money-flow-radar/backe
 
 ### Ringkasan Status Baseline vs Target Pasca-Patch
 
-| Eksperimen | Baseline (`c91c4cf`) | Saat Ini (`c57020d` · Pasca-P0) | Target Final (Pasca-P2) |
+| Eksperimen | Baseline (`c91c4cf`) | Saat Ini (`dc055a7` · Pasca-P0+P1) | Target Final (Pasca-P2) |
 | :--- | :---: | :---: | :---: |
 | **Exp 1 — Stale Carry-Forward & Cold Outage** (`QA-09`, `BONUS-02`) | **FAIL** | **PASS** ✅ | **PASS** (0 crash; carry-forward basi → `WAIT — STALE DATA` & `LOW`) |
-| **Exp 2 — Momentum Short-History & RS** (`AQ-02`, `AQ-07`) | **FAIL** | **FAIL** *(P1)* | **PASS** (`sma50/sma200 = None` jika bar kurang; confidence turun) |
-| **Exp 3 — CFTC History & Min-Max vs Percentile** (`QA-10`) | **FAIL** | **FAIL** *(P1)* | **PASS** (`52W/3Y = None` bila `<52`/`<156` minggu; definisi jelas) |
-| **Exp 4 — Bond Math FR0103** (`AQ-04`, `AQ-05`, `AQ-06`, B01–B02) | **FAIL** | **FAIL** *(P1)* | **PASS** (seluruh sub-check YTM, ModDur, Schedule, R:R, Input lulus) |
+| **Exp 2 — Momentum Short-History & RS** (`AQ-02`, `AQ-07`) | **FAIL** | **PASS** ✅ | **PASS** (`sma50/sma200 = None` jika bar kurang; confidence turun) |
+| **Exp 3 — CFTC History & Min-Max vs Percentile** (`QA-10`) | **FAIL** | **PASS** ✅ | **PASS** (`52W/3Y = None` bila `<52`/`<156` minggu; definisi jelas) |
+| **Exp 4 — Bond Math FR0103** (`AQ-04`, `AQ-05`, `AQ-06`, B01–B02) | **FAIL** | **PASS** ✅ | **PASS** (seluruh sub-check YTM, ModDur, Schedule, R:R, Input lulus) |
 | **Exp 5 — AI Evidence Validator** (`AI-01`, `AI-02`, `AI-03`) | **FAIL** | **PARTIAL** *(5A/5C/5D PASS; 5B P2)* | **PASS** (unknown date, numeric mismatch, same-domain tidak lolos `PASS`) |
 
-### Detail Numerik Baseline Wave 1.5
+### Detail Numerik Baseline vs Pasca-Patch Wave 1.5
 
 1. **Exp 1 — Stale Carry-Forward (`QA-09` + `BONUS-02`) — Baseline `FAIL` → Pasca-P0 (`c57020d`) `PASS` ✅**
    - Seed `GLD` fresh `2026-12-10` (`BUY CANDIDATE`, `HIGH`) & `COT GOLD` `2026-11-15`, lalu 5× gagal fetch pada `2026-12-22`:
    - **Baseline (`c91c4cf`):** `GLD` tetap `is_stale=False`, `confidence=HIGH`, `verdict=BUY CANDIDATE` ❌; `COT GOLD` tetap `is_stale=False` ❌; cold `SLV` outage crash `TypeError: NoneType.__format__` ❌.
    - **Pasca-P0 (`c57020d`):** `GLD` turun ke `is_stale=True`, `data_freshness="STALE"`, `confidence="LOW"`, `verdict="WAIT — STALE DATA"` ✅; `COT GOLD` menjadi `is_stale=True` ✅; cold `SLV` outage 0 crash (`m11` menampilkan `Opp N/A`) ✅.
 
-2. **Exp 2 — Momentum Short-History (`AQ-02` + `AQ-07`) — `FAIL` *(Target P1)***
-   - `bars=30`: `ema20=97.98`, `sma50=97.98`, `sma200=97.98` (identik) → `mom=66.7` ❌
-   - `bars=50`: `sma50=95.21`, `sma200=95.21` → `mom=66.7` ❌
-   - `bars=100`: `sma50=95.21`, `sma200=95.21` → `mom=75.0` (sama persis dengan `bars=200`) ❌
-   - `bars=30` + `flow_override`: `confidence=HIGH` (expected `MEDIUM`/`LOW`) ❌
+2. **Exp 2 — Momentum Short-History (`AQ-02` + `AQ-07`) — Baseline `FAIL` → Pasca-P1 (`dc055a7`) `PASS` ✅**
+   - **Baseline (`c91c4cf`):** `bars=30` menyalin `ema20=sma50=sma200=97.98` ❌; `bars=100` menyalin `sma200=sma50` ❌; `bars=30 + flow_override` keluar `confidence=HIGH` ❌.
+   - **Pasca-P1 (`dc055a7`):** `bars=30` → `sma50=None`, `sma200=None`, `history_status="INSUFFICIENT_HISTORY"` ✅; `bars=100` → `sma200=None` ✅; `bars=30 + flow_override` maupun benchmark absen (`AQ-07`) → `confidence="MEDIUM"` ✅.
 
-3. **Exp 3 — CFTC History (`QA-10`) — `FAIL` *(Target P1)***
-   - `n=10` minggu: `mm_52w_index=4.8`, `mm_3y_index=4.8` (expected `None`) ❌
-   - `n=52` minggu: `mm_52w_index=5.0`, `mm_3y_index=5.0` (expected `3y = None`) ❌
-   - `n=156` minggu (dengan 1 outlier ekstrem): Min-Max Index = **`5.0`** vs True Empirical Percentile Rank = **`99.4%`** (bukti divergensi definisi).
+3. **Exp 3 — CFTC History (`QA-10`) — Baseline `FAIL` → Pasca-P1 (`dc055a7`) `PASS` ✅**
+   - **Baseline (`c91c4cf`):** `n=10` menghasilkan `mm_52w=4.8`, `mm_3y=4.8` ❌; `n=52` menghasilkan `mm_3y=5.0` ❌.
+   - **Pasca-P1 (`dc055a7`):** `n=10` → `mm_52w=None`, `mm_3y=None` (`INSUFFICIENT_HISTORY`) ✅; `n=52` → `mm_52w=5.0`, `mm_3y=None` ✅; `n=156` → memisahkan `managed_money_3y_index=5.0` (`MIN_MAX_RANGE_INDEX`) dan `managed_money_3y_percentile=99.4%` ✅.
 
-4. **Exp 4 — Bond Math FR0103 (`AQ-04/05/06`, B01–B02) — `FAIL` *(Target P1, Sub-Check Terpisah)***
+4. **Exp 4 — Bond Math FR0103 (`AQ-04/05/06`, B01–B08) — Baseline `FAIL` → Pasca-P1 (`dc055a7`) `PASS` ✅**
    - **Near-coupon (`2026-12-22`, Exact Act/Act `n=18, w=0.1304, AI=2.9348%` → YTM `8.199%`, ModDur `6.08y`):**
-     - YTM: Actual `8.208%` (`diff = +0.9 bps`) → **`PASS`** terhadap toleransi `< 1 bps` ✅ *(kebetulan tipis dekat tanggal kupon)*
-     - Modified Duration: Actual `6.24y` (`diff = +0.16y`) → **`FAIL`** (toleransi `< 0.02y`) ❌
+     - **Pasca-P1:** `YTM = 8.199%` (`diff = +0.0 bps`) ✅ | `ModDur = 6.08y` (`diff = -0.00y`) ✅ | `coupon_count = 18` (`ACT/ACT_ICMA`) ✅.
    - **Mid-coupon (`2026-10-15`, Exact Act/Act `n=18, w=0.5000, AI=1.6875%` → YTM `8.175%`, ModDur `6.26y`):**
-     - YTM: Actual `8.208%` (`diff = +3.3 bps`) → **`FAIL`** (toleransi `< 1 bps`) ❌
-     - Modified Duration: Actual `6.24y` (`diff = -0.02y`) → **`FAIL`** ❌
-   - **Coupon Schedule:** Pembulatan `n=17` vs `18` kupon aktual → **`FAIL`** ❌
-   - **R:R Horizon:** Mixed-horizon `3.53` (12M carry+capgain / instant shock) vs same-horizon instant `1.35` → **`FAIL`** ❌
-   - **Input Validation:** `B01 (clean_price=0)` crash `ZeroDivisionError` (expected `ValueError`) → **`FAIL`** ❌; `B02 (coupon=-5%)` diterima tanpa error → **`FAIL`** ❌
+     - **Pasca-P1:** `YTM = 8.175%` (`diff = +0.0 bps`) ✅ | `ModDur = 6.26y` (`diff = -0.00y`) ✅.
+   - **R:R Horizon (`AQ-06`):** `risk_reward_ratio = 1.42` (`SAME_HORIZON_INSTANT_SHOCK`, full repricing) dipisahkan tegas dari `carry_to_mtm_shock_ratio = 3.58` & `stop_horizon_total_return_net_pct = +3.47%` ✅.
+   - **Adversarial Input Validation (`B01`–`B08`):** `clean_price=0`, `coupon=-5%`, `settle>=mat`, non-convergence, `AI` melebihi 1 kupon seluruhnya melempar `ValueError`; horizon melebihi maturity di-clamp aman; yield shock ekstrem stabil ✅.
 
 5. **Exp 5 — AI Evidence Validator (`AI-01/02/03`) — `PARTIAL` *(AI-01 CLOSED di P0; AI-02/03 Target P2)***
    - `5A` (`published="fetched"` + 2 URL domain sama `reuters.com` + kutipan harga): Baseline `PASS` ❌ → **Pasca-P0 `QUARANTINE` ✅**
@@ -149,12 +143,12 @@ Perintah reproduksi (offline, deterministik, dari `global-money-flow-radar/backe
 - [x] **`BONUS-01`:** Tambahkan TTL internal berbasis UTC untuk `flow_override` (`>14d` → `MEDIUM`, `>21d` → expired/netral).
 - [x] **`AQ-03`:** Ganti fallback `adtv_20d == 0` dari `crowding_risk = 30.0` menjadi konservatif `65.0` + tandai `liquidity_status = "UNKNOWN"`.
 
-### P1 — Quant Mathematical Correctness
-- [ ] **`AQ-02`:** Hapus substitusi `sma50 = ema20` & `sma200 = sma50`; return `None`, normalisasi bobot indikator tersedia, turunkan confidence.
-- [ ] **`AQ-07`:** Tambahkan `benchmark_available` & `available_horizons` pada RS + penalti confidence jika tidak lengkap.
-- [ ] **`QA-10`:** Wajibkan `>=52` minggu untuk CFTC `52W` dan `>=156` minggu untuk `3Y` (`None` jika kurang + `history_weeks`), luruskan label Min-Max COT Index, dan tambahkan `empirical_percentile` terpisah.
-- [ ] **`AQ-04` & `AQ-05`:** Upgrade `calculate_sbn_bond_math()` ke jadwal kupon aktual Act/Act, dirty-price YTM/Duration/Convexity solver (Newton + bisection fallback), serta validasi adversarial B01–B08.
-- [ ] **`AQ-06`:** Selaraskan horizon R:R Bond Math (tampilkan same-horizon R:R secara eksplisit + pertahankan instant MTM shock terpisah).
+### P1 — Quant Mathematical Correctness *(CLOSED — Commit `dc055a7` · Backend rev `00026-std`)*
+- [x] **`AQ-02`:** Hapus substitusi `sma50 = ema20` & `sma200 = sma50`; return `None`, normalisasi bobot indikator tersedia, turunkan confidence.
+- [x] **`AQ-07`:** Tambahkan `benchmark_available` & `available_horizons` pada RS + penalti confidence jika tidak lengkap.
+- [x] **`QA-10`:** Wajibkan `>=52` minggu untuk CFTC `52W` dan `>=156` minggu untuk `3Y` (`None` jika kurang + `history_weeks`), luruskan label Min-Max COT Index, dan tambahkan `empirical_percentile` terpisah.
+- [x] **`AQ-04` & `AQ-05`:** Upgrade `calculate_sbn_bond_math()` ke jadwal kupon aktual Act/Act, dirty-price YTM/Duration/Convexity solver (bisection terjamin konvergen), serta validasi adversarial B01–B08.
+- [x] **`AQ-06`:** Selaraskan horizon R:R Bond Math (tampilkan same-horizon R:R secara eksplisit + pertahankan instant MTM shock & carry-to-shock terpisah).
 
 ### P2 — Evidence & Corroboration Integrity
 - [ ] **`AI-02`:** Verifikasi deterministik nominal `net_flow_usd_b` di `evidence_quote` (`fund_flow`) dan konteks arus dana/asing pada `flow_override`.
@@ -190,11 +184,11 @@ Setiap patch di Wave 2 **wajib** melewati 5 tahap berikut sebelum status diubah 
 | **AI-01** | P0 | FAIL (Exp 5A/5D) | `c57020d` | `test_ai01_unknown_and_fetched_dates_quarantined` + Exp 5A/5D → `QUARANTINE` | `FETCHED_AT` / `UNKNOWN_DATE` tidak pernah auto-`PASS` | **PASS / CLOSED** |
 | **BONUS-01** | P0 | FAIL (No TTL) | `c57020d` | `test_bonus01_flow_override_ttl_decay_and_expiry` (2d FRESH / 18d AGING→MEDIUM / 30d STALE→neutral) | Live `BBCA.JK` `flow_freshness: FRESH` | **PASS / CLOSED** |
 | **AQ-03** | P0 | FAIL (Fallback 30.0) | `c57020d` | `test_aq03_missing_volume_liquidity_fallback_is_conservative` (`LiqCrowd(65.0)`, `UNKNOWN`, `MEDIUM`) | Live `BBCA.JK` `liquidity_status: VERIFIED` | **PASS / CLOSED** |
-| **AQ-02** | P1 | FAIL (Exp 2) | `pending` | `pending` | `pending` | `OPEN` |
-| **AQ-07** | P1 | FAIL (Exp 2) | `pending` | `pending` | `pending` | `OPEN` |
-| **QA-10** | P1 | FAIL (Exp 3) | `pending` | `pending` | `pending` | `OPEN` |
-| **AQ-04 / AQ-05** | P1 | FAIL (Exp 4 ModDur, Mid-YTM, B01–B02) | `pending` | `pending` | `pending` | `OPEN` |
-| **AQ-06** | P1 | FAIL (Exp 4 R:R) | `pending` | `pending` | `pending` | `OPEN` |
+| **AQ-02** | P1 | FAIL (Exp 2) | `dc055a7` | `test_aq02_short_history_*` + `wave1_5_repro.py` Exp 2 **PASS** | Live `BBCA.JK` (`history_bars: 240`, `FULL`); `<200` bar → `sma200=None`, `MEDIUM` | **PASS / CLOSED** |
+| **AQ-07** | P1 | FAIL (Exp 2) | `dc055a7` | `test_aq07_relative_strength_*` + Exp 2 **PASS** | Live `BBCA.JK` (`benchmark_available: true`, `["20D","60D","120D"]`); missing bench → `MEDIUM` | **PASS / CLOSED** |
+| **QA-10** | P1 | FAIL (Exp 3) | `dc055a7` | `test_qa10_cftc_cot_and_tff_*` + `wave1_5_repro.py` Exp 3 **PASS** | Live `CFTC GOLD` `00026-std` (`160w`, `MIN_MAX_RANGE_INDEX` 31.2 vs `percentile` 50.0%) | **PASS / CLOSED** |
+| **AQ-04 / AQ-05** | P1 | FAIL (Exp 4 ModDur, Mid-YTM, B01–B02) | `dc055a7` | `test_aq04_05_06_*` + `test_bond_math_adversarial_cases_b01_to_b08` + Exp 4 **PASS** | Exact Act/Act benchmark: `diff = 0.0 bps` YTM & `0.00y` ModDur (near & mid-coupon); live `FR0103` `00026-std` (`n=18`, `AI=2.935%`, `YTM=8.199%`, `ModDur=6.08y`) | **PASS / CLOSED** |
+| **AQ-06** | P1 | FAIL (Exp 4 R:R) | `dc055a7` | `test_aq04_05_06_*` + `test_radar_engine.py` **PASS** | Live `FR0103` `00026-std`: `SAME_HORIZON_INSTANT_SHOCK` R:R `1.42` terpisah dari `carry_to_mtm_shock_ratio` `3.58` & 12M stop return `+3.47%` | **PASS / CLOSED** |
 | **AI-02** | P2 | FAIL (Exp 5B) | `pending` | `pending` | `pending` | `OPEN` |
 | **AI-03** | P2 | FAIL (Exp 5A/5B) | `pending` | `pending` | `pending` | `OPEN` |
 | **AI-04** | P2 | OPEN (No URL binding) | `pending` | `pending` | `pending` | `OPEN` |
