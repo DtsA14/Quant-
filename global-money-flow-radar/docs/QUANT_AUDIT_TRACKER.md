@@ -7,7 +7,7 @@
 - **Audit Scope:** Quant Engine (`radar_engine.py`), Scheduler & Carry-Forward (`scheduler.py`), Authentication (`auth.py`), AI Multi-Layer Validator (`ai_validator.py`), Regression Tests (`test_radar_engine.py`, `test_p0_hardening.py`, `test_p1_quant_math.py`)
 - **Repro Script:** [`docs/repro/wave1_5_repro.py`](./repro/wave1_5_repro.py) (offline-deterministic, zero network calls)
 - **Test Environment:** Python `3.12.16` | `pandas 3.1.2` | Linux
-- **Current Verdict:** **IN PROGRESS — P0 & P1 CLOSED; P1.1-01/02/03 & P2 (3/3) lulus di kode (`b26287d`, `5/5` Wave 1.5 Exp PASS, `41/41` unittest OK), belum dideploy** *(tersisa verifikasi live, P1.1-04 & P3)*
+- **Current Verdict:** **IN PROGRESS — P0 & P1 CLOSED; P1.1, P2 & P3 lulus di kode (`b26287d`, `df72668`, `9021da1`; `5/5` Wave 1.5 Exp PASS, `54/54` unittest OK), belum dideploy** *(tersisa verifikasi live, sisa pemecahan `page.tsx`, & temuan baru `NEW-01`)*
 
 ---
 
@@ -150,22 +150,30 @@ Perintah reproduksi (offline, deterministik, dari `global-money-flow-radar/backe
 - [x] **`AQ-04` & `AQ-05`:** Upgrade `calculate_sbn_bond_math()` ke jadwal kupon aktual Act/Act, dirty-price YTM/Duration/Convexity solver (bisection terjamin konvergen), serta validasi adversarial B01–B08.
 - [x] **`AQ-06`:** Selaraskan horizon R:R Bond Math (tampilkan same-horizon R:R secara eksplisit + pertahankan instant MTM shock & carry-to-shock terpisah).
 
-### P1.1 — Residual Verification *(01–03 selesai di kode — Commit `b26287d`, menunggu deploy; 04 belum)*
+### P1.1 — Residual Verification *(Selesai di kode — Commit `b26287d` & `df72668`, menunggu deploy)*
 - [x] **`P1.1-01` (`BONUS-01` Residual — Override Timestamp Kosong/Rusak/Masa Depan):** Saat `updated_at_utc` kosong (`None`/`""`), tidak bisa diparse, atau bertanggal masa depan (`> ref_date`), jangan dianggap `FRESH` — tandai `UNKNOWN_TIMESTAMP` / `AGING`, turunkan `evidence_confidence` maksimal `MEDIUM`, dan tambahkan regression test-nya.
 - [x] **`P1.1-02` (`AQ-04/05` Residual — Benchmark Independen Bond Math & Guard AI Manual):** Verifikasi `calculate_sbn_bond_math()` terhadap benchmark/library obligasi yang benar-benar terpisah (bukan helper duplikat), dan munculkan warning + provenance eksplisit bila `accrued_interest_pct` manual menyimpang di luar toleransi dari `computed_accrued_interest_pct`.
 - [x] **`P1.1-03` (`QA-10` Residual — Guard Urutan Tanggal CFTC):** Sort eksplisit baris CFTC COT & TFF berdasarkan `report_date_as_yyyy_mm_dd DESC` di sisi Python sebelum memakai `series[0]`, agar kebal jika urutan respons Socrata API berubah.
-- [ ] **`P1.1-04` (`AQ-02` UI Clarity — Tampilkan Kelengkapan Indikator Momentum):** Tampilkan status kelengkapan indikator (`available_trend_indicators` / `history_status`) berdampingan dengan angka Momentum Score di UI agar histori pendek (`<200` bar) tidak disalahartikan sebagai konfirmasi lengkap.
+- [x] **`P1.1-04` (`AQ-02` UI Clarity — Tampilkan Kelengkapan Indikator Momentum):** Tampilkan status kelengkapan indikator (`available_trend_indicators` / `history_status`) berdampingan dengan angka Momentum Score di UI agar histori pendek (`<200` bar) tidak disalahartikan sebagai konfirmasi lengkap.
 
 ### P2 — Evidence & Corroboration Integrity *(Selesai di kode — Commit `b26287d`, menunggu deploy)*
 - [x] **`AI-02`:** Verifikasi deterministik nominal `net_flow_usd_b` di `evidence_quote` (`fund_flow`) dan konteks arus dana/asing pada `flow_override`.
 - [x] **`AI-03`:** Terapkan unique root domain sebagai syarat minimum Lapisan A + pemeriksaan 6 dimensi klaim (*instrumen, arah, nominal/mata uang, periode, definisi metrik, independensi sumber primer*).
 - [x] **`AI-04`:** Ikat `corroborating_url` Layer C exact-match ke daftar `indep` + wajibkan structured boolean match checklist sebelum `PROMOTE_PASS`.
 
-### P3 — Model Refinement & Modularization
-- [ ] **`AQ-08`:** Kalibrasi `evidence_confidence` multidimensi & hard risk gate pada Gatekeeper (`risk_score >= 80`).
-- [ ] **`AQ-01`:** Ganti step function `rr_to_score()` ke piecewise linear interpolation halus.
-- [ ] **`AQ-09`:** Migrasi `compute_atr()` ke Wilder's smoothing (`ewm(alpha=1/window, adjust=False)`) + uji gap/outlier.
-- [ ] **`W1-05`:** Modularisasi bertahap `radar_engine.py` & `page.tsx` setelah seluruh regression test P0–P2 hijau.
+### P3 — Model Refinement & Modularization *(Selesai di kode — Commit `df72668` & `9021da1`, menunggu deploy; `W1-05` tahap 1)*
+- [x] **`AQ-08`:** Kalibrasi `evidence_confidence` multidimensi & hard risk gate pada Gatekeeper (`risk_score >= 80`).
+- [x] **`AQ-01`:** Ganti step function `rr_to_score()` ke piecewise linear interpolation halus.
+- [x] **`AQ-09`:** Migrasi `compute_atr()` ke Wilder's smoothing (`ewm(alpha=1/window, adjust=False)`) + uji gap/outlier.
+- [ ] **`W1-05`:** Modularisasi bertahap `radar_engine.py` & `page.tsx` setelah seluruh regression test P0–P2 hijau. *(Tahap 1 selesai: `radar_engine.py` 3.390 → 428 baris + 6 modul; `page.tsx` 3.5rb → 3.252 baris. Sisa: tiap view di `page.tsx`, `ai_validator.py`, `ai_assistant.py`.)*
+
+### Temuan Baru
+- [ ] **`NEW-01` (`BONUS-01` Residual — Umur Override Selalu Diperbarui):** `upsert_flow_override()` selalu menulis `updated_at_utc = now`. Override lama dikirim ulang tiap login (`page.tsx`, sinkronisasi Firestore) dan tiap server start (`_hydrate_auto_applied_on_startup`), sehingga batas umur 14/21 hari praktis tidak pernah tercapai. **Rencana:** bawa timestamp asli dari sumber saat resync/hydrate; tolak timestamp masa depan. Ditemukan lewat pembacaan kode, belum direproduksi.
+
+### Catatan Metodologi P3
+- **`AQ-01`:** Skor pada R:R 1,5 / 2,0 / 2,5 / 3,0 sama dengan tabel PRD v1.1; di antaranya interpolasi linear, di bawah 1,5 menurun ke 20 (R:R 1,0) lalu 0. Ambang gatekeeper (1,5 & 2,0) tidak berubah.
+- **`AQ-08`:** Empat dimensi (`price`, `technical`, `flow`, `liquidity`). `LOW` bila harga stale atau ≥3 dimensi lemah; histori pendek & RS parsial dihitung satu dimensi. `risk_score >= 80`, risiko kosong, atau bukti `LOW` menahan `BUY` menjadi `WATCH`, juga untuk instrumen carry-forward dan kalkulator SBN (SBN tenor ~20 tahun ke atas kini `WATCH`).
+- **`AQ-09`:** Wilder dengan nilai awal rata-rata 14 TR pertama, bukan TR bar pertama seperti `ewm(adjust=False)` polos, agar satu bar awal tidak mendominasi histori pendek. Level stop/target/entry ikut bergeser.
 
 ---
 
@@ -198,11 +206,12 @@ Setiap patch di Wave 2 **wajib** melewati 5 tahap berikut sebelum status diubah 
 | **P1.1-01** | P1.1 | OPEN (Missing/future `updated_at_utc` → FRESH) | `b26287d` | `TestP11FlowOverrideTimestamp` **PASS** | 8 bentuk timestamp tidak valid → `UNKNOWN_TIMESTAMP` / `MEDIUM` | **PASS (kode) / verifikasi live pending** |
 | **P1.1-02** | P1.1 | OPEN (Independent Bond lib + manual AI warning) | `b26287d` | `TestP11BondMath` **PASS** | QuantLib: 48 kasus (AI, YTM, Macaulay, ModDur, Convexity) cocok dalam batas pembulatan output | **PASS (kode) / verifikasi live pending** |
 | **P1.1-03** | P1.1 | OPEN (CFTC explicit `DESC` sort guard) | `b26287d` | `TestP11CftcOrdering` **PASS** | Urutan terbalik & acak → output identik (COT & TFF) | **PASS (kode) / verifikasi live pending** |
-| **P1.1-04** | P1.1 | OPEN (UI momentum completeness label) | `pending` | `pending` | `pending` | `OPEN` |
+| **P1.1-04** | P1.1 | OPEN (UI momentum completeness label) | `df72668` | `tsc` + `next build` **PASS** (tidak ada unit test frontend) | Dicek di browser (iPhone 13 & desktop) dengan snapshot simulasi: kartu, tabel, grafik, panel detail | **PASS (kode) / verifikasi live pending** |
 | **AI-02** | P2 | FAIL (Exp 5B) | `b26287d` | `TestAI02NumericEvidence` + Exp 5B **PASS** | Parser nominal EN/ID/CN offline | **PASS (kode) / verifikasi live pending** |
 | **AI-03** | P2 | FAIL (Exp 5A/5B) | `b26287d` | `TestAI03Corroboration` **PASS** | Tiap dimensi diuji dapat memblokir; judul saja tidak cukup | **PASS (kode) / verifikasi live pending** |
 | **AI-04** | P2 | OPEN (No URL binding) | `b26287d` | `TestAI04LayerCBinding` **PASS** | Judge di-mock; pengecualian wire bursa resmi dihapus | **PASS (kode) / verifikasi live pending** |
-| **AQ-08** | P3 | OPEN | `pending` | `pending` | `pending` | `OPEN` |
-| **AQ-01** | P3 | OPEN (PRD step fn) | `pending` | `pending` | `pending` | `OPEN` |
-| **AQ-09** | P3 | OPEN (SMA ATR) | `pending` | `pending` | `pending` | `OPEN` |
-| **W1-05** | P3 | OPEN (God files) | `pending` | `pending` | `pending` | `OPEN` |
+| **AQ-08** | P3 | OPEN | `df72668` | `TestAQ08ConfidenceAndRiskGate` **PASS** | Termasuk SBN 30 tahun & carry-forward | **PASS (kode) / verifikasi live pending** |
+| **AQ-01** | P3 | OPEN (PRD step fn) | `df72668` | `TestAQ01RRScore` **PASS** | Kontinu & monoton pada R:R 0,01–4,00 | **PASS (kode) / verifikasi live pending** |
+| **AQ-09** | P3 | OPEN (SMA ATR) | `df72668` | `TestAQ09WilderATR` **PASS** | Cocok dengan definisi rekursif; uji gap, outlier, histori pendek. Data sintetis: selisih vs SMA rata-rata 5,5%, maks 16,2% | **PASS (kode) / verifikasi live pending** |
+| **W1-05** | P3 | OPEN (God files) | `9021da1` | `54/54` + Exp 1–5 **PASS** | 51 definisi AST-identik; snapshot demo identik sebelum/sesudah | **TAHAP 1 PASS (kode) / sisa OPEN** |
+| **NEW-01** | P1.1 | OPEN (override TTL refresh saat login/restart) | `pending` | `pending` | `pending` | `OPEN` |
