@@ -7,7 +7,7 @@
 - **Audit Scope:** Quant Engine (`radar_engine.py`), Scheduler & Carry-Forward (`scheduler.py`), Authentication (`auth.py`), AI Multi-Layer Validator (`ai_validator.py`), Regression Tests (`test_radar_engine.py`, `test_p0_hardening.py`, `test_p1_quant_math.py`)
 - **Repro Script:** [`docs/repro/wave1_5_repro.py`](./repro/wave1_5_repro.py) (offline-deterministic, zero network calls)
 - **Test Environment:** Python `3.12.16` | `pandas 3.1.2` | Linux
-- **Current Verdict:** **IN PROGRESS — P0 & P1 CLOSED; P1.1, P2 & P3 lulus di kode (`b26287d`, `df72668`, `9021da1`; `5/5` Wave 1.5 Exp PASS, `80/80` unittest OK), `NEW-02` (`8f17c59`) & `NEW-01` diperbaiki (`60ea2b5`), belum dideploy** *(tersisa verifikasi live & sisa pemecahan `W1-05`)*
+- **Current Verdict:** **IN PROGRESS — P0 & P1 CLOSED; P1.1, P2 & P3 lulus di kode (`b26287d`, `df72668`, `9021da1`; `5/5` Wave 1.5 Exp PASS, `96/96` unittest OK), `NEW-03` (`ffeeedc`), `NEW-02` (`8f17c59`) & `NEW-01` (`60ea2b5`) diperbaiki. Backend live 23 Des 2026 sudah memuat P2, P3 & `NEW-01`; `NEW-02` & `NEW-03` belum dideploy** *(tersisa verifikasi live & sisa pemecahan `W1-05`)*
 
 ---
 
@@ -170,6 +170,14 @@ Perintah reproduksi (offline, deterministik, dari `global-money-flow-radar/backe
 ### Temuan Baru
 - [x] **`NEW-01` (`BONUS-01` Residual — Umur Override Selalu Diperbarui):** `upsert_flow_override()` selalu menulis `updated_at_utc = now`, sehingga login (sinkronisasi Firestore), server start, dan persetujuan karantina membuat data lama tampak `FRESH` dan batas 14/21 hari tidak pernah tercapai. **Perbaikan (`60ea2b5`):** tanggal asli (`updatedAt` / `created_at_utc`) ikut dibawa; saat login & start, data lama tidak menimpa yang lebih baru; tanggal kosong/rusak/masa depan menjadi `UNKNOWN_TIMESTAMP`. *(Selesai di kode, menunggu deploy backend + frontend.)*
 - [x] **`NEW-02` (Arus Asing BEI — Basis Pasar Tercampur):** 1D memakai seluruh pasar (−Rp490,88 M, 22 Des), YTD memakai pasar reguler (−Rp133,13 T; pembanding seluruh pasar −Rp105,97 T per 18 Des). **Perbaikan (`8f17c59`):** `foreign_flow.py` membaca basis dari kutipan sumber; hanya seluruh pasar yang diterima. YTD tanpa keterangan pasar harus wajar terhadap angka terverifikasi sebelumnya (maks. Rp1,5 T per hari bursa, minimal Rp2 T). Data campuran yang sudah tersimpan kembali ke acuan seluruh pasar. *(Selesai di kode, menunggu deploy backend + frontend.)*
+- [x] **`NEW-03` (Validator Menolak Semua Kandidat):** run 23 Des 2026 menolak 24/24 (0 lolos, 0 karantina). Perbaikan di `ffeeedc`, *menunggu deploy backend + frontend*:
+  - **Penyebab:** URL yang ditemukan pencarian bawaan model tidak ada di daftar sitasi, sehingga tanggalnya selalu `FETCHED_AT` (1 keraguan). Kutipan baris tabel seperti `(BBCA) - Rp97,69 miliar` atau sumber `TIER_3` menjadi keraguan kedua, dan 2 keraguan = `REJECT`.
+  - **Tanggal & kutipan:** `source_verify.py` membuka halaman sumber (SSRF guard di tiap redirect, maks. 12 halaman, 14 detik), membaca tanggal terbit, dan mengecek kutipannya. Arah baris tabel diambil dari judul/bagian halaman.
+  - **Aturan 2 keraguan:** tanggal yang tidak terbaca tidak lagi dihitung, kecuali ada pelanggaran nyata. Item tanpa tanggal tetap tidak pernah `PASS` langsung dari Rule Guard (`AI-01` tetap berlaku).
+  - **Penjaga baru:** total kategori/indeks untuk satu ETF (QQQ +$40B), arus sama dari dua penyedia (SoSoValue & Farside −$0,90B), basis pasar arus mingguan BEI, dan sumber berupa halaman depan situs.
+  - **UI:** alasan aturan yang menolak kini ditampilkan, plus label `Disetujui manual` / `Ditolak manual`. Sebelumnya item yang disetujui manual tertulis `Ditolak`.
+  - **Simulasi ulang 24 item asli:** 7 karantina, 17 ditolak (11 di antaranya bersumber halaman depan situs). Isi halaman disimulasikan; pengambilan halaman berita asli belum diuji live.
+  - **Sisa:** data lama tidak dibersihkan otomatis. Override QQQ skor 78 dan entri ganda ETF Bitcoin masih aktif di live.
 
 ### Catatan Metodologi P3
 - **`AQ-01`:** Skor pada R:R 1,5 / 2,0 / 2,5 / 3,0 sama dengan tabel PRD v1.1; di antaranya interpolasi linear, di bawah 1,5 menurun ke 20 (R:R 1,0) lalu 0. Ambang gatekeeper (1,5 & 2,0) tidak berubah.
@@ -217,3 +225,4 @@ Setiap patch di Wave 2 **wajib** melewati 5 tahap berikut sebelum status diubah 
 | **W1-05** | P3 | OPEN (God files) | `9021da1` | `54/54` + Exp 1–5 **PASS** | 51 definisi AST-identik; snapshot demo identik sebelum/sesudah | **TAHAP 1 PASS (kode) / sisa OPEN** |
 | **NEW-01** | P1.1 | FAIL (data 30 hari → `FRESH`) | `60ea2b5` | `test_new01_override_ttl.py` (SQL & JSON store) **PASS** | Test yang sama gagal di kode sebelumnya. Sinkronisasi login di frontend baru lolos `tsc`/build | **PASS (kode) / verifikasi live pending** |
 | **NEW-02** | — | FAIL (1D seluruh pasar vs YTD reguler) | `8f17c59` | `test_foreign_flow_basis.py` **PASS** | Memakai kutipan asli run 23 Des 2026 | **PASS (kode) / verifikasi live pending** |
+| **NEW-03** | — | FAIL (24/24 ditolak, run 23 Des 2026) | `ffeeedc` | `test_new03_source_verify.py` (16 test) **PASS** | Simulasi ulang 24 item asli: 7 karantina, 17 ditolak; UI dicek di iPhone 13 (emulasi) dengan data live | **PASS (kode) / verifikasi live pending** |
