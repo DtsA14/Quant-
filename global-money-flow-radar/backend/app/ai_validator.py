@@ -33,6 +33,7 @@ from app.evidence_claims import (
     is_syndicated_copy,
     source_origin,
 )
+from app.foreign_flow import ALL_MARKET, market_basis, resolve_foreign_flow, ytd_basis_ok
 from app.radar_engine import IDX_HSC_BLACKLIST
 
 HSC_BLACKLIST_SET = {x["ticker"].upper() for x in IDX_HSC_BLACKLIST}
@@ -1179,12 +1180,14 @@ def validate_indonesia_macro_update(
     macro_obj: Optional[Dict[str, Any]],
     citations: List[Dict[str, Any]],
     max_age_days: int = 10,
+    stored: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """
     Validasi deterministik ketat untuk update agregat Makro Indonesia (BEI Net Foreign 1D/YTD, BI-Rate, SBN 10Y, Cadeva):
     - Wajib ada evidence_quote berangka & sumber kredibel (TIER_1/TIER_2 atau sitasi terkonfirmasi)
     - Batas kewajaran satuan (mencegah salah baca Miliar vs Triliun)
     - Tanggal observasi valid & tidak basi (> max_age_days hari).
+    - Arus asing 1D & YTD hanya diterima bila basisnya seluruh pasar (bukan pasar reguler saja).
     """
     if not isinstance(macro_obj, dict):
         return {"valid": False, "patch": {}, "reason": "Kosong"}
@@ -1236,14 +1239,39 @@ def validate_indonesia_macro_update(
         if lo <= fval <= hi:
             patch[field] = round(fval, 2)
 
-    if not patch:
-        return {"valid": False, "patch": {}, "reason": "Tidak ada angka makro RI dalam batas kewajaran."}
+    notes: List[str] = []
+    prev = resolve_foreign_flow(stored)
+    if "net_foreign_1d_idr_b" in patch:
+        basis = market_basis(quote, patch["net_foreign_1d_idr_b"] * 1e9)
+        if basis != ALL_MARKET or as_of_raw < prev["net_foreign_obs_date"]:
+            notes.append(f"Arus asing 1D diabaikan (basis {basis}, tanggal {as_of_raw}).")
+            del patch["net_foreign_1d_idr_b"]
+        else:
+            patch["net_foreign_1d_market"] = ALL_MARKET
+            patch["net_foreign_1d_as_of"] = as_of_raw
+    if "net_foreign_ytd_idr_t" in patch:
+        ytd_quote = str(macro_obj.get("net_foreign_ytd_quote") or quote).strip()
+        ytd_date = str(macro_obj.get("net_foreign_ytd_as_of") or "").strip()[:10]
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", ytd_date) or ytd_date > as_of_raw:
+            ytd_date = as_of_raw
+        prev_ytd = (prev["net_foreign_ytd_idr_t"], prev["net_foreign_ytd_obs_date"])
+        if ytd_date < prev_ytd[1] or not ytd_basis_ok(patch["net_foreign_ytd_idr_t"], ytd_quote, ytd_date, prev_ytd):
+            notes.append(f"Arus asing YTD {patch['net_foreign_ytd_idr_t']}T diabaikan (bukan/belum terbukti seluruh pasar, atau lebih lama).")
+            del patch["net_foreign_ytd_idr_t"]
+        else:
+            patch["net_foreign_ytd_market"] = ALL_MARKET
+            patch["net_foreign_ytd_as_of"] = ytd_date
+            patch["net_foreign_ytd_quote"] = ytd_quote[:400]
+
+    metric_count = sum(1 for field in bounds if field in patch)
+    if not metric_count:
+        return {"valid": False, "patch": {}, "reason": " ".join(notes) or "Tidak ada angka makro RI dalam batas kewajaran."}
 
     patch["as_of_date"] = as_of_raw
     patch["source_url"] = src_url[:300] if src_url else (citations[0]["url"][:300] if citations else "")
-    patch["evidence_quote"] = quote[:240]
+    patch["evidence_quote"] = quote[:400]
     patch["source_tier"] = tier
-    return {"valid": True, "patch": patch, "reason": f"Terverifikasi ({tier}, {len(patch) - 4} metrik)."}
+    return {"valid": True, "patch": patch, "reason": " ".join([f"Terverifikasi ({tier}, {metric_count} metrik).", *notes])}
 
 
 def run_validated_auto_pipeline(
@@ -1259,6 +1287,7 @@ def run_validated_auto_pipeline(
     enable_web_search: bool = True,
     extra_universe_tickers: Optional[List[str]] = None,
     dismissed_tickers: Optional[List[str]] = None,
+    stored_indonesia_macro: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """
     Menjalankan pipeline otomatis 3 lapis (jadwal pagi 07:53 WIB):
@@ -1333,7 +1362,9 @@ def run_validated_auto_pipeline(
             raw_asset_suggestions.append(sg)
 
         if ext.get("indonesia_macro") and apply_indonesia_macro_fn is not None:
-            id_check = validate_indonesia_macro_update(ext.get("indonesia_macro"), citations)
+            id_check = validate_indonesia_macro_update(
+                ext.get("indonesia_macro"), citations, stored=stored_indonesia_macro
+            )
             if id_check.get("valid") and id_check.get("patch"):
                 apply_indonesia_macro_fn(id_check["patch"])
                 applied_indonesia_macro = id_check["patch"]

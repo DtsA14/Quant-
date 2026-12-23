@@ -618,6 +618,11 @@ def update_indonesia_macro_override(patch: Dict[str, Any]) -> Dict[str, Any]:
         "source_url",
         "evidence_quote",
         "source_tier",
+        "net_foreign_1d_market",
+        "net_foreign_1d_as_of",
+        "net_foreign_ytd_market",
+        "net_foreign_ytd_as_of",
+        "net_foreign_ytd_quote",
     ):
         val = patch.get(k)
         if val is not None and val != "":

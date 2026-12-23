@@ -181,6 +181,8 @@ export interface IndonesiaDeepDive {
     ihsg_obs_date?: string;
     net_foreign_1d_idr_b: number;
     net_foreign_ytd_idr_t: number;
+    net_foreign_obs_date?: string;
+    net_foreign_ytd_obs_date?: string;
     bi_rate_pct: number;
     sbn_10y_yield_pct: number;
     fx_reserves_usd_b: number;

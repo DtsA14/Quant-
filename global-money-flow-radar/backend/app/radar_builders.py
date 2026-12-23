@@ -7,6 +7,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import pandas as pd
 
+from app.foreign_flow import BASELINE_1D_IDR_B, BASELINE_YTD_IDR_T, resolve_foreign_flow
 from app.radar_freshness import (
     MACRO_SLA_DAYS,
 )
@@ -171,8 +172,8 @@ def build_matrix_4d(
 
     # 3. Indonesia Equity Net Foreign Flow (dinamis dari indonesia_deep_dive.macro_kpis)
     id_kpis = (indonesia_deep_dive or {}).get("macro_kpis") or {}
-    id_f1d = id_kpis.get("net_foreign_1d_idr_b", -315.22)
-    id_fytd = id_kpis.get("net_foreign_ytd_idr_t", -105.97)
+    id_f1d = id_kpis.get("net_foreign_1d_idr_b", BASELINE_1D_IDR_B)
+    id_fytd = id_kpis.get("net_foreign_ytd_idr_t", BASELINE_YTD_IDR_T)
     id_obs = id_kpis.get("net_foreign_obs_date") or id_kpis.get("ihsg_obs_date") or ""
     id_obs_lbl = f" ({id_obs})" if id_obs else ""
     id_ihsg = id_kpis.get("ihsg_close")
@@ -338,9 +339,7 @@ def build_indonesia_deep_dive(
             "ihsg_1d_pct": ihsg_1d_pct,
             "ihsg_ytd_pct": ihsg_ytd_pct,
             "ihsg_obs_date": ihsg_obs_date,
-            "net_foreign_1d_idr_b": _pick_num("net_foreign_1d_idr_b", -315.22),
-            "net_foreign_ytd_idr_t": _pick_num("net_foreign_ytd_idr_t", -105.97),
-            "net_foreign_obs_date": str(ov_id.get("as_of_date") or "2026-12-18"),
+            **resolve_foreign_flow(ov_id),
             "bi_rate_pct": _pick_num("bi_rate_pct", 6.25),
             "sbn_10y_yield_pct": _pick_num("sbn_10y_yield_pct", 8.19),
             "fx_reserves_usd_b": _pick_num("fx_reserves_usd_b", 147.9),
@@ -726,7 +725,7 @@ def evaluate_monitoring_checklist(
             st3 = "WATCH"
         else:
             st3 = "OK"
-        items.append({"id": "m3", "cadence": "daily", "status": st3, "auto_checked": True, "summary": f"Asing BEI {f1d_str}{fytd_str} | Radar 20D: {idx_pos} positif, {idx_neg} negatif."})
+        items.append({"id": "m3", "cadence": "daily", "status": st3, "auto_checked": True, "summary": f"Asing BEI (seluruh pasar) {f1d_str}{fytd_str} | Radar 20D: {idx_pos} positif, {idx_neg} negatif."})
     else:
         items.append({"id": "m3", "cadence": "daily", "status": "WATCH", "auto_checked": False, "summary": "Arus asing BEI belum terkonfirmasi pada snapshot."})
 

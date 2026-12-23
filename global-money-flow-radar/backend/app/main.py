@@ -40,6 +40,7 @@ from app.firestore_state import (
     dismiss_suggested_bei_ticker,
     get_custom_universe,
     get_dismissed_bei_tickers,
+    get_indonesia_macro_override,
     get_push_subscriptions,
     load_auto_state,
     prune_push_subscriptions,
@@ -432,6 +433,7 @@ def trigger_ai_auto_pipeline(
             enable_web_search=req.enable_web_search,
             extra_universe_tickers=custom_tickers,
             dismissed_tickers=dismissed_tickers,
+            stored_indonesia_macro=get_indonesia_macro_override(),
         )
         fresh_snapshot = run_res.pop("fresh_snapshot", None) or {}
         persisted = record_auto_pipeline_run(run_res)

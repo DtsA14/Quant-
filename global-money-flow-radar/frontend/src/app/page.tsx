@@ -1694,7 +1694,7 @@ export default function HomePage() {
                     </div>
 
                     <div className="surface-card rounded-xl p-3.5 sm:p-4">
-                      <span className="text-xs text-slate-400 block">Arus Asing BEI (All Market)</span>
+                      <span className="text-xs text-slate-400 block">Arus Asing BEI (Seluruh Pasar)</span>
                       <span
                         className={`text-base sm:text-lg font-bold font-mono tabular-nums mt-0.5 block ${
                           snapshot.indonesia_deep_dive.macro_kpis.net_foreign_1d_idr_b >= 0
@@ -1707,6 +1707,12 @@ export default function HomePage() {
                       <span className="block text-[11px] text-slate-400 mt-0.5 font-mono tabular-nums">
                         YTD {formatIdrTrillions(snapshot.indonesia_deep_dive.macro_kpis.net_foreign_ytd_idr_t)}
                       </span>
+                      {snapshot.indonesia_deep_dive.macro_kpis.net_foreign_ytd_obs_date && (
+                        <span className="block text-[11px] text-slate-400 mt-0.5">
+                          1 hari: {formatShortDate(snapshot.indonesia_deep_dive.macro_kpis.net_foreign_obs_date)} · YTD s.d.{" "}
+                          {formatShortDate(snapshot.indonesia_deep_dive.macro_kpis.net_foreign_ytd_obs_date)}
+                        </span>
+                      )}
                     </div>
 
                     <div className="surface-card rounded-xl p-3.5 sm:p-4">
