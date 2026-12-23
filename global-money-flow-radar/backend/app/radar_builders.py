@@ -236,20 +236,28 @@ def build_matrix_4d(
 
 def _ihsg_previous_close(jkse_df: pd.DataFrame, closes: pd.Series, idx_dates: Iterable[str] = ()) -> Tuple[Optional[float], Optional[str]]:
     """
-    NEW-10: penutupan sebelumnya + tanggal bar pembandingnya. Yahoo kadang tidak punya bar kemarin, sehingga bar kedua
-    dari akhir ternyata penutupan 2 hari lalu dan arah perubahan 1 hari bisa terbalik.
+    NEW-10: penutupan sebelumnya + tanggalnya. Yahoo kadang tidak punya bar harian kemarin, sehingga bar kedua dari akhir
+    ternyata penutupan 2 hari lalu dan arah perubahan 1 hari bisa terbalik. Field "previousClose" Yahoo ikut basi pada
+    kasus ini, jadi hari yang hilang diisi dari candle 1 jam, dan hanya bila candle itu cocok dengan kedua bar yang ada.
     """
-    prev_date, last_date = closes.index[-2], closes.index[-1]
-    bar_close, bar_date = float(closes.iloc[-2]), prev_date.strftime("%Y-%m-%d")
-    if len(pd.bdate_range(prev_date, last_date)) <= 2:
+    bar_date, last_date = (d.strftime("%Y-%m-%d") for d in closes.index[-2:])
+    bar_close, last_close = float(closes.iloc[-2]), float(closes.iloc[-1])
+    if len(pd.bdate_range(bar_date, last_date)) <= 2:
         return bar_close, bar_date
-    official = jkse_df.attrs.get("previous_close")
-    if official and abs(official / bar_close - 1.0) > 5e-6:
-        return float(official), None
-    known = set(jkse_df.attrs.get("null_dates") or ()) | set(idx_dates)
-    if any(bar_date < d < last_date.strftime("%Y-%m-%d") for d in known):
-        return None, None  # bursa buka tetapi bar IHSG-nya hilang: lebih baik kosong daripada salah
-    return bar_close, bar_date
+    intraday = jkse_df.attrs.get("intraday_closes")
+    if not intraday:
+        return None, None  # libur bursa atau bar hilang tidak bisa dibedakan: lebih baik kosong daripada salah
+    missing = {d for d in {*intraday, *(jkse_df.attrs.get("null_dates") or ()), *idx_dates} if bar_date < d < last_date}
+    if not missing:
+        return bar_close, bar_date
+
+    def matches(day: str, close: float) -> bool:
+        return day in intraday and abs(intraday[day] / close - 1.0) <= 5e-5
+
+    day = max(missing)
+    if day in intraday and matches(bar_date, bar_close) and matches(last_date, last_close):
+        return intraday[day], day
+    return None, None
 
 
 def build_indonesia_deep_dive(

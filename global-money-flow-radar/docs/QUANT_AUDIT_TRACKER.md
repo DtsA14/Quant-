@@ -7,7 +7,7 @@
 - **Audit Scope:** Quant Engine (`radar_engine.py`), Scheduler & Carry-Forward (`scheduler.py`), Authentication (`auth.py`), AI Multi-Layer Validator (`ai_validator.py`), Regression Tests (`test_radar_engine.py`, `test_p0_hardening.py`, `test_p1_quant_math.py`)
 - **Repro Script:** [`docs/repro/wave1_5_repro.py`](./repro/wave1_5_repro.py) (offline-deterministic, zero network calls)
 - **Test Environment:** Python `3.12.16` | `pandas 3.1.2` | Linux
-- **Current Verdict:** **IN PROGRESS — live: backend `global-money-flow-api-00030-p77`, frontend `global-money-flow-radar-00030-cmk`. Kode terbaru `75c27e6`: `111/111` unittest & `5/5` Wave 1.5 Exp PASS. P0, P1, P1.1, P2, `AQ-08`, `NEW-01` s.d. `NEW-04` CLOSED** *(tersisa: deploy & cek live `NEW-05` s.d. `NEW-10`, cek angka `AQ-01/09`, dan sisa pemecahan `W1-05`)*
+- **Current Verdict:** **IN PROGRESS — live: backend `global-money-flow-api-00031-6dc`, frontend `global-money-flow-radar-00031-rm6` (`d20ff10`). Kode terbaru `75c27e6`: `112/112` unittest & `5/5` Wave 1.5 Exp PASS. P0, P1, P1.1, P2, `AQ-08`, `NEW-01` s.d. `NEW-04` CLOSED** *(tersisa: deploy & cek live `NEW-05` s.d. `NEW-10`, cek angka `AQ-01/09`, dan sisa pemecahan `W1-05`)*
 
 ---
 
@@ -184,7 +184,7 @@ Perintah reproduksi (offline, deterministik, dari `global-money-flow-radar/backe
 - [x] **`NEW-07` (Arah kutipan kalah oleh judul):** `BMRI` (paling banyak dibeli) terbaca OUT dari judul "asing net sell". **Perbaikan:** Arah di kutipan selalu menang; "dibeli/dijual bersih" dikenali. *(kode `75c27e6`, menunggu deploy)*
 - [x] **`NEW-08` (Duplikat beda nama):** "Global Bonds" −2,22 & emas 0,71 masuk antrean lagi walau sudah tersimpan. **Perbaikan:** Ulangan periode sama dilewati (`skipped_duplicates`); angka sama tetapi periode beda → karantina dengan peringatan. *(kode `75c27e6`, menunggu deploy)*
 - [x] **`NEW-09` (Klaim AI Brief):** Arah kurs terbalik; "IHSG +22%" dari judul berita tanpa periode. **Perbaikan:** Aturan arah kurs di prompt (kepatuhan model belum terbukti); persentase IHSG yang tidak cocok snapshot dibuang oleh kode. *(kode `75c27e6`, menunggu deploy)*
-- [x] **`NEW-10` (IHSG 1 hari terbalik):** −0,05%, seharusnya +0,05% (5.186,45 → 5.189,20). Angkanya cocok dengan pembanding 21 Des (5.191,83), jadi bar 22 Des diduga hilang di Yahoo. **Perbaikan:** Bila ada celah hari kerja: pakai penutupan resmi Yahoo, atau kosong bila tidak pasti; kartu menampilkan tanggal pembanding. *(kode `75c27e6`, menunggu deploy)*
+- [x] **`NEW-10` (IHSG 1 hari terbalik):** −0,05%, seharusnya +0,05% (5.186,45 → 5.189,20). Angkanya cocok dengan pembanding 21 Des (5.191,83), jadi bar 22 Des diduga hilang di Yahoo. **Perbaikan:** Bila ada celah hari kerja: hari yang hilang diisi dari candle 1 jam, hanya bila cocok dengan dua bar harian yang ada; selain itu kosong. Percobaan pertama (`75c27e6`, `previousClose` Yahoo) GAGAL di live `00031-6dc`: −0,04% karena field itu ikut basi. *(kode `75c27e6`, menunggu deploy)*
 
 ### Catatan Metodologi P3
 - **`AQ-01`:** Skor pada R:R 1,5 / 2,0 / 2,5 / 3,0 sama dengan tabel PRD v1.1; di antaranya interpolasi linear, di bawah 1,5 menurun ke 20 (R:R 1,0) lalu 0. Ambang gatekeeper (1,5 & 2,0) tidak berubah.
@@ -239,4 +239,4 @@ Setiap patch di Wave 2 **wajib** melewati 5 tahap berikut sebelum status diubah 
 | **NEW-07** | — | FAIL (live 23 Des 2026) | `75c27e6` | `test_run_23dec_fixes.py` **PASS** | Arah di kutipan selalu menang; "dibeli/dijual bersih" dikenali | **PASS (kode) / verifikasi live pending** |
 | **NEW-08** | — | FAIL (live 23 Des 2026) | `75c27e6` | `test_run_23dec_fixes.py` **PASS** | Ulangan periode sama dilewati (`skipped_duplicates`); angka sama tetapi periode beda → karantina dengan peringatan | **PASS (kode) / verifikasi live pending** |
 | **NEW-09** | — | FAIL (live 23 Des 2026) | `75c27e6` | `test_run_23dec_fixes.py` **PASS** | Aturan arah kurs di prompt (kepatuhan model belum terbukti); persentase IHSG yang tidak cocok snapshot dibuang oleh kode | **PASS (kode) / verifikasi live pending** |
-| **NEW-10** | — | FAIL (live 23 Des 2026) | `75c27e6` | `test_run_23dec_fixes.py` **PASS** | Bila ada celah hari kerja: pakai penutupan resmi Yahoo, atau kosong bila tidak pasti; kartu menampilkan tanggal pembanding | **PASS (kode) / verifikasi live pending** |
+| **NEW-10** | — | FAIL (live 23 Des 2026) | `75c27e6` | `test_run_23dec_fixes.py` **PASS** | Bila ada celah hari kerja: hari yang hilang diisi dari candle 1 jam, hanya bila cocok dengan dua bar harian yang ada; selain itu kosong. Percobaan pertama (`75c27e6`, `previousClose` Yahoo) GAGAL di live `00031-6dc`: −0,04% karena field itu ikut basi | **PASS (kode) / verifikasi live pending** |

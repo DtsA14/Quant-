@@ -17,7 +17,7 @@ from app.ai_assistant import _drop_unmatched_ihsg_claims
 from app.ai_validator import _has_hard_integrity_error, run_validated_auto_pipeline
 from app.evidence_claims import is_duplicate_fund_flow, same_period
 from app.radar_builders import build_indonesia_deep_dive
-from app.radar_fetchers import has_weekday_gap
+from app.radar_fetchers import fetch_intraday_daily_closes, has_weekday_gap
 
 STAMP = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -145,15 +145,32 @@ class TestNew10IhsgDaily(unittest.TestCase):
 
     GAP = (["2025-12-30", "2026-12-21", "2026-12-23"], [8646.94, 5191.83, 5189.20])
 
-    def test_missing_bar_uses_official_previous_close(self):
-        self.assertEqual(self.kpis(*self.GAP, {"previous_close": 5186.45})["ihsg_1d_pct"], 0.05)
+    HOURLY = {"2026-12-21": 5191.83, "2026-12-22": 5186.45, "2026-12-23": 5189.20}
 
-    def test_missing_bar_without_official_close_is_blank(self):
-        self.assertIsNone(self.kpis(*self.GAP, {"null_dates": ["2026-12-22"]})["ihsg_1d_pct"])
-        self.assertIsNone(self.kpis(*self.GAP, {"previous_close": 5191.83}, {"2026-12-22"})["ihsg_1d_pct"])
+    def test_missing_bar_filled_from_hourly_candles(self):
+        k = self.kpis(*self.GAP, {"intraday_closes": self.HOURLY})
+        self.assertEqual((k["ihsg_1d_pct"], k["ihsg_prev_obs_date"]), (0.05, "2026-12-22"))
+
+    def test_blank_when_hourly_data_is_unproven(self):
+        for attrs, idx in [
+            ({}, ()),  # candle 1 jam gagal diambil
+            ({"previous_close": 5191.49}, ()),  # field Yahoo yang basi (live 23 Des) tidak boleh dipakai lagi
+            ({"intraday_closes": {**self.HOURLY, "2026-12-23": 5150.0}}, ()),  # tidak cocok dengan bar harian
+            ({"intraday_closes": {k: v for k, v in self.HOURLY.items() if k != "2026-12-22"}}, {"2026-12-22"}),
+            ({"intraday_closes": {"2026-12-23": 5189.2}, "null_dates": ["2026-12-22"]}, ()),
+        ]:
+            self.assertIsNone(self.kpis(*self.GAP, attrs, idx)["ihsg_1d_pct"], attrs)
+
+    def test_hourly_parser_keeps_last_price_per_local_day(self):
+        base = int(datetime(2026, 12, 22, 2, tzinfo=timezone.utc).timestamp())
+        payload = {"chart": {"result": [{"meta": {"gmtoffset": 25200}, "timestamp": [base, base + 21600, base + 25200],
+                                         "indicators": {"quote": [{"close": [5193.0, 5186.45, None]}]}}]}}
+        with patch("app.radar_fetchers.requests") as req:
+            req.get.return_value.json.return_value = payload
+            self.assertEqual(fetch_intraday_daily_closes("^JKSE"), {"2026-12-22": 5186.45})
 
     def test_holiday_and_weekend_use_last_bar(self):
-        k = self.kpis(["2026-12-21", "2026-12-23"], [100.0, 101.0], {"previous_close": 100.0})
+        k = self.kpis(["2026-12-21", "2026-12-23"], [100.0, 101.0], {"intraday_closes": {"2026-12-21": 100.0, "2026-12-23": 101.0}})
         self.assertEqual((k["ihsg_1d_pct"], k["ihsg_prev_obs_date"]), (1.0, "2026-12-21"))
         self.assertEqual(self.kpis(["2026-12-18", "2026-12-21"], [100.0, 99.0])["ihsg_1d_pct"], -1.0)
         self.assertFalse(has_weekday_gap(pd.Timestamp("2026-12-18"), pd.Timestamp("2026-12-21")))

@@ -720,20 +720,25 @@ def fetch_ohlcv_http_single(ticker: str, period: str = "1y") -> Optional[pd.Data
         return None
 
 
-def fetch_previous_close(ticker: str) -> Optional[float]:
-    """Penutupan hari bursa sebelumnya menurut Yahoo. Hanya pada range=1d `chartPreviousClose` berarti hari sebelumnya."""
+def fetch_intraday_daily_closes(ticker: str) -> Optional[Dict[str, float]]:
+    """Harga terakhir per tanggal bursa dari candle 1 jam (5 hari terakhir), untuk mengisi bar harian yang hilang."""
     if requests is None:
         return None
     try:
         r = requests.get(
             f"https://query1.finance.yahoo.com/v8/finance/chart/{ticker}",
-            params={"range": "1d", "interval": "1d"},
+            params={"range": "5d", "interval": "60m", "includePrePost": "false"},
             headers={"User-Agent": "Mozilla/5.0 (compatible; GlobalMoneyFlowRadar/1.2)"},
             timeout=8,
         )
-        meta = r.json()["chart"]["result"][0]["meta"]
-        val = float(meta.get("previousClose") or meta.get("chartPreviousClose") or 0.0)
-        return val if val > 0 else None
+        res = r.json()["chart"]["result"][0]
+        gmtoff = int((res.get("meta") or {}).get("gmtoffset") or 0)
+        closes = res["indicators"]["quote"][0]["close"]
+        out: Dict[str, float] = {}
+        for ts, close in sorted(zip(res["timestamp"], closes), key=lambda x: x[0]):
+            if close is not None and float(close) > 0:
+                out[datetime.fromtimestamp(int(ts) + gmtoff, timezone.utc).strftime("%Y-%m-%d")] = float(close)
+        return out or None
     except Exception:
         return None
 
@@ -747,7 +752,7 @@ def fetch_ohlcv_yfinance(tickers: List[str], period: str = "1y") -> Dict[str, pd
         df = fetch_ohlcv_http_single(tk, period=eff_period)
         if df is not None:
             if tk == "^JKSE" and has_weekday_gap(df.index[-2], df.index[-1]):
-                df.attrs["previous_close"] = fetch_previous_close(tk)
+                df.attrs["intraday_closes"] = fetch_intraday_daily_closes(tk)
             return tk, df
         if yf is None:
             return tk, None
