@@ -2,10 +2,16 @@ name: Auto Radar AI Extractor, Validator & Daily Brief
 
 on:
   schedule:
-    # Senin-Jumat 00:53 UTC = 07:53 WIB (menit non-:00 biar lolos macet antrean cron GitHub, mendarat sebelum 08:00 WIB)
+    # Jadwal GitHub bisa telat atau tidak menyala sama sekali, jadi ada 3 slot per hari: 07:23, 07:53, 08:23 WIB.
+    # Slot berikutnya dilewati otomatis bila hari itu sudah ada run yang sukses (lihat langkah "guard").
+    # Senin-Jumat (mode daily)
+    - cron: "23 0 * * 1-5"
     - cron: "53 0 * * 1-5"
-    # Sabtu 00:53 UTC = 07:53 WIB (rekap lengkap mingguan BofA EPFR / LSEG Lipper / ICI & CFTC + BEI)
+    - cron: "23 1 * * 1-5"
+    # Sabtu (mode full: rekap mingguan BofA EPFR / LSEG Lipper / ICI & CFTC + BEI)
+    - cron: "23 0 * * 6"
     - cron: "53 0 * * 6"
+    - cron: "23 1 * * 6"
   workflow_dispatch:
     inputs:
       mode:
@@ -26,6 +32,12 @@ on:
 permissions:
   id-token: write
   contents: read
+  actions: read
+
+# Satu run pada satu waktu, supaya slot cadangan menunggu hasil run sebelumnya
+concurrency:
+  group: auto-radar-pipeline
+  cancel-in-progress: false
 
 jobs:
   run-auto-pipeline:
@@ -33,7 +45,28 @@ jobs:
     env:
       RADAR_API_URL: "https://global-money-flow-api-1048939646469.asia-southeast1.run.app"
     steps:
+      - name: Skip scheduled run if today's brief is already done
+        id: guard
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          skip=false
+          if [ "${{ github.event_name }}" = "schedule" ]; then
+            if [ "$(TZ=Asia/Jakarta date +%-H)" -lt 6 ]; then
+              echo "Jadwal kemarin baru menyala lewat tengah malam WIB: dilewati."
+              skip=true
+            else
+              since="$(TZ=Asia/Jakarta date +%F)T06:00:00%2B07:00"
+              # Bila pengecekan gagal, tetap jalankan: lebih baik dobel daripada kosong
+              done_count=$(gh api "repos/${{ github.repository }}/actions/workflows/auto-radar-pipeline.yml/runs?status=success&created=%3E%3D${since}" --jq .total_count) || done_count=0
+              echo "Run sukses hari ini: ${done_count}"
+              if [ "${done_count}" -gt 0 ]; then skip=true; fi
+            fi
+          fi
+          echo "skip=${skip}" >> "$GITHUB_OUTPUT"
+
       - name: Check DEEPSEEK_API_KEY secret
+        if: steps.guard.outputs.skip != 'true'
         env:
           DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
         run: |
@@ -43,12 +76,13 @@ jobs:
           fi
 
       - name: Determine pipeline mode
+        if: steps.guard.outputs.skip != 'true'
         id: cfg
         run: |
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             echo "mode=${{ inputs.mode }}" >> "$GITHUB_OUTPUT"
             echo "model=${{ inputs.model }}" >> "$GITHUB_OUTPUT"
-          elif [ "${{ github.event.schedule }}" = "53 0 * * 6" ]; then
+          elif [[ "${{ github.event.schedule }}" == *" 6" ]]; then
             echo "mode=full" >> "$GITHUB_OUTPUT"
             echo "model=deepseek-flash" >> "$GITHUB_OUTPUT"
           else
@@ -57,6 +91,7 @@ jobs:
           fi
 
       - name: Request GitHub OIDC Token & Trigger Cloud Run Auto-Pipeline
+        if: steps.guard.outputs.skip != 'true'
         env:
           DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
           PIPELINE_MODE: ${{ steps.cfg.outputs.mode }}
