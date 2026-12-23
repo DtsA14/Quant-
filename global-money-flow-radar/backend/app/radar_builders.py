@@ -291,11 +291,16 @@ def build_indonesia_deep_dive(
                 ihsg_1d_pct = round(((ihsg_close / prev_close) - 1.0) * 100.0, 2) if prev_close > 0 else 0.0
                 ihsg_obs_date = closes.index[-1].strftime("%Y-%m-%d")
                 latest_yr = closes.index[-1].year
-                ytd_slice = closes[closes.index.year == latest_yr]
-                if len(ytd_slice) >= 2:
-                    first_ytd = float(ytd_slice.iloc[0])
-                    if first_ytd > 0:
-                        ihsg_ytd_pct = round(((ihsg_close / first_ytd) - 1.0) * 100.0, 2)
+                prev_yr_closes = closes[closes.index.year < latest_yr]
+                ytd_base: Optional[float] = None
+                if len(prev_yr_closes) >= 1:
+                    ytd_base = float(prev_yr_closes.iloc[-1])
+                else:
+                    ytd_slice = closes[closes.index.year == latest_yr]
+                    if len(ytd_slice) >= 2:
+                        ytd_base = float(ytd_slice.iloc[0])
+                if ytd_base is not None and ytd_base > 0:
+                    ihsg_ytd_pct = round(((ihsg_close / ytd_base) - 1.0) * 100.0, 2)
         except Exception:
             pass
 

@@ -718,13 +718,14 @@ def fetch_ohlcv_yfinance(tickers: List[str], period: str = "1y") -> Dict[str, pd
     from concurrent.futures import ThreadPoolExecutor
 
     def _one(tk: str) -> Tuple[str, Optional[pd.DataFrame]]:
-        df = fetch_ohlcv_http_single(tk, period=period)
+        eff_period = "2y" if (tk == "^JKSE" and period == "1y") else period
+        df = fetch_ohlcv_http_single(tk, period=eff_period)
         if df is not None:
             return tk, df
         if yf is None:
             return tk, None
         try:
-            df_yf = yf.download(tk, period=period, interval="1d", progress=False, auto_adjust=True)
+            df_yf = yf.download(tk, period=eff_period, interval="1d", progress=False, auto_adjust=True)
             if df_yf is None or df_yf.empty:
                 return tk, None
             if isinstance(df_yf.columns, pd.MultiIndex):
