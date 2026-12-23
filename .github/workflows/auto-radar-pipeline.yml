@@ -109,7 +109,7 @@ jobs:
           fi
 
           echo "Memicu /api/v1/ai/auto-pipeline (mode=${PIPELINE_MODE}, model=${PIPELINE_MODEL})..."
-          RESPONSE=$(curl -sS --max-time 180 -w "\n%{http_code}" -X POST \
+          RESPONSE=$(curl -sS --max-time 295 -w "\n%{http_code}" -X POST \
             -H "Authorization: Bearer ${OIDC_TOKEN}" \
             -H "X-AI-Api-Key: ${DEEPSEEK_API_KEY}" \
             -H "Content-Type: application/json" \

@@ -30,11 +30,15 @@ from app.evidence_claims import (
     check_fund_direction,
     check_override_direction,
     has_flow_context,
+    is_category_figure,
+    is_duplicate_fund_flow,
     is_syndicated_copy,
+    matching_idr_amounts,
     source_origin,
 )
-from app.foreign_flow import ALL_MARKET, market_basis, resolve_foreign_flow, ytd_basis_ok
+from app.foreign_flow import ALL_MARKET, REGULAR_MARKET, market_basis, resolve_foreign_flow, ytd_basis_ok
 from app.radar_engine import IDX_HSC_BLACKLIST
+from app.source_verify import QUOTE_NOT_FOUND, find_citation, is_homepage, verify_sources
 
 HSC_BLACKLIST_SET = {x["ticker"].upper() for x in IDX_HSC_BLACKLIST}
 VALID_UNIVERSE_SET = set(UNIVERSE_TICKERS)
@@ -264,6 +268,28 @@ def _evidence_has_number(quote: str) -> bool:
     return bool(_NUM_RE.search(quote or ""))
 
 
+_DATE_REASON_PREFIX = "Tanggal publikasi"
+_HARD_REASON_MARKERS = ("Inkonsistensi", "tidak memuat angka", "stock_usd_t kosong")
+
+
+def _too_many_doubts(reasons: List[str]) -> bool:
+    """
+    NEW-03: dua keraguan berarti REJECT, tetapi tanggal yang tidak terbaca tidak ikut dihitung: itu keterbatasan
+    pembacaan halaman, bukan bukti datanya salah. Tanggal kosong + pelanggaran nyata tetap REJECT.
+    """
+    others = [r for r in reasons if not r.startswith(_DATE_REASON_PREFIX)]
+    undated = len(others) < len(reasons)
+    return len(others) >= 2 or (undated and any(m in r for r in others for m in _HARD_REASON_MARKERS))
+
+
+def _source_page_reasons(src_url: Optional[str], check: Dict[str, Any]) -> List[str]:
+    if is_homepage(src_url):
+        return ["Sumber hanya halaman depan situs, bukan artikel — angkanya tidak bisa dicek ulang."]
+    if check.get("quote_status") == QUOTE_NOT_FOUND:
+        return ["Kutipan tidak ditemukan di halaman sumbernya."]
+    return []
+
+
 def _single_source_reason(tier: str, corro: Dict[str, Any]) -> str:
     """Jelaskan mengapa sumber non-Tier-1 belum cukup terkonfirmasi (AI-03)."""
     msg = f"Sumber {tier} belum dikonfirmasi penerbit independen ({corro['unique_root_domains']} domain unik)"
@@ -287,7 +313,8 @@ def validate_flow_override_deterministic(
     score = float(item.get("flow_score", 50.0))
     quote = str(item.get("evidence_quote") or "").strip()
     src_url = item.get("source_url") or (citations[0]["url"] if citations else None)
-    matched_cit = next((c for c in citations if c.get("url") == src_url), {})
+    matched_cit = find_citation(src_url, citations)
+    check = item.get("source_check") or {}
     src_title = str(matched_cit.get("title", ""))
     src_pub = str(matched_cit.get("published", ""))
     src_auth = int(matched_cit.get("authority", -1)) if matched_cit.get("authority") is not None else -1
@@ -305,6 +332,13 @@ def validate_flow_override_deterministic(
             "status": "REJECT",
             "source_tier": "UNKNOWN",
             "reasons": [f"{ticker} tidak berada di universe utama maupun custom BEI aktif."],
+        }
+
+    if is_category_figure(ticker, quote):
+        return {
+            "status": "REJECT",
+            "source_tier": classify_source_tier(src_url, src_title, authority=src_auth),
+            "reasons": [f"Angka di kutipan adalah total satu kategori/indeks, bukan arus {ticker} sendiri."],
         }
 
     # 2. Source Trust Tier (termasuk DeepSeek Search authority >= 3)
@@ -336,21 +370,22 @@ def validate_flow_override_deterministic(
     # 5. Evidence Quote Guard (wajib ada kutipan angka nyata)
     if not quote or not _evidence_has_number(quote):
         reasons.append("Kutipan bukti (evidence_quote) tidak memuat angka eksplisit.")
-    elif not has_flow_context(quote):
+    elif not has_flow_context(quote) and not check.get("flow_context"):
         # AI-02: angka harga saham saja bukan bukti arus dana
         reasons.append("Kutipan bukti hanya memuat angka tanpa konteks arus dana/asing (mis. harga saham).")
     else:
-        dir_check = check_override_direction(item)
+        dir_check = check_override_direction(item, check.get("context_direction"))
         if dir_check == MISMATCH:
             reasons.append(f"Inkonsistensi arah: kutipan menyatakan outflow tapi status {status}.")
         elif dir_check == UNVERIFIED:
             reasons.append(f"Arah arus pada kutipan belum mendukung status {status} — perlu review.")
+    reasons.extend(_source_page_reasons(src_url, check))
 
     # 6. AI-03: konfirmasi lintas penerbit pada 6 dimensi klaim (jumlah domain unik hanya syarat minimum)
     corro = assess_corroboration("flow_override", item, citations, matched_cit, _parse_age_days, max_gap_days=max_age_days)
     corroborating = corro["corroborating_sources"]
 
-    if len(reasons) >= 2:
+    if _too_many_doubts(reasons):
         return {
             "status": "REJECT",
             "source_tier": tier,
@@ -380,6 +415,14 @@ def validate_flow_override_deterministic(
     }
 
 
+def _is_bei_equity_flow(item: Dict[str, Any]) -> bool:
+    label = f"{item.get('provider') or ''} {item.get('asset_class') or ''}"
+    asset = str(item.get("asset_class") or "")
+    return bool(re.search(r"\b(?:indonesia\w*|bei|idx|ihsg)\b", label, re.IGNORECASE)) and not re.search(
+        r"\b(?:bonds?|sbn|obligasi)\b", asset, re.IGNORECASE
+    )
+
+
 def validate_fund_flow_deterministic(
     item: Dict[str, Any],
     citations: List[Dict[str, Any]],
@@ -391,7 +434,8 @@ def validate_fund_flow_deterministic(
     stock_t = item.get("stock_usd_t")
     quote = str(item.get("evidence_quote") or "").strip()
     src_url = item.get("source_url") or (citations[0]["url"] if citations else None)
-    matched_cit = next((c for c in citations if c.get("url") == src_url), {})
+    matched_cit = find_citation(src_url, citations)
+    check = item.get("source_check") or {}
     src_title = str(matched_cit.get("title", ""))
     src_pub = str(matched_cit.get("published", ""))
     src_auth = int(matched_cit.get("authority", -1)) if matched_cit.get("authority") is not None else -1
@@ -462,6 +506,17 @@ def validate_fund_flow_deterministic(
         # AI-02: nominal & arah yang diekstrak wajib benar-benar ada di kutipan
         amt_check, amt_detail = check_fund_amount(item)
         dir_check = check_fund_direction(item)
+        idr = matching_idr_amounts(item)
+        if amt_check == UNVERIFIED and idr:
+            amt_check = MATCH
+        if _is_bei_equity_flow(item):
+            # NEW-03: basis yang sama dengan arus asing harian/YTD (NEW-02)
+            bases = {market_basis(quote, a.value) for a in idr}
+            if ALL_MARKET not in bases:
+                if REGULAR_MARKET in bases:
+                    reasons.append("Inkonsistensi basis pasar: angka asing BEI hanya pasar reguler, bukan seluruh pasar.")
+                else:
+                    reasons.append("Basis pasar angka asing BEI tidak disebut (reguler atau seluruh pasar).")
         if amt_check == MISMATCH:
             reasons.append(f"Inkonsistensi nominal: {amt_detail}.")
         if dir_check == MISMATCH and not any("Inkonsistensi tanda" in r for r in reasons):
@@ -473,12 +528,13 @@ def validate_fund_flow_deterministic(
         ]
         if unverified:
             reasons.append(f"Klaim belum terverifikasi di kutipan: {', '.join(unverified)}.")
+    reasons.extend(_source_page_reasons(src_url, check))
 
     # AI-03: konfirmasi lintas penerbit pada 6 dimensi klaim (jumlah domain unik hanya syarat minimum)
     corro = assess_corroboration("fund_flow", item, citations, matched_cit, _parse_age_days, max_gap_days=7)
     corroborating = corro["corroborating_sources"]
 
-    if len(reasons) >= 2:
+    if _too_many_doubts(reasons):
         return {
             "status": "REJECT",
             "source_tier": tier,
@@ -606,7 +662,7 @@ def _has_hard_integrity_error(record: Dict[str, Any]) -> Optional[str]:
     data = record.get("data") or {}
     val = record.get("validation") or {}
     det_reasons = " ".join(str(r) for r in (val.get("deterministic_reasons") or [])).lower()
-    for kw in ("blacklist", "inkonsistensi", "tidak memuat angka", "terlalu lama", "tidak wajar", "kosong"):
+    for kw in ("blacklist", "bukan arus", "inkonsistensi", "tidak memuat angka", "terlalu lama", "tidak wajar", "kosong"):
         if kw in det_reasons:
             return f"Pelanggaran integritas deterministik ({kw})."
 
@@ -614,6 +670,8 @@ def _has_hard_integrity_error(record: Dict[str, Any]) -> Optional[str]:
         ticker = str(data.get("ticker", "")).upper().strip()
         if ticker in HSC_BLACKLIST_SET:
             return f"{ticker} masuk 14 HSC Blacklist."
+        if is_category_figure(ticker, str(data.get("evidence_quote") or "")):
+            return f"Angka di kutipan adalah total satu kategori/indeks, bukan arus {ticker} sendiri."
         status = str(data.get("flow_20d_status", "NEUTRAL")).upper().strip()
         score = float(data.get("flow_score", 50.0))
         if status == "POSITIVE" and score < 60.0:
@@ -1274,6 +1332,21 @@ def validate_indonesia_macro_update(
     return {"valid": True, "patch": patch, "reason": " ".join([f"Terverifikasi ({tier}, {metric_count} metrik).", *notes])}
 
 
+def _provider_key(item: Dict[str, Any]) -> str:
+    """Kata pertama nama penyedia; "SoSoValue (via KuCoin)" dan "SoSoValue (via PANews)" dianggap sama."""
+    return next(iter(re.findall(r"[a-z0-9]+", str(item.get("provider") or "").lower())), "")
+
+
+def _recent_applied_flows(records: List[Dict[str, Any]], max_age_days: int = 7) -> List[Dict[str, Any]]:
+    """Arus dana yang sudah diterapkan dalam sepekan terakhir, untuk menangkap laporan dobel dari penyedia lain."""
+    out = []
+    for rec in records:
+        age = _parse_age_days(str(rec.get("created_at_utc") or ""))
+        if rec.get("kind") == "fund_flow" and age is not None and age <= max_age_days:
+            out.append(rec.get("data") or {})
+    return out
+
+
 def run_validated_auto_pipeline(
     provider: Literal["deepseek", "openrouter"],
     api_key: str,
@@ -1288,6 +1361,7 @@ def run_validated_auto_pipeline(
     extra_universe_tickers: Optional[List[str]] = None,
     dismissed_tickers: Optional[List[str]] = None,
     stored_indonesia_macro: Optional[Dict[str, Any]] = None,
+    applied_records: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """
     Menjalankan pipeline otomatis 3 lapis (jadwal pagi 07:53 WIB):
@@ -1329,6 +1403,8 @@ def run_validated_auto_pipeline(
     task_summaries: List[Dict[str, Any]] = []
     raw_asset_suggestions: List[Dict[str, Any]] = []
     applied_indonesia_macro: Optional[Dict[str, Any]] = None
+    stored_flows = _recent_applied_flows(applied_records or [])
+    batch_flows: List[Dict[str, Any]] = []
 
     active_valid_tickers = set(VALID_UNIVERSE_SET) | {str(t).upper().strip() for t in (extra_universe_tickers or []) if t}
     dismissed_set = {str(t).upper().strip() for t in (dismissed_tickers or []) if t}
@@ -1369,6 +1445,11 @@ def run_validated_auto_pipeline(
                 apply_indonesia_macro_fn(id_check["patch"])
                 applied_indonesia_macro = id_check["patch"]
 
+        # NEW-03: sumber dari pencarian bawaan model belum punya tanggal, jadi halamannya dibuka & dicek dulu
+        citations = verify_sources(
+            ovs + ffs, citations, _parse_age_days, api_key=api_key if provider == "deepseek" else ""
+        )
+
         critic_map = run_ai_critic_audit(
             provider=provider,
             api_key=api_key,
@@ -1387,6 +1468,7 @@ def run_validated_auto_pipeline(
                 extra_valid_tickers=extra_universe_tickers,
             )
             crit = critic_map.get(f"ov_{idx}", {"decision": "QUARANTINE", "reason": "Tidak ada putusan AI Critic."})
+            source_check = ov.pop("source_check", None)
             final_dec = _combine_decisions(det["status"], crit["decision"])
             record = {
                 "id": f"ov-{run_id}-{uuid.uuid4().hex[:6]}",
@@ -1403,6 +1485,7 @@ def run_validated_auto_pipeline(
                     "source_origin": det.get("source_origin", ""),
                     "best_corroboration": det.get("best_corroboration"),
                     "deterministic_reasons": det.get("reasons", []),
+                    "source_check": source_check,
                     "critic_decision": crit["decision"],
                     "critic_reason": crit["reason"],
                 },
@@ -1418,7 +1501,13 @@ def run_validated_auto_pipeline(
         # Evaluate Global Fund Flows
         for idx, ff in enumerate(ffs):
             det = validate_fund_flow_deterministic(ff, citations, max_age_days=10)
+            twin = next((f for f in batch_flows if is_duplicate_fund_flow(ff, f)), None) or next(
+                (f for f in stored_flows if _provider_key(f) != _provider_key(ff) and is_duplicate_fund_flow(ff, f)), None
+            )
+            if twin is not None and det["status"] != "REJECT":
+                det = {**det, "status": "REJECT", "reasons": [f"Duplikat: arus yang sama sudah tercatat dari {twin.get('provider')}."]}
             crit = critic_map.get(f"ff_{idx}", {"decision": "QUARANTINE", "reason": "Tidak ada putusan AI Critic."})
+            source_check = ff.pop("source_check", None)
             final_dec = _combine_decisions(det["status"], crit["decision"])
             record = {
                 "id": f"ff-{run_id}-{uuid.uuid4().hex[:6]}",
@@ -1435,6 +1524,7 @@ def run_validated_auto_pipeline(
                     "source_origin": det.get("source_origin", ""),
                     "best_corroboration": det.get("best_corroboration"),
                     "deterministic_reasons": det.get("reasons", []),
+                    "source_check": source_check,
                     "critic_decision": crit["decision"],
                     "critic_reason": crit["reason"],
                 },
@@ -1442,8 +1532,10 @@ def run_validated_auto_pipeline(
             if final_dec == "PASS":
                 apply_fund_flow_fn(ff)
                 auto_applied.append(record)
+                batch_flows.append(ff)
             elif final_dec == "QUARANTINE":
                 quarantine_items.append(record)
+                batch_flows.append(ff)
             else:
                 rejected_items.append(record)
 

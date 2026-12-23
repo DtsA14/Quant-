@@ -48,6 +48,25 @@ function decisionPillStyle(st?: string) {
   return "bg-amber-500/15 text-amber-300 border-amber-500/30";
 }
 
+/** Keputusan akhir yang benar-benar terjadi, termasuk bila ditentukan lewat tombol setujui/tolak. */
+function recordOutcome(rec: ValidatedAutoRecord, list: "passed" | "rejected") {
+  const action = rec.resolved_action || "";
+  if (list === "passed") {
+    return action.startsWith("approve")
+      ? { label: "Disetujui manual", pill: "QUARANTINE" }
+      : { label: "Lolos otomatis", pill: "PASS" };
+  }
+  return { label: action.startsWith("dismiss") ? "Ditolak manual" : "Ditolak otomatis", pill: "REJECT" };
+}
+
+/** Alasan yang menentukan keputusan. Catatan AI tidak dipakai bila yang menolak adalah aturan penyaring. */
+function recordReason(rec: ValidatedAutoRecord, list: "passed" | "rejected") {
+  const v = rec.validation;
+  const rules = (v.deterministic_reasons || []).join(" ");
+  if (list === "rejected" && !v.layer_c_reason && v.deterministic_status === "REJECT" && rules) return rules;
+  return v.layer_c_reason || v.critic_reason || rules;
+}
+
 function renderRecordTitle(rec: ValidatedAutoRecord) {
   const d = rec.data as Record<string, unknown>;
   if (rec.kind === "flow_override") {
@@ -565,6 +584,7 @@ export function AINewsSection({
                 {(auditTab === "passed" ? passedList : rejectedList).map((rec) => {
                   const d = rec.data as Record<string, unknown>;
                   const desc = String(d.note || d.interpretation || "");
+                  const outcome = recordOutcome(rec, auditTab);
                   return (
                     <div key={rec.id} className="p-3 rounded-xl bg-slate-900/70 border border-slate-800/80 space-y-1 text-xs">
                       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -573,16 +593,16 @@ export function AINewsSection({
                           <span className="text-slate-400">{formatSourceTierLabel(rec.validation.source_tier)}</span>
                           <span
                             className={`px-2 py-0.5 rounded-full border font-medium ${decisionPillStyle(
-                              rec.validation.final_decision
+                              outcome.pill
                             )}`}
                           >
-                            {rec.validation.final_decision === "PASS" ? "Lolos" : "Ditolak"}
+                            {outcome.label}
                           </span>
                         </div>
                       </div>
                       {desc && <p className="text-slate-300">{desc}</p>}
                       <p className="text-xs text-slate-400">
-                        {rec.validation.layer_c_reason || rec.validation.critic_reason}
+                        {recordReason(rec, auditTab)}
                         {rec.validation.layer_c_corroborating_url && (
                           <>
                             {" · "}

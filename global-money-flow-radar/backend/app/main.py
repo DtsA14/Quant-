@@ -434,6 +434,7 @@ def trigger_ai_auto_pipeline(
             extra_universe_tickers=custom_tickers,
             dismissed_tickers=dismissed_tickers,
             stored_indonesia_macro=get_indonesia_macro_override(),
+            applied_records=list(load_auto_state(force_remote=True).get("auto_applied_log") or []),
         )
         fresh_snapshot = run_res.pop("fresh_snapshot", None) or {}
         persisted = record_auto_pipeline_run(run_res)

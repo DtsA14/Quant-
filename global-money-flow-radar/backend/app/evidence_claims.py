@@ -123,18 +123,18 @@ def _close(a: float, b: float, abs_tol: float) -> bool:
 # ------------------------------------------------------------------------------
 _OUT_RE = re.compile(
     r"\b(outflows?|withdrew|withdrawn|withdrawals?|pulled(?!\s+in)|shed|lost|redemptions?|redeemed|net\s+(?:foreign\s+)?sell(?:ing)?|"
-    r"net\s+sales|sold|jual\s+bersih|keluar|dilepas|melepas)\b|流出",
+    r"net\s+sales|sold|(?:jual|penjualan)\s+bersih|keluar|dilepas|melepas)\b|流出",
     re.IGNORECASE,
 )
 _IN_RE = re.compile(
     r"\b(inflows?|drew|drawn|attracted|added|gained|took\s+in|pulled\s+in|poured|net\s+(?:foreign\s+)?buy(?:ing)?|"
-    r"net\s+purchases?|beli\s+bersih|masuk|memborong)\b|流入",
+    r"net\s+purchases?|(?:beli|pembelian)\s+bersih|masuk|memborong)\b|流入",
     re.IGNORECASE,
 )
 # Istilah yang memang berarti arus dana, bukan pergerakan harga
 _STRONG_FLOW_RE = re.compile(
     r"\b(inflows?|outflows?|fund\s+flows?|flows?|net\s+(?:foreign\s+)?(?:buy|sell)(?:ing)?|net\s+(?:purchases?|sales)|"
-    r"redemptions?|withdrew|withdrawals?|(?:beli|jual)\s+bersih|arus\s+(?:dana|modal|asing)|dana\s+(?:asing|masuk|keluar)|"
+    r"redemptions?|withdrew|withdrawals?|(?:beli|jual|pembelian|penjualan)\s+bersih|arus\s+(?:dana|modal|asing)|dana\s+(?:asing|masuk|keluar)|"
     r"asing|foreign(?:ers)?|creations?)\b|资金|流入|流出",
     re.IGNORECASE,
 )
@@ -378,21 +378,94 @@ def check_fund_direction(item: Dict[str, Any]) -> str:
     return MATCH if found == ("IN" if float(item.get("net_flow_usd_b") or 0.0) > 0 else "OUT") else MISMATCH
 
 
-def check_override_direction(item: Dict[str, Any]) -> str:
+def check_override_direction(item: Dict[str, Any], context: Optional[str] = None) -> str:
     """
     Arah kutipan vs flow_20d_status. NEGATIVE dengan kutipan net buy hanya UNVERIFIED (bukan MISMATCH), karena
     net buy 1 hari di tengah tren 20D negatif memang kasus yang sah pada aturan ekstraktor.
+    `context` ("IN"/"OUT") adalah arah dari halaman sumber, dipakai hanya bila kutipannya sendiri tidak menyebut arah.
     """
     status = str(item.get("flow_20d_status", "NEUTRAL")).upper().strip()
     if status == "NEUTRAL":
         return MATCH
     quote = str(item.get("evidence_quote") or "")
-    found = _direction_near(quote, extract_money_amounts(quote))
+    amounts = extract_money_amounts(quote)
+    found = _direction_near(quote, amounts)
+    if found is None and not (_OUT_RE.search(quote) or _IN_RE.search(quote)):
+        found = context
     if found is None:
         return UNVERIFIED
     if found == ("IN" if status == "POSITIVE" else "OUT"):
         return MATCH
     return MISMATCH if status == "POSITIVE" else UNVERIFIED
+
+
+# ------------------------------------------------------------------------------
+# NEW-03: angka kategori, klaim dobel, & nominal Rupiah
+# ------------------------------------------------------------------------------
+_INDEX_NAME = r"(?:nasdaq[\s-]?100|s&p\s*500|russell\s*[12]000|dow\s+jones(?:\s+industrial\s+average)?)"
+_CATEGORY_RE = re.compile(
+    rf"\b{_INDEX_NAME}\s+(?:index\s+)?(?:funds|etfs)\b|"
+    r"\b(?:stock|equity|bond|treasury|gold|sector|tech(?:nology)?|commodity|large-cap|small-cap)\s+(?:etfs|funds)\b",
+    re.IGNORECASE,
+)
+
+
+def is_category_figure(ticker: str, quote: str) -> bool:
+    """
+    True bila nominal di kutipan adalah total satu kategori/indeks, bukan arus ETF `ticker` itu sendiri, mis.
+    "The Nasdaq-100 (QQQ) added $40B" atau "U.S. stock ETFs lost $9.98B ... IVV, QQQ lost the most".
+    Tidak berlaku untuk BEI dan kripto: arus kripto memang diukur dari total ETF spot.
+    """
+    tk = (ticker or "").upper().strip()
+    if not tk or tk.endswith((".JK", "-USD")):
+        return False
+    if re.search(rf"\b{_INDEX_NAME}\s*(?:index\s*)?\(\s*{re.escape(tk)}\s*\)", quote, re.IGNORECASE):
+        return True
+    clauses = [_clause_around(quote, a) for a in extract_money_amounts(quote)]
+    if not clauses or any(_mentions_ticker(tk, c) for c in clauses):
+        return False
+    return any(_CATEGORY_RE.search(c) for c in clauses)
+
+
+_COIN_RES = {
+    "BITCOIN": r"\bbitcoin\b|\bbtc\b", "ETHEREUM": r"\bethereum\b|\bether\b|\beth\b", "SOLANA": r"\bsolana\b|\bsol\b",
+}
+
+
+def _asset_identity(asset_class: str) -> frozenset:
+    coins = _tags(asset_class, _COIN_RES)
+    if coins:
+        return frozenset(coins)
+    detail = set(re.findall(r"[a-z]{4,}", asset_class.lower())) & {
+        "technology", "tech", "healthcare", "financials", "financial", "energy", "sector", "yield", "treasury", "long",
+    }
+    return frozenset(_tags(asset_class, _ASSET_CLASS_RES) | _tags(asset_class, _REGION_RES, 0) | detail)
+
+
+def is_duplicate_fund_flow(a: Dict[str, Any], b: Dict[str, Any]) -> bool:
+    """Arus yang sama dilaporkan lewat penyedia berbeda (mis. SoSoValue & Farside untuk ETF Bitcoin)."""
+    if str(a.get("dimension", "FLOW")).upper() != "FLOW" or str(b.get("dimension", "FLOW")).upper() != "FLOW":
+        return False
+    x, y = float(a.get("net_flow_usd_b") or 0.0), float(b.get("net_flow_usd_b") or 0.0)
+    # Di bawah $0,1 miliar, pembulatan 2 desimal membuat dua angka berbeda tampak sama
+    if x * y <= 0 or min(abs(x), abs(y)) < 0.1 or not _close(x, y, 0.0051):
+        return False
+    ident = _asset_identity(str(a.get("asset_class") or ""))
+    return bool(ident) and ident == _asset_identity(str(b.get("asset_class") or ""))
+
+
+# Rentang kurs yang masih masuk akal untuk mencocokkan nominal Rp di kutipan dengan klaim dalam USD
+_IDR_PER_USD = (12_000.0, 25_000.0)
+
+
+def matching_idr_amounts(item: Dict[str, Any]) -> List[MoneyAmount]:
+    """Nominal Rupiah di kutipan yang sepadan dengan net_flow_usd_b (yang dibulatkan 2 desimal)."""
+    target, tol = _fund_target_usd(item)
+    if not target:
+        return []
+    lo, hi = max(target - tol, 0.0) * _IDR_PER_USD[0], (target + tol) * _IDR_PER_USD[1]
+    amounts = extract_money_amounts(str(item.get("evidence_quote") or ""))
+    return [a for a in amounts if a.currency == "IDR" and lo <= a.value <= hi]
 
 
 # ------------------------------------------------------------------------------

@@ -350,6 +350,9 @@ export function formatFundAssetClassLabel(raw?: string | null): string {
   if (low.includes("us equit") || low.includes("u.s. equit")) return "Ekuitas AS";
   if (low.includes("global equit")) return "Ekuitas Global";
   if (low.includes("gold") || low.includes("precious metal")) return "Dana Emas & Logam Mulia";
+  if (low.includes("bitcoin")) return "ETF Bitcoin Spot AS";
+  if (low.includes("ethereum") || low.includes("ether ")) return "ETF Ether Spot AS";
+  if (low.includes("solana")) return "ETF Solana Spot AS";
   if (low.includes("crypto")) return "Dana Aset Kripto";
   if (low.includes("mutual fund") && low.includes("etf")) return "Reksa Dana vs ETF AS";
   return s;

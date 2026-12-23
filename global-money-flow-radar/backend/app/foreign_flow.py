@@ -28,7 +28,7 @@ YTD_DRIFT_PER_DAY_T = 1.5
 YTD_DRIFT_MIN_T = 2.0
 
 _MARKERS = {
-    ALL_MARKET: re.compile(r"\b(?:(?:seluruh|semua|keseluruhan)\s+pasar|all[\s-]?markets?)\b", re.IGNORECASE),
+    ALL_MARKET: re.compile(r"\b(?:(?:seluruh|semua|keseluruhan)\s+pasar|all[\s-]?markets?|(?:overall|entire|whole)\s+market)\b", re.IGNORECASE),
     REGULAR_MARKET: re.compile(r"\b(?:reguler|regular)\b", re.IGNORECASE),
     "NEGO": re.compile(r"\b(?:nego|negosiasi|negotiated|tunai)\b", re.IGNORECASE),
 }

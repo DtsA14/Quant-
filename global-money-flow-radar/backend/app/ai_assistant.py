@@ -709,6 +709,9 @@ def run_ai_extract(
         "Sertakan field `category` (`INDONESIA`, `GLOBAL`, `COMMODITIES`, atau `CRYPTO`). DILARANG KERAS menyarankan 14 saham HSC Blacklist: "
         + ", ".join(sorted(hsc_blacklist_tickers))
         + ".\n"
+        "   SUMBER: `source_url` WAJIB URL lengkap artikel/halaman tempat angka itu tertulis, DILARANG halaman depan situs (mis. https://www.etf.com/). "
+        "`evidence_quote` WAJIB disalin persis dari halaman itu dan memuat arah arusnya (net buy/net sell/inflow/outflow); untuk baris tabel, sertakan judul tabelnya dipisah ' ... '. "
+        "Angka total kategori/indeks (mis. 'Nasdaq-100 funds +$40B') DILARANG dipakai untuk satu ticker ETF.\n"
         "8. EFISIENSI RISET: Jika data pada konteks di bawah sudah cukup, langsung ekstrak tanpa membuka terlalu banyak halaman. Jika butuh pencarian web tambahan, batasi maksimal 2-3 pencarian/baca URL lalu segera tutup dengan JSON final tanpa narasi pembuka atau kalimat rencana.\n"
         "9. Balas HANYA dalam JSON valid sesuai skema berikut:\n"
         "{\n"
