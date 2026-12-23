@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import date, datetime, timezone
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 import pandas as pd
 
@@ -234,12 +234,31 @@ def build_matrix_4d(
     ]
 
 
+def _ihsg_previous_close(jkse_df: pd.DataFrame, closes: pd.Series, idx_dates: Iterable[str] = ()) -> Tuple[Optional[float], Optional[str]]:
+    """
+    NEW-10: penutupan sebelumnya + tanggal bar pembandingnya. Yahoo kadang tidak punya bar kemarin, sehingga bar kedua
+    dari akhir ternyata penutupan 2 hari lalu dan arah perubahan 1 hari bisa terbalik.
+    """
+    prev_date, last_date = closes.index[-2], closes.index[-1]
+    bar_close, bar_date = float(closes.iloc[-2]), prev_date.strftime("%Y-%m-%d")
+    if len(pd.bdate_range(prev_date, last_date)) <= 2:
+        return bar_close, bar_date
+    official = jkse_df.attrs.get("previous_close")
+    if official and abs(official / bar_close - 1.0) > 5e-6:
+        return float(official), None
+    known = set(jkse_df.attrs.get("null_dates") or ()) | set(idx_dates)
+    if any(bar_date < d < last_date.strftime("%Y-%m-%d") for d in known):
+        return None, None  # bursa buka tetapi bar IHSG-nya hilang: lebih baik kosong daripada salah
+    return bar_close, bar_date
+
+
 def build_indonesia_deep_dive(
     instruments: List[Dict[str, Any]],
     db_overrides: Dict[str, Dict[str, Any]],
     usdidr_rate: float = 18448.0,
     jkse_df: Optional[pd.DataFrame] = None,
     indonesia_macro_override: Optional[Dict[str, Any]] = None,
+    idx_trading_dates: Iterable[str] = (),
 ) -> Dict[str, Any]:
     """PRD v1.1 §7.5: Panel Indonesia Deep Dive (12 BEI Core + Custom .JK, Live IHSG, Arus Asing BEI Dinamis, Kalender MSCI/FTSE, & 14 HSC Blacklist)."""
     core_idx_tickers = [
@@ -279,7 +298,8 @@ def build_indonesia_deep_dive(
 
     # Hitung IHSG live secara dinamis dari ^JKSE jika tersedia
     ihsg_close = 5191.49
-    ihsg_1d_pct = 2.57
+    ihsg_1d_pct: Optional[float] = 2.57
+    ihsg_prev_obs_date: Optional[str] = None
     ihsg_ytd_pct = -39.97
     ihsg_obs_date = "2026-12-18"
     if jkse_df is not None and len(jkse_df) >= 2:
@@ -287,8 +307,8 @@ def build_indonesia_deep_dive(
             closes = jkse_df["Close"].dropna()
             if len(closes) >= 2:
                 ihsg_close = round(float(closes.iloc[-1]), 2)
-                prev_close = float(closes.iloc[-2])
-                ihsg_1d_pct = round(((ihsg_close / prev_close) - 1.0) * 100.0, 2) if prev_close > 0 else 0.0
+                prev_close, ihsg_prev_obs_date = _ihsg_previous_close(jkse_df, closes, idx_trading_dates)
+                ihsg_1d_pct = round(((ihsg_close / prev_close) - 1.0) * 100.0, 2) if prev_close else None
                 ihsg_obs_date = closes.index[-1].strftime("%Y-%m-%d")
                 latest_yr = closes.index[-1].year
                 prev_yr_closes = closes[closes.index.year < latest_yr]
@@ -342,6 +362,7 @@ def build_indonesia_deep_dive(
         "macro_kpis": {
             "ihsg_close": ihsg_close,
             "ihsg_1d_pct": ihsg_1d_pct,
+            "ihsg_prev_obs_date": ihsg_prev_obs_date,
             "ihsg_ytd_pct": ihsg_ytd_pct,
             "ihsg_obs_date": ihsg_obs_date,
             **resolve_foreign_flow(ov_id),

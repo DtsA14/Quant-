@@ -176,7 +176,8 @@ export interface Matrix4DRow {
 export interface IndonesiaDeepDive {
   macro_kpis: {
     ihsg_close: number;
-    ihsg_1d_pct: number;
+    ihsg_1d_pct: number | null;
+    ihsg_prev_obs_date?: string | null;
     ihsg_ytd_pct: number;
     ihsg_obs_date?: string;
     net_foreign_1d_idr_b: number;

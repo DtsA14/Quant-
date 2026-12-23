@@ -15,7 +15,7 @@ from typing import Any, Callable, Dict, List, Optional
 from urllib.parse import urljoin, urlparse
 
 from app.ai_assistant import _deepseek_tools_fetch, _is_safe_public_url, _strip_html, requests
-from app.evidence_claims import _direction_of, extract_money_amounts, has_flow_context
+from app.evidence_claims import _direction_of, extract_money_amounts, has_flow_context, mentions_direction
 
 QUOTE_FOUND = "FOUND"
 QUOTE_NUMBERS_FOUND = "NUMBERS_FOUND"
@@ -169,7 +169,10 @@ def context_direction(quote: str, title: str, page_text: str) -> Optional[str]:
     """
     Arah arus untuk kutipan baris tabel ("(BBCA) - Rp97,69 miliar"), dari istilah net buy/net sell terdekat
     sebelum baris itu dan dari judul. Bila keduanya bertentangan, arahnya dianggap tidak diketahui.
+    Kutipan yang menyebut arahnya sendiri selalu menang: judul bisa membahas seluruh pasar atau saham lain (NEW-07).
     """
+    if mentions_direction(quote):
+        return _direction_of(quote)
     head = headline_direction(title)
     near: Optional[str] = None
     page = re.sub(r"\s+", " ", page_text or "")

@@ -140,8 +140,7 @@ def _save_local(state: Dict[str, Any]) -> None:
 def _sanitize_state_queues(state: Dict[str, Any]) -> Dict[str, Any]:
     """Pastikan antrean selalu bersih dari duplikat per-ticker/fund-flow dan tidak bentrok dengan item yang sudah PASS."""
     dedup_pass = _dedup_records(list(state.get("auto_applied_log") or []), limit=30)
-    passed_keys = {_record_dedup_key(r) for r in dedup_pass}
-    raw_q = [r for r in (state.get("quarantine_queue") or []) if _record_dedup_key(r) not in passed_keys]
+    raw_q = _without_passed(list(state.get("quarantine_queue") or []), dedup_pass)
     state["auto_applied_log"] = dedup_pass
     state["quarantine_queue"] = _dedup_records(raw_q, limit=40)
     state["rejected_log"] = _dedup_records(list(state.get("rejected_log") or []), limit=30)
@@ -225,6 +224,29 @@ def _record_dedup_key(rec: Dict[str, Any]) -> str:
     return f"ff|{prov_norm}|{asset_norm}|{net_val}"
 
 
+def _without_passed(queue: List[Dict[str, Any]], passed: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """
+    Buang item karantina yang sudah tercakup data PASS. Kunci override hanya ticker, jadi bukti yang lebih baru dari
+    entri PASS-nya harus tetap ditinjau (NEW-06), kecuali isinya cuma mengulang sumber & status yang sama.
+    """
+    by_key: Dict[str, Dict[str, Any]] = {}
+    for rec in passed:
+        by_key.setdefault(_record_dedup_key(rec), rec)
+    out = []
+    for rec in queue:
+        old = by_key.get(_record_dedup_key(rec))
+        if old is not None:
+            if str(rec.get("kind", "")).lower() != "flow_override":
+                continue
+            if str(rec.get("created_at_utc") or "") <= str(old.get("created_at_utc") or ""):
+                continue
+            new_d, old_d = rec.get("data") or {}, old.get("data") or {}
+            if new_d.get("source_url") and all(new_d.get(k) == old_d.get(k) for k in ("source_url", "flow_20d_status")):
+                continue
+        out.append(rec)
+    return out
+
+
 def _dedup_records(records: List[Dict[str, Any]], limit: int) -> List[Dict[str, Any]]:
     seen = set()
     out: List[Dict[str, Any]] = []
@@ -256,12 +278,11 @@ def record_auto_pipeline_run(run_result: Dict[str, Any]) -> Dict[str, Any]:
     existing_pass: List[Dict[str, Any]] = list(state.get("auto_applied_log") or [])
     dedup_pass = _dedup_records(list(run_result.get("auto_applied") or []) + existing_pass, limit=30)
     state["auto_applied_log"] = dedup_pass
-    passed_keys = {_record_dedup_key(r) for r in dedup_pass}
 
     # Bersihkan item di Quarantine yang ternyata sudah PASS di auto_applied_log!
     existing_q: List[Dict[str, Any]] = list(state.get("quarantine_queue") or [])
     new_q: List[Dict[str, Any]] = list(run_result.get("quarantine_items") or [])
-    filtered_q = [r for r in (new_q + existing_q) if _record_dedup_key(r) not in passed_keys]
+    filtered_q = _without_passed(new_q + existing_q, dedup_pass)
     state["quarantine_queue"] = _dedup_records(filtered_q, limit=40)
 
     existing_rej: List[Dict[str, Any]] = list(state.get("rejected_log") or [])
@@ -345,8 +366,7 @@ def apply_layer_c_quarantine_results(
         it["resolved_action"] = "layer_c_auto_reject"
 
     dedup_pass = _dedup_records(promoted + list(state.get("auto_applied_log") or []), limit=40)
-    passed_keys = {_record_dedup_key(r) for r in dedup_pass}
-    filtered_rem = [r for r in remaining if _record_dedup_key(r) not in passed_keys]
+    filtered_rem = _without_passed(remaining, dedup_pass)
 
     state["auto_applied_log"] = dedup_pass
     state["quarantine_queue"] = _dedup_records(filtered_rem, limit=40)
@@ -384,10 +404,9 @@ def approve_recommended_quarantine(
         return [], remaining, state
 
     dedup_pass = _dedup_records(approved + list(state.get("auto_applied_log") or []), limit=40)
-    passed_keys = {_record_dedup_key(r) for r in dedup_pass}
     state["auto_applied_log"] = dedup_pass
     state["quarantine_queue"] = _dedup_records(
-        [r for r in remaining if _record_dedup_key(r) not in passed_keys],
+        _without_passed(remaining, dedup_pass),
         limit=40,
     )
     saved = persist_auto_state(state)

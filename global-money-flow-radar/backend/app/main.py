@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 from contextlib import asynccontextmanager
 from datetime import date
 from typing import Any, Dict, List, Literal, Optional
@@ -75,6 +76,17 @@ from app.schemas import (
 from app.ws_live import live_crypto
 
 
+# NEW-05: tertutup selama data tersimpan dimuat saat server baru menyala, supaya skor tidak sempat dihitung tanpa override
+_hydrated = threading.Event()
+_hydrated.set()
+_HYDRATION_WAIT_SECONDS = 20.0
+
+
+def _require_hydrated() -> None:
+    if not _hydrated.wait(_HYDRATION_WAIT_SECONDS):
+        raise HTTPException(status_code=503, detail="Server baru menyala, data tersimpan masih dimuat. Coba lagi sebentar.")
+
+
 def _hydrate_auto_applied_on_startup() -> None:
     """Pulihkan entri auto-applied (PASS) dari Firestore ke store lokal saat cold-start Cloud Run."""
     try:
@@ -96,11 +108,14 @@ def _hydrate_auto_applied_on_startup() -> None:
                 add_fund_flow_entry(data)
     except Exception:
         pass
+    finally:
+        _hydrated.set()
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     init_db()
+    _hydrated.clear()
 
     def _startup_warmup() -> None:
         _hydrate_auto_applied_on_startup()
@@ -162,7 +177,7 @@ def health_check() -> HealthResponse:
     )
 
 
-@app.get("/api/v1/snapshot", tags=["Radar"])
+@app.get("/api/v1/snapshot", tags=["Radar"], dependencies=[Depends(_require_hydrated)])
 def get_snapshot(
     base_currency: Literal["IDR", "USD"] = Query(default="IDR"),
     force_refresh: bool = Query(default=False),
@@ -181,7 +196,7 @@ def get_snapshot(
     return _inject_live_crypto(snap)
 
 
-@app.get("/api/v1/instruments/{ticker}", tags=["Radar"])
+@app.get("/api/v1/instruments/{ticker}", tags=["Radar"], dependencies=[Depends(_require_hydrated)])
 def get_instrument_detail(
     ticker: str,
     base_currency: Literal["IDR", "USD"] = Query(default="IDR"),
@@ -216,7 +231,7 @@ def compute_sbn_bond_math(req: BondMathRequest) -> Dict[str, Any]:
         raise HTTPException(status_code=400, detail=str(exc))
 
 
-@app.get("/api/v1/flows/override", tags=["Flows"])
+@app.get("/api/v1/flows/override", tags=["Flows"], dependencies=[Depends(_require_hydrated)])
 def list_flow_overrides() -> Dict[str, Dict[str, Any]]:
     return get_all_flow_overrides()
 
@@ -250,7 +265,7 @@ def save_flow_override(
     }
 
 
-@app.get("/api/v1/fund-flows", tags=["Flows"])
+@app.get("/api/v1/fund-flows", tags=["Flows"], dependencies=[Depends(_require_hydrated)])
 def get_fund_flows() -> List[Dict[str, Any]]:
     stored = list_fund_flow_entries()
     return stored if stored else build_default_flow_reconciliation()
@@ -271,6 +286,7 @@ def trigger_refresh(
     base_currency: Literal["IDR", "USD"] = Query(default="IDR"),
     _caller: Optional[Dict[str, Any]] = Depends(verify_mutation_auth),
 ) -> Dict[str, Any]:
+    _require_hydrated()
     snap = refresh_and_cache(base_currency=base_currency)
     return {
         "status": "refreshed",

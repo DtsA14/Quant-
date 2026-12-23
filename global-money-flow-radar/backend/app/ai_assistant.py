@@ -1026,6 +1026,36 @@ def _compact_snapshot_for_brief(snapshot: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+_IHSG_PCT_RE = re.compile(
+    r"\bIHSG\s*(?:\(?\s*(?:YTD|1D|1H)\s*\)?\s*)?(?:(?:naik|turun|menguat|melemah|anjlok|melonjak)\s+(?:tipis\s+)?)?([+\-−–]?\s?\d+(?:[.,]\d+)?)\s*%",
+    re.IGNORECASE,
+)
+
+
+def _drop_unmatched_ihsg_claims(lines: Any, kpis: Dict[str, Any]) -> List[str]:
+    """
+    NEW-09: persentase IHSG di brief harus sama dengan snapshot (1 hari atau YTD). Angka lain berasal dari judul berita
+    tanpa periode: keterangan dalam kurungnya dibuang, atau seluruh barisnya bila angkanya di luar kurung.
+    """
+    known = [abs(float(kpis[k])) for k in ("ihsg_1d_pct", "ihsg_ytd_pct") if kpis.get(k) is not None]
+
+    def bad(text: str) -> bool:
+        for m in _IHSG_PCT_RE.finditer(text):
+            val = abs(float(re.sub(r"[^\d.]", "", m.group(1).replace(",", "."))))
+            if not any(abs(val - k) <= 0.051 for k in known):
+                return True
+        return False
+
+    out: List[str] = []
+    for line in lines if isinstance(lines, list) else []:
+        text = str(line or "").strip()
+        if bad(text):
+            text = re.sub(r"\s*\([^()]*\)", lambda m: "" if bad(m.group(0)) else m.group(0), text)
+        if text and not bad(text):
+            out.append(text)
+    return out
+
+
 def run_ai_executive_brief(
     provider: Literal["deepseek", "openrouter"],
     api_key: str,
@@ -1049,9 +1079,13 @@ def run_ai_executive_brief(
         "2. DILARANG mengubah verdict: jika instrumen berstatus WAIT, jangan pernah rekomendasikan BUY.\n"
         "3. Jelaskan implikasi praktis untuk investor berbasis IDR/USD (perhatikan FX carry, durasi SBN, & daftar 14 HSC Blacklist).\n"
         "4. KONTEKS SENTIMEN & KATALIS BERITA (RSS): Jika diberikan daftar headline RSS terbaru, pilih HANYA 3-5 berita yang paling relevan dengan aset Radar / makro RI-Global dan rangkum sentimen/katalisnya di field `news_sentiment_catalysts` sambil menyebut sumber singkatnya (mis. `[Kontan]`, `[CoinDesk]`, `[Federal Reserve]`). "
-        "Berita RSS HANYA boleh dipakai sebagai konteks sentimen/katalis — DILARANG dipakai untuk mengubah Gatekeeper Verdict atau mengarang angka yang tidak ada di snapshot maupun kutipan RSS.\n"
+        "Berita RSS HANYA boleh dipakai sebagai konteks sentimen/katalis — DILARANG dipakai untuk mengubah Gatekeeper Verdict atau mengarang angka yang tidak ada di snapshot maupun kutipan RSS. "
+        "Persentase kinerja dari headline HANYA boleh dikutip bila headline itu menyebut periodenya; bila tidak, jangan tulis angkanya.\n"
         "5. AUDIT KUALITAS DATA: Jika field `data_health_warnings` tidak kosong, WAJIB cantumkan ringkas di `risks_and_red_flags` dengan awalan `Kualitas Data:` agar investor langsung tahu bila ada feed/indeks/ETF yang tertinggal, basi, atau anomalik. Jika `data_health_warnings` kosong (`[]`), JANGAN membuat peringatan kualitas data buatan.\n"
-        "6. Balas HANYA dalam JSON valid dengan struktur:\n"
+        "6. ARAH KURS untuk investor IDR: USD/IDR naik (rupiah melemah) = nilai aset USD dalam rupiah NAIK; USD/IDR turun (rupiah menguat) = nilainya TURUN. "
+        "Risiko kurs aset USD adalah rupiah MENGUAT setelah beli. DILARANG menulis bahwa rupiah melemah merugikan pemegang aset USD.\n"
+        "7. Verdict `BUY CANDIDATE (PULLBACK/CONDITIONAL)` berarti layak beli bersyarat di zona `pb_entry`. Jangan menyebut seluruh ekuitas RI 'belum valid entry' bila ada saham .JK berstatus ini; tulis 'tunggu zona pullback'.\n"
+        "8. Balas HANYA dalam JSON valid dengan struktur:\n"
         "{\n"
         '  "regime_label": "RISK-ON | MIXED / ROTATIONAL | DEFENSIVE / RISK-OFF",\n'
         '  "headline": "Judul singkat 1 kalimat tajam dalam Bahasa Indonesia",\n'
@@ -1086,6 +1120,7 @@ def run_ai_executive_brief(
         expect_json=True,
     )
     parsed = _extract_json_block(llm_res["content"])
+    kpis = (snapshot.get("indonesia_deep_dive") or {}).get("macro_kpis") or {}
 
     return {
         "provider": llm_res["provider"],
@@ -1094,15 +1129,11 @@ def run_ai_executive_brief(
         "snapshot_generated_at": snapshot.get("meta", {}).get("generated_at_utc"),
         "regime_label": str(parsed.get("regime_label") or "MIXED / ROTATIONAL"),
         "headline": str(parsed.get("headline") or parsed.get("raw_text") or "Executive Brief selesai dibuat."),
-        "macro_pulse": parsed.get("macro_pulse") if isinstance(parsed.get("macro_pulse"), list) else [],
-        "news_sentiment_catalysts": (
-            [str(x) for x in parsed.get("news_sentiment_catalysts") if x]
-            if isinstance(parsed.get("news_sentiment_catalysts"), list)
-            else []
-        ),
+        "macro_pulse": _drop_unmatched_ihsg_claims(parsed.get("macro_pulse"), kpis),
+        "news_sentiment_catalysts": _drop_unmatched_ihsg_claims(parsed.get("news_sentiment_catalysts"), kpis),
         "rss_headlines_used": len(rss_ctx),
         "top_actionable_setups": parsed.get("top_actionable_setups") if isinstance(parsed.get("top_actionable_setups"), list) else [],
-        "risks_and_red_flags": parsed.get("risks_and_red_flags") if isinstance(parsed.get("risks_and_red_flags"), list) else [],
+        "risks_and_red_flags": _drop_unmatched_ihsg_claims(parsed.get("risks_and_red_flags"), kpis),
         "daily_action_checklist": parsed.get("daily_action_checklist") if isinstance(parsed.get("daily_action_checklist"), list) else [],
         "usage": llm_res.get("usage"),
     }

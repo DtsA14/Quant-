@@ -626,6 +626,11 @@ def fetch_cftc_tff_financial() -> Dict[str, Any]:
     return out
 
 
+def has_weekday_gap(prev: Any, last: Any) -> bool:
+    """True bila ada hari kerja di antara dua bar: bisa libur bursa, bisa juga bar yang hilang."""
+    return len(pd.bdate_range(prev, last)) > 2
+
+
 def fetch_ohlcv_http_single(ticker: str, period: str = "1y") -> Optional[pd.DataFrame]:
     """Penarik OHLCV ringan langsung via Yahoo Chart JSON API (tanpa dependensi sqlite3/yfinance)."""
     if requests is None:
@@ -671,6 +676,7 @@ def fetch_ohlcv_http_single(ticker: str, period: str = "1y") -> Optional[pd.Data
             },
             index=idx,
         )
+        null_dates = [d.strftime("%Y-%m-%d") for d in df.index[df["Close"].isna()]]
         df = df[~df.index.duplicated(keep="last")].dropna(subset=["Open", "High", "Low", "Close"]).sort_index()
         df["Volume"] = df["Volume"].fillna(0.0)
 
@@ -708,7 +714,26 @@ def fetch_ohlcv_http_single(ticker: str, period: str = "1y") -> Optional[pd.Data
             except Exception:
                 pass
 
+        df.attrs["null_dates"] = null_dates
         return df if len(df) >= 30 else None
+    except Exception:
+        return None
+
+
+def fetch_previous_close(ticker: str) -> Optional[float]:
+    """Penutupan hari bursa sebelumnya menurut Yahoo. Hanya pada range=1d `chartPreviousClose` berarti hari sebelumnya."""
+    if requests is None:
+        return None
+    try:
+        r = requests.get(
+            f"https://query1.finance.yahoo.com/v8/finance/chart/{ticker}",
+            params={"range": "1d", "interval": "1d"},
+            headers={"User-Agent": "Mozilla/5.0 (compatible; GlobalMoneyFlowRadar/1.2)"},
+            timeout=8,
+        )
+        meta = r.json()["chart"]["result"][0]["meta"]
+        val = float(meta.get("previousClose") or meta.get("chartPreviousClose") or 0.0)
+        return val if val > 0 else None
     except Exception:
         return None
 
@@ -721,6 +746,8 @@ def fetch_ohlcv_yfinance(tickers: List[str], period: str = "1y") -> Dict[str, pd
         eff_period = "2y" if (tk == "^JKSE" and period == "1y") else period
         df = fetch_ohlcv_http_single(tk, period=eff_period)
         if df is not None:
+            if tk == "^JKSE" and has_weekday_gap(df.index[-2], df.index[-1]):
+                df.attrs["previous_close"] = fetch_previous_close(tk)
             return tk, df
         if yf is None:
             return tk, None

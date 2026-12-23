@@ -32,6 +32,7 @@ from app.evidence_claims import (
     has_flow_context,
     is_category_figure,
     is_duplicate_fund_flow,
+    same_period,
     is_syndicated_copy,
     matching_idr_amounts,
     source_origin,
@@ -662,7 +663,7 @@ def _has_hard_integrity_error(record: Dict[str, Any]) -> Optional[str]:
     data = record.get("data") or {}
     val = record.get("validation") or {}
     det_reasons = " ".join(str(r) for r in (val.get("deterministic_reasons") or [])).lower()
-    for kw in ("blacklist", "bukan arus", "inkonsistensi", "tidak memuat angka", "terlalu lama", "tidak wajar", "kosong"):
+    for kw in ("blacklist", "bukan arus", "inkonsistensi", "tidak memuat angka", "terlalu lama", "tidak wajar", "kosong", "periode lain"):
         if kw in det_reasons:
             return f"Pelanggaran integritas deterministik ({kw})."
 
@@ -1405,6 +1406,7 @@ def run_validated_auto_pipeline(
     applied_indonesia_macro: Optional[Dict[str, Any]] = None
     stored_flows = _recent_applied_flows(applied_records or [])
     batch_flows: List[Dict[str, Any]] = []
+    skipped_duplicates = 0
 
     active_valid_tickers = set(VALID_UNIVERSE_SET) | {str(t).upper().strip() for t in (extra_universe_tickers or []) if t}
     dismissed_set = {str(t).upper().strip() for t in (dismissed_tickers or []) if t}
@@ -1506,6 +1508,18 @@ def run_validated_auto_pipeline(
             )
             if twin is not None and det["status"] != "REJECT":
                 det = {**det, "status": "REJECT", "reasons": [f"Duplikat: arus yang sama sudah tercatat dari {twin.get('provider')}."]}
+            # NEW-08: penyedia yang sama mengulang angka tersimpan, walau nama kelas asetnya sedikit berbeda
+            repeat = next(
+                (f for f in stored_flows if _provider_key(f) == _provider_key(ff) and is_duplicate_fund_flow(ff, f)), None
+            )
+            if repeat is not None and det["status"] != "REJECT":
+                if same_period(ff.get("period"), repeat.get("period")):
+                    skipped_duplicates += 1
+                    continue
+                det = {**det, "status": "QUARANTINE", "reasons": [
+                    f"Angkanya sama persis dengan data tersimpan untuk periode lain ({repeat.get('period')}) — cek dulu periodenya.",
+                    *det["reasons"],
+                ]}
             crit = critic_map.get(f"ff_{idx}", {"decision": "QUARANTINE", "reason": "Tidak ada putusan AI Critic."})
             source_check = ff.pop("source_check", None)
             final_dec = _combine_decisions(det["status"], crit["decision"])
@@ -1617,6 +1631,7 @@ def run_validated_auto_pipeline(
             "layer_c_promoted": layer_c_stats.get("promoted", 0),
             "layer_c_rejected": layer_c_stats.get("auto_rejected", 0),
             "suggested_bei_count": len(verified_asset_suggestions),
+            "skipped_duplicates": skipped_duplicates,
         },
         "task_summaries": task_summaries,
         "auto_applied": auto_applied,

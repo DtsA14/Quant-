@@ -123,18 +123,18 @@ def _close(a: float, b: float, abs_tol: float) -> bool:
 # ------------------------------------------------------------------------------
 _OUT_RE = re.compile(
     r"\b(outflows?|withdrew|withdrawn|withdrawals?|pulled(?!\s+in)|shed|lost|redemptions?|redeemed|net\s+(?:foreign\s+)?sell(?:ing)?|"
-    r"net\s+sales|sold|(?:jual|penjualan)\s+bersih|keluar|dilepas|melepas)\b|流出",
+    r"net\s+sales|sold|(?:(?:di)?jual|penjualan)\s+bersih|keluar|dilepas|melepas)\b|流出",
     re.IGNORECASE,
 )
 _IN_RE = re.compile(
     r"\b(inflows?|drew|drawn|attracted|added|gained|took\s+in|pulled\s+in|poured|net\s+(?:foreign\s+)?buy(?:ing)?|"
-    r"net\s+purchases?|(?:beli|pembelian)\s+bersih|masuk|memborong)\b|流入",
+    r"net\s+purchases?|(?:(?:di)?beli|pembelian)\s+bersih|masuk|memborong|diborong)\b|流入",
     re.IGNORECASE,
 )
 # Istilah yang memang berarti arus dana, bukan pergerakan harga
 _STRONG_FLOW_RE = re.compile(
     r"\b(inflows?|outflows?|fund\s+flows?|flows?|net\s+(?:foreign\s+)?(?:buy|sell)(?:ing)?|net\s+(?:purchases?|sales)|"
-    r"redemptions?|withdrew|withdrawals?|(?:beli|jual|pembelian|penjualan)\s+bersih|arus\s+(?:dana|modal|asing)|dana\s+(?:asing|masuk|keluar)|"
+    r"redemptions?|withdrew|withdrawals?|(?:(?:di)?beli|(?:di)?jual|pembelian|penjualan)\s+bersih|arus\s+(?:dana|modal|asing)|dana\s+(?:asing|masuk|keluar)|"
     r"asing|foreign(?:ers)?|creations?)\b|资金|流入|流出",
     re.IGNORECASE,
 )
@@ -164,6 +164,10 @@ def _direction_of(text: str) -> Optional[str]:
     if has_out == has_in:
         return None
     return "OUT" if has_out else "IN"
+
+
+def mentions_direction(text: str) -> bool:
+    return bool(_OUT_RE.search(text or "") or _IN_RE.search(text or ""))
 
 
 def _clause_around(text: str, amt: MoneyAmount) -> str:
@@ -439,7 +443,9 @@ def _asset_identity(asset_class: str) -> frozenset:
     detail = set(re.findall(r"[a-z]{4,}", asset_class.lower())) & {
         "technology", "tech", "healthcare", "financials", "financial", "energy", "sector", "yield", "treasury", "long",
     }
-    return frozenset(_tags(asset_class, _ASSET_CLASS_RES) | _tags(asset_class, _REGION_RES, 0) | detail)
+    # NEW-08: "Global Bonds" = "Bond Funds"; tanpa wilayah berarti global
+    regions = _tags(asset_class, _REGION_RES, 0) - {"GLOBAL"}
+    return frozenset(_tags(asset_class, _ASSET_CLASS_RES) | regions | detail)
 
 
 def is_duplicate_fund_flow(a: Dict[str, Any], b: Dict[str, Any]) -> bool:
@@ -452,6 +458,22 @@ def is_duplicate_fund_flow(a: Dict[str, Any], b: Dict[str, Any]) -> bool:
         return False
     ident = _asset_identity(str(a.get("asset_class") or ""))
     return bool(ident) and ident == _asset_identity(str(b.get("asset_class") or ""))
+
+
+_PERIOD_END_RE = re.compile(r"(\d{1,2})\s+([A-Za-z]{3})[a-z]*")
+_MONTHS = {
+    "jan": 1, "feb": 2, "mar": 3, "apr": 4, "mei": 5, "may": 5, "jun": 6, "jul": 7, "agu": 8, "aug": 8,
+    "sep": 9, "okt": 10, "oct": 10, "nov": 11, "des": 12, "dec": 12,
+}
+
+
+def same_period(a: Any, b: Any) -> bool:
+    """True bila tanggal akhir kedua periode sama. Periode yang tidak terbaca dianggap berbeda."""
+    ends = []
+    for text in (a, b):
+        found = [(int(d), _MONTHS[m.lower()]) for d, m in _PERIOD_END_RE.findall(str(text or "")) if m.lower() in _MONTHS]
+        ends.append(found[-1] if found else None)
+    return ends[0] is not None and ends[0] == ends[1]
 
 
 # Rentang kurs yang masih masuk akal untuk mencocokkan nominal Rp di kutipan dengan klaim dalam USD

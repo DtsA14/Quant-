@@ -230,6 +230,9 @@ def build_radar_snapshot(base_currency: str = "IDR") -> Dict[str, Any]:
         usdidr_rate=usdidr_rate,
         jkse_df=ohlcv.get("^JKSE"),
         indonesia_macro_override=id_macro_override,
+        idx_trading_dates={
+            d.strftime("%Y-%m-%d") for tk, df in ohlcv.items() if tk.endswith(".JK") for d in df.index[-6:]
+        },
     )
     matrix_4d = build_matrix_4d(
         macro_plumbing,

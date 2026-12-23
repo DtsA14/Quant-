@@ -1682,15 +1682,23 @@ export default function HomePage() {
                         1H{" "}
                         <span
                           className={
-                            snapshot.indonesia_deep_dive.macro_kpis.ihsg_1d_pct >= 0
-                              ? "text-emerald-400"
-                              : "text-rose-400"
+                            snapshot.indonesia_deep_dive.macro_kpis.ihsg_1d_pct == null
+                              ? "text-slate-400"
+                              : snapshot.indonesia_deep_dive.macro_kpis.ihsg_1d_pct >= 0
+                                ? "text-emerald-400"
+                                : "text-rose-400"
                           }
                         >
                           {formatPctId(snapshot.indonesia_deep_dive.macro_kpis.ihsg_1d_pct, true, 2)}
                         </span>{" "}
                         · YTD {formatPctId(snapshot.indonesia_deep_dive.macro_kpis.ihsg_ytd_pct, false, 1)}
                       </span>
+                      {snapshot.indonesia_deep_dive.macro_kpis.ihsg_prev_obs_date && (
+                        <span className="block text-[11px] text-slate-400 mt-0.5">
+                          {formatShortDate(snapshot.indonesia_deep_dive.macro_kpis.ihsg_obs_date)} dibanding{" "}
+                          {formatShortDate(snapshot.indonesia_deep_dive.macro_kpis.ihsg_prev_obs_date)}
+                        </span>
+                      )}
                     </div>
 
                     <div className="surface-card rounded-xl p-3.5 sm:p-4">
