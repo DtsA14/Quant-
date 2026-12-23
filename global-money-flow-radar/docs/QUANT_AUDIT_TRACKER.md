@@ -7,7 +7,7 @@
 - **Audit Scope:** Quant Engine (`radar_engine.py`), Scheduler & Carry-Forward (`scheduler.py`), Authentication (`auth.py`), AI Multi-Layer Validator (`ai_validator.py`), Regression Tests (`test_radar_engine.py`, `test_p0_hardening.py`, `test_p1_quant_math.py`)
 - **Repro Script:** [`docs/repro/wave1_5_repro.py`](./repro/wave1_5_repro.py) (offline-deterministic, zero network calls)
 - **Test Environment:** Python `3.12.16` | `pandas 3.1.2` | Linux
-- **Current Verdict:** **IN PROGRESS — P0 & P1 CLOSED; P1.1, P2 & P3 lulus di kode (`b26287d`, `df72668`, `9021da1`; `5/5` Wave 1.5 Exp PASS, `70/70` unittest OK), `NEW-01` diperbaiki (`60ea2b5`), belum dideploy** *(tersisa verifikasi live & sisa pemecahan `W1-05`)*
+- **Current Verdict:** **IN PROGRESS — P0 & P1 CLOSED; P1.1, P2 & P3 lulus di kode (`b26287d`, `df72668`, `9021da1`; `5/5` Wave 1.5 Exp PASS, `80/80` unittest OK), `NEW-02` (`8f17c59`) & `NEW-01` diperbaiki (`60ea2b5`), belum dideploy** *(tersisa verifikasi live & sisa pemecahan `W1-05`)*
 
 ---
 
@@ -169,6 +169,7 @@ Perintah reproduksi (offline, deterministik, dari `global-money-flow-radar/backe
 
 ### Temuan Baru
 - [x] **`NEW-01` (`BONUS-01` Residual — Umur Override Selalu Diperbarui):** `upsert_flow_override()` selalu menulis `updated_at_utc = now`, sehingga login (sinkronisasi Firestore), server start, dan persetujuan karantina membuat data lama tampak `FRESH` dan batas 14/21 hari tidak pernah tercapai. **Perbaikan (`60ea2b5`):** tanggal asli (`updatedAt` / `created_at_utc`) ikut dibawa; saat login & start, data lama tidak menimpa yang lebih baru; tanggal kosong/rusak/masa depan menjadi `UNKNOWN_TIMESTAMP`. *(Selesai di kode, menunggu deploy backend + frontend.)*
+- [x] **`NEW-02` (Arus Asing BEI — Basis Pasar Tercampur):** 1D memakai seluruh pasar (−Rp490,88 M, 22 Des), YTD memakai pasar reguler (−Rp133,13 T; pembanding seluruh pasar −Rp105,97 T per 18 Des). **Perbaikan (`8f17c59`):** `foreign_flow.py` membaca basis dari kutipan sumber; hanya seluruh pasar yang diterima. YTD tanpa keterangan pasar harus wajar terhadap angka terverifikasi sebelumnya (maks. Rp1,5 T per hari bursa, minimal Rp2 T). Data campuran yang sudah tersimpan kembali ke acuan seluruh pasar. *(Selesai di kode, menunggu deploy backend + frontend.)*
 
 ### Catatan Metodologi P3
 - **`AQ-01`:** Skor pada R:R 1,5 / 2,0 / 2,5 / 3,0 sama dengan tabel PRD v1.1; di antaranya interpolasi linear, di bawah 1,5 menurun ke 20 (R:R 1,0) lalu 0. Ambang gatekeeper (1,5 & 2,0) tidak berubah.
@@ -215,3 +216,4 @@ Setiap patch di Wave 2 **wajib** melewati 5 tahap berikut sebelum status diubah 
 | **AQ-09** | P3 | OPEN (SMA ATR) | `df72668` | `TestAQ09WilderATR` **PASS** | Cocok dengan definisi rekursif; uji gap, outlier, histori pendek. Data sintetis: selisih vs SMA rata-rata 5,5%, maks 16,2% | **PASS (kode) / verifikasi live pending** |
 | **W1-05** | P3 | OPEN (God files) | `9021da1` | `54/54` + Exp 1–5 **PASS** | 51 definisi AST-identik; snapshot demo identik sebelum/sesudah | **TAHAP 1 PASS (kode) / sisa OPEN** |
 | **NEW-01** | P1.1 | FAIL (data 30 hari → `FRESH`) | `60ea2b5` | `test_new01_override_ttl.py` (SQL & JSON store) **PASS** | Test yang sama gagal di kode sebelumnya. Sinkronisasi login di frontend baru lolos `tsc`/build | **PASS (kode) / verifikasi live pending** |
+| **NEW-02** | — | FAIL (1D seluruh pasar vs YTD reguler) | `8f17c59` | `test_foreign_flow_basis.py` **PASS** | Memakai kutipan asli run 23 Des 2026 | **PASS (kode) / verifikasi live pending** |
