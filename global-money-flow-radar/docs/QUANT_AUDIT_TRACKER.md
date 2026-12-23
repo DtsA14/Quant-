@@ -176,7 +176,7 @@ Perintah reproduksi (offline, deterministik, dari `global-money-flow-radar/backe
   - **Aturan 2 keraguan:** tanggal yang tidak terbaca tidak lagi dihitung, kecuali ada pelanggaran nyata. Item tanpa tanggal tetap tidak pernah `PASS` langsung dari Rule Guard (`AI-01` tetap berlaku).
   - **Penjaga baru:** total kategori/indeks untuk satu ETF (QQQ +$40B), arus sama dari dua penyedia (SoSoValue & Farside −$0,90B), basis pasar arus mingguan BEI, dan sumber berupa halaman depan situs.
   - **UI:** alasan aturan yang menolak kini ditampilkan, plus label `Disetujui manual` / `Ditolak manual`. Sebelumnya item yang disetujui manual tertulis `Ditolak`.
-  - **Simulasi ulang 24 item asli:** 7 karantina, 17 ditolak (11 di antaranya bersumber halaman depan situs). Isi halaman disimulasikan; pengambilan halaman berita asli belum diuji live.
+  - **Simulasi ulang 24 item asli:** 7 karantina, 17 ditolak (12 di antaranya bersumber halaman depan situs). Isi halaman disimulasikan; pengambilan halaman berita asli belum diuji live.
   - **Sisa:** data lama tidak dibersihkan otomatis. Override QQQ skor 78 dan entri ganda ETF Bitcoin masih aktif di live.
 
 ### Catatan Metodologi P3
