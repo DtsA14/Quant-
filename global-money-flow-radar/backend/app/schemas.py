@@ -69,6 +69,7 @@ class AIAutoPipelineRequest(BaseModel):
     base_currency: Literal["IDR", "USD"] = Field(default="IDR")
     mode: Literal["daily", "weekly", "full"] = Field(default="full")
     enable_web_search: bool = Field(default=True)
+    skip_if_done_today: bool = Field(default=False)
 
 
 class QuarantineResolveRequest(BaseModel):

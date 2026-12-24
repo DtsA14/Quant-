@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import threading
 from contextlib import asynccontextmanager
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Dict, List, Literal, Optional
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, WebSocket, WebSocketDisconnect
@@ -20,7 +20,7 @@ from app.ai_validator import (
     validate_flow_override_deterministic,
     validate_fund_flow_deterministic,
 )
-from app.auth import verify_mutation_auth
+from app.auth import verify_mutation_auth, verify_pipeline_auth
 from app.cache import cache
 from app.config import settings
 from app.database import (
@@ -397,22 +397,45 @@ def get_ai_auto_status() -> Dict[str, Any]:
     return load_auto_state(force_remote=False)
 
 
+def _pipeline_done_today(last_run: Optional[Dict[str, Any]], mode: str) -> bool:
+    """NEW-13: sudah ada run sejak 06:00 WIB hari ini yang mencakup mode ini dan minimal satu tugasnya berhasil."""
+    run = last_run or {}
+    try:
+        ran_at = datetime.strptime(str(run.get("ran_at_utc")), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+    except ValueError:
+        return False
+    wib = timezone(timedelta(hours=7))
+    start = datetime.now(wib).replace(hour=6, minute=0, second=0, microsecond=0)
+    ok = any(isinstance(t, dict) and t.get("status") == "OK" for t in run.get("task_summaries") or [])
+    return ok and ran_at >= start and run.get("mode") in ("full", mode)
+
+
 @app.post("/api/v1/ai/auto-pipeline", tags=["AI & News"])
 def trigger_ai_auto_pipeline(
     req: AIAutoPipelineRequest,
     x_ai_api_key: Optional[str] = Header(default=None, alias="X-AI-Api-Key"),
-    _caller: Optional[Dict[str, Any]] = Depends(verify_mutation_auth),
+    _caller: Optional[Dict[str, Any]] = Depends(verify_pipeline_auth),
 ) -> Dict[str, Any]:
     """
-    Endpoint pipeline otomatis (dipicu GitHub Actions OIDC cron 08:00 WIB atau tombol manual pemilik):
+    Endpoint pipeline otomatis (dipicu Cloud Scheduler 07:53 WIB, GitHub Actions sebagai cadangan, atau tombol manual pemilik):
     1. Collector + AI Extractor -> 2. Multi-Layer Validator (Deterministic + AI Critic)
     -> 3. Lapisan C Cross-Check Verifier -> 4. Auto Executive Brief -> 5. Web Push Pagi PWA.
     """
+    # Kunci server hanya untuk Cloud Scheduler; pemicu lain tetap wajib mengirim kuncinya sendiri
+    if not x_ai_api_key and (_caller or {}).get("auth_type") == "cloud_scheduler":
+        x_ai_api_key = settings.deepseek_api_key
+        if not x_ai_api_key:
+            raise HTTPException(status_code=503, detail="DEEPSEEK_API_KEY belum terpasang di Cloud Run.")
     if not x_ai_api_key:
         raise HTTPException(
             status_code=400,
             detail="Header X-AI-Api-Key wajib diisi (kunci hanya dikirim per-request dari GitHub Secret / browser).",
         )
+
+    if req.skip_if_done_today:
+        last_run = load_auto_state(force_remote=True).get("last_run")
+        if _pipeline_done_today(last_run, req.mode):
+            return {"status": "skipped", "reason": "Run hari ini sudah selesai.", "run": last_run}
 
     def _apply_ov(ov: Dict[str, Any]) -> None:
         upsert_flow_override(

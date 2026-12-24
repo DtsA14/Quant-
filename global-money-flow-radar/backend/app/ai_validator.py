@@ -32,6 +32,7 @@ from app.evidence_claims import (
     has_flow_context,
     is_category_figure,
     is_duplicate_fund_flow,
+    quoted_amount_confirmed,
     same_period,
     is_syndicated_copy,
     matching_idr_amounts,
@@ -785,7 +786,7 @@ def _record_origin(record: Dict[str, Any]) -> str:
     return stored or source_origin((record.get("data") or {}).get("source_url"))
 
 
-def _verify_promotion(verdict: Dict[str, Any], indep: List[Dict[str, Any]]) -> Optional[str]:
+def _verify_promotion(verdict: Dict[str, Any], indep: List[Dict[str, Any]], data: Dict[str, Any]) -> Optional[str]:
     """AI-04: None bila PROMOTE_PASS sah; selain itu alasan penolakannya. Putusan Judge saja tidak pernah cukup."""
     if not indep:
         return "belum ditemukan sumber independen TIER_1/TIER_2"
@@ -795,7 +796,14 @@ def _verify_promotion(verdict: Dict[str, Any], indep: List[Dict[str, Any]]) -> O
     checklist = verdict.get("checklist") or {}
     # Hanya boolean True asli yang diterima; "true"/1/null dianggap belum terverifikasi
     missing = [k for k in LAYER_C_CHECKLIST if checklist.get(k) is not True]
-    return f"checklist belum terpenuhi ({', '.join(missing)})" if missing else None
+    if missing:
+        return f"checklist belum terpenuhi ({', '.join(missing)})"
+    # NEW-11: Judge pernah mencocokkan angka latar di catatan (TLT 2 Des), bukan angka di kutipan bukti (18 Des)
+    hit = next(h for h in indep if h["url"] == url)
+    confirmed = quoted_amount_confirmed(str(data.get("evidence_quote") or ""), f"{hit.get('title')}. {hit.get('snippet')}")
+    if confirmed is None:
+        return "nominal di kutipan tidak bisa dibaca otomatis"
+    return None if confirmed else "nominal di kutipan tidak disebut sumber pembanding"
 
 
 def run_layer_c_crosscheck(
@@ -956,6 +964,7 @@ def run_layer_c_crosscheck(
         "   - instrument_match: ticker/kelas aset & wilayah sama; - direction_match: arah inflow/outflow sama;\n"
         "   - amount_currency_match: nominal DAN mata uang sama; - period_match: periode pelaporan sama (harian/mingguan/YTD tidak tertukar);\n"
         "   - metric_match: definisi metrik sama (FLOW vs STOCK); - independent_origin: bukan sindikasi, kutipan, atau rilis pers yang sama dengan sumber awal.\n"
+        "   Yang dicocokkan adalah nominal di `evidence_quote`, BUKAN angka lain di `note`.\n"
         "   Isi false jika tidak disebut di title/snippet. `corroborating_url` WAJIB disalin persis dari `independent_credible_sources`.\n"
         "2. Putuskan `REJECT` JIKA: sumber independen membantah angka/arahnya, ATAU ternyata data hanya 1 hari (1D) / kumulatif YTD / proksi agregat yang tidak spesifik untuk ticker.\n"
         "3. Putuskan `KEEP_QUARANTINE` JIKA: belum ada sumber independen yang mengonfirmasi maupun membantah, namun data tampak wajar untuk dicek manual.\n"
@@ -1019,7 +1028,7 @@ def run_layer_c_crosscheck(
             {"decision": "KEEP_QUARANTINE", "corroborating_url": None, "reason": "Tidak ada putusan Lapisan C."},
         )
         dec = v["decision"]
-        block_reason = _verify_promotion(v, indep) if dec == "PROMOTE_PASS" else None
+        block_reason = _verify_promotion(v, indep, c.get("data") or {}) if dec == "PROMOTE_PASS" else None
         val["layer_c_checklist"] = {k: (v.get("checklist") or {}).get(k) is True for k in LAYER_C_CHECKLIST}
 
         if dec == "PROMOTE_PASS" and block_reason is None:

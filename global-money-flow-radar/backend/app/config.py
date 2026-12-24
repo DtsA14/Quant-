@@ -25,6 +25,11 @@ class Settings:
         "GITHUB_OIDC_AUDIENCE",
         "https://global-money-flow-api-1048939646469.asia-southeast1.run.app",
     )
+    # NEW-13: akun Cloud Scheduler yang boleh memicu pipeline, dan kunci AI dari Secret Manager khusus untuk pemicu itu
+    scheduler_service_account: str = os.getenv(
+        "SCHEDULER_SERVICE_ACCOUNT", "radar-scheduler@causal-orb-43zd3.iam.gserviceaccount.com"
+    )
+    deepseek_api_key: str = os.getenv("DEEPSEEK_API_KEY", "").strip()
     database_url: str = os.getenv("DATABASE_URL", "sqlite:///./radar_local.db")
     redis_url: str = os.getenv("REDIS_URL", "redis://localhost:6379/0")
     cache_ttl_seconds: int = int(os.getenv("CACHE_TTL_SECONDS", "300"))

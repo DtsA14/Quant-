@@ -106,6 +106,19 @@ def verify_github_oidc_token(token: str) -> Dict[str, Any]:
     return {"auth_type": "github_oidc", "repository": payload.get("repository"), "workflow": payload.get("workflow")}
 
 
+def verify_scheduler_oidc_token(token: str) -> Dict[str, Any]:
+    """NEW-13: token OIDC Google dari Cloud Scheduler, hanya untuk satu service account."""
+    if google_id_token is None or google_requests is None:
+        raise ValueError("Library google-auth tidak tersedia.")
+    if token.endswith("SIGNATURE_REMOVED_BY_GOOGLE"):
+        raise ValueError("Tanda tangan token dihapus Cloud Run sebelum sampai ke aplikasi.")
+    claims = google_id_token.verify_oauth2_token(token, google_requests.Request(), audience=settings.github_oidc_audience)
+    expected = settings.scheduler_service_account.strip().lower()
+    if not expected or claims.get("email_verified") is not True or str(claims.get("email", "")).lower() != expected:
+        raise ValueError("Service account tidak diizinkan.")
+    return {"auth_type": "cloud_scheduler", "email": claims["email"]}
+
+
 def _peek_jwt_issuer(token: str) -> str:
     try:
         parts = token.split(".")
@@ -115,6 +128,21 @@ def _peek_jwt_issuer(token: str) -> str:
         return str(payload.get("iss", ""))
     except Exception:
         return ""
+
+
+def verify_pipeline_auth(
+    authorization: Optional[str] = Header(default=None),
+    x_api_key: Optional[str] = Header(default=None),
+) -> Optional[Dict[str, Any]]:
+    """Sama dengan verify_mutation_auth, ditambah Cloud Scheduler. Dipakai hanya oleh endpoint auto-pipeline."""
+    if authorization and authorization.startswith("Bearer "):
+        token = authorization.split(" ", 1)[1].strip()
+        if _peek_jwt_issuer(token) in ("https://accounts.google.com", "accounts.google.com"):
+            try:
+                return verify_scheduler_oidc_token(token)
+            except Exception as exc:
+                raise HTTPException(status_code=401, detail=f"Token Cloud Scheduler tidak valid: {exc}")
+    return verify_mutation_auth(authorization, x_api_key)
 
 
 def verify_mutation_auth(

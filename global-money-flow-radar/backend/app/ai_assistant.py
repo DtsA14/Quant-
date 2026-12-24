@@ -1056,6 +1056,71 @@ def _drop_unmatched_ihsg_claims(lines: Any, kpis: Dict[str, Any]) -> List[str]:
     return out
 
 
+_ORDER_RE = re.compile(r"\border\b|\bbeli\b|\bakumulasi\b|\bcicil\b|\bentry\b|\blimit\b|\bstaging\b", re.IGNORECASE)
+_NEGATED_RE = re.compile(r"\b(?:jangan|hindari|tidak|belum|tunda|tahan|dilarang|tanpa)\b", re.IGNORECASE)
+_CURVE_RE = re.compile(r"(?:\b(?:bear|bull)[\s-]+)?\b(steepening|flattening)\b", re.IGNORECASE)
+
+
+def _verdict_by_ticker(snapshot: Dict[str, Any]) -> Dict[str, str]:
+    rows = [*(snapshot.get("instruments") or []), *(snapshot.get("fixed_income_sbn") or [])]
+    return {str(r["ticker"]).upper(): str(r.get("verdict") or "") for r in rows if r.get("ticker")}
+
+
+def _only_buy_setups(setups: Any, verdicts: Dict[str, str]) -> List[Dict[str, Any]]:
+    """NEW-12: setup hanya untuk ticker yang verdict-nya BUY; teks verdict diambil dari snapshot, bukan dari AI."""
+    out = []
+    for s in setups if isinstance(setups, list) else []:
+        if not isinstance(s, dict):
+            continue
+        actual = verdicts.get(str(s.get("ticker") or "").upper().strip())
+        if actual is None:
+            out.append(s)
+        elif actual.startswith("BUY"):
+            out.append({**s, "verdict": actual})
+    return out
+
+
+def _drop_non_buy_orders(lines: Any, verdicts: Dict[str, str]) -> List[str]:
+    """NEW-12: buang ticker WATCH/WAIT dari ajakan order di checklist harian."""
+    blocked = [t for t, v in verdicts.items() if not v.startswith("BUY")]
+
+    def named(text: str) -> List[str]:
+        return [
+            t for t in blocked
+            if re.search(rf"(?<![\w.]){re.escape(t.removesuffix('.JK'))}(?:\.JK)?(?![\w-])", text)
+        ]
+
+    out: List[str] = []
+    for line in lines if isinstance(lines, list) else []:
+        text = str(line or "").strip()
+        if text and _ORDER_RE.search(text) and not _NEGATED_RE.search(text) and named(text):
+            head, sep, body = text.partition(": ")
+            if not sep or named(head):
+                head, sep, body = "", "", text
+            kept = [p for p in body.split(";") if not named(p)]
+            if not kept:
+                continue
+            text = f"{head}{sep}{';'.join(kept).strip()}"
+        if text:
+            out.append(text)
+    return out
+
+
+def _curve_move(macro: Dict[str, Any]) -> Optional[str]:
+    """Bentuk pergerakan kurva 10Y-2Y sepekan; None bila datanya tidak ada atau tidak bergerak."""
+    spread = (macro.get("curve_10y_2y") or {}).get("weekly_flow")
+    ten = (macro.get("ust_10y") or {}).get("weekly_flow")
+    if not spread or not ten:
+        return None
+    return f"{'bear' if ten > 0 else 'bull'}-{'steepening' if spread > 0 else 'flattening'}"
+
+
+def _fix_curve_term(text: str, move: Optional[str]) -> str:
+    if not move:
+        return text
+    return _CURVE_RE.sub(lambda m: m.group(0) if move.endswith(m.group(1).lower()) else move, text)
+
+
 def run_ai_executive_brief(
     provider: Literal["deepseek", "openrouter"],
     api_key: str,
@@ -1071,6 +1136,9 @@ def run_ai_executive_brief(
     Guardrail PRD v1.1: AI DILARANG mengubah Gatekeeper Verdict atau mengarang angka baru.
     """
     compact = _compact_snapshot_for_brief(snapshot)
+    curve_move = _curve_move(snapshot.get("macro_plumbing") or {})
+    compact["curve_10y_2y_move"] = curve_move
+    verdicts = _verdict_by_ticker(snapshot)
     rss_ctx = rss_headlines if rss_headlines is not None else select_rss_context_for_brief(per_topic=3, max_total=12)
     system_prompt = (
         "Kamu adalah Chief Investment Strategist untuk Global Money Flow & Capital Rotation Radar (berbasis Indonesia).\n"
@@ -1085,7 +1153,9 @@ def run_ai_executive_brief(
         "6. ARAH KURS untuk investor IDR: USD/IDR naik (rupiah melemah) = nilai aset USD dalam rupiah NAIK; USD/IDR turun (rupiah menguat) = nilainya TURUN. "
         "Risiko kurs aset USD adalah rupiah MENGUAT setelah beli. DILARANG menulis bahwa rupiah melemah merugikan pemegang aset USD.\n"
         "7. Verdict `BUY CANDIDATE (PULLBACK/CONDITIONAL)` berarti layak beli bersyarat di zona `pb_entry`. Jangan menyebut seluruh ekuitas RI 'belum valid entry' bila ada saham .JK berstatus ini; tulis 'tunggu zona pullback'.\n"
-        "8. Balas HANYA dalam JSON valid dengan struktur:\n"
+        "8. Ajakan order/beli/entry di `daily_action_checklist` dan isi `top_actionable_setups` HANYA untuk ticker ber-verdict BUY CANDIDATE. Ticker WATCH cukup dipantau, jangan diberi level order.\n"
+        "9. Untuk bentuk kurva imbal hasil, pakai istilah di `curve_10y_2y_move` apa adanya; bila null, jangan sebut steepening/flattening.\n"
+        "10. Balas HANYA dalam JSON valid dengan struktur:\n"
         "{\n"
         '  "regime_label": "RISK-ON | MIXED / ROTATIONAL | DEFENSIVE / RISK-OFF",\n'
         '  "headline": "Judul singkat 1 kalimat tajam dalam Bahasa Indonesia",\n'
@@ -1122,18 +1192,21 @@ def run_ai_executive_brief(
     parsed = _extract_json_block(llm_res["content"])
     kpis = (snapshot.get("indonesia_deep_dive") or {}).get("macro_kpis") or {}
 
+    def clean(field: str) -> List[str]:
+        return [_fix_curve_term(t, curve_move) for t in _drop_unmatched_ihsg_claims(parsed.get(field), kpis)]
+
     return {
         "provider": llm_res["provider"],
         "model": llm_res["model"],
         "generated_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "snapshot_generated_at": snapshot.get("meta", {}).get("generated_at_utc"),
         "regime_label": str(parsed.get("regime_label") or "MIXED / ROTATIONAL"),
-        "headline": str(parsed.get("headline") or parsed.get("raw_text") or "Executive Brief selesai dibuat."),
-        "macro_pulse": _drop_unmatched_ihsg_claims(parsed.get("macro_pulse"), kpis),
-        "news_sentiment_catalysts": _drop_unmatched_ihsg_claims(parsed.get("news_sentiment_catalysts"), kpis),
+        "headline": _fix_curve_term(str(parsed.get("headline") or parsed.get("raw_text") or "Executive Brief selesai dibuat."), curve_move),
+        "macro_pulse": clean("macro_pulse"),
+        "news_sentiment_catalysts": clean("news_sentiment_catalysts"),
         "rss_headlines_used": len(rss_ctx),
-        "top_actionable_setups": parsed.get("top_actionable_setups") if isinstance(parsed.get("top_actionable_setups"), list) else [],
-        "risks_and_red_flags": _drop_unmatched_ihsg_claims(parsed.get("risks_and_red_flags"), kpis),
-        "daily_action_checklist": parsed.get("daily_action_checklist") if isinstance(parsed.get("daily_action_checklist"), list) else [],
+        "top_actionable_setups": _only_buy_setups(parsed.get("top_actionable_setups"), verdicts),
+        "risks_and_red_flags": clean("risks_and_red_flags"),
+        "daily_action_checklist": _drop_non_buy_orders(parsed.get("daily_action_checklist"), verdicts),
         "usage": llm_res.get("usage"),
     }

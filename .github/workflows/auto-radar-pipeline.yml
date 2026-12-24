@@ -2,16 +2,15 @@ name: Auto Radar AI Extractor, Validator & Daily Brief
 
 on:
   schedule:
-    # Jadwal GitHub bisa telat atau tidak menyala sama sekali, jadi ada 3 slot per hari: 07:23, 07:53, 08:23 WIB.
+    # CADANGAN: pemicu utama adalah Cloud Scheduler (07:53 WIB). Jadwal GitHub sering telat berjam-jam.
+    # Backend melewati run ini bila hari itu sudah selesai (skip_if_done_today).
     # Slot berikutnya dilewati otomatis bila hari itu sudah ada run yang sukses (lihat langkah "guard").
     # Senin-Jumat (mode daily)
-    - cron: "23 0 * * 1-5"
-    - cron: "53 0 * * 1-5"
     - cron: "23 1 * * 1-5"
+    - cron: "53 1 * * 1-5"
     # Sabtu (mode full: rekap mingguan BofA EPFR / LSEG Lipper / ICI & CFTC + BEI)
-    - cron: "23 0 * * 6"
-    - cron: "53 0 * * 6"
     - cron: "23 1 * * 6"
+    - cron: "53 1 * * 6"
   workflow_dispatch:
     inputs:
       mode:
@@ -96,6 +95,7 @@ jobs:
           DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
           PIPELINE_MODE: ${{ steps.cfg.outputs.mode }}
           PIPELINE_MODEL: ${{ steps.cfg.outputs.model }}
+          SKIP_IF_DONE: ${{ github.event_name == 'schedule' }}
         run: |
           set -euo pipefail
           echo "Meminta GitHub OIDC JWT untuk audience ${RADAR_API_URL}..."
@@ -113,7 +113,7 @@ jobs:
             -H "Authorization: Bearer ${OIDC_TOKEN}" \
             -H "X-AI-Api-Key: ${DEEPSEEK_API_KEY}" \
             -H "Content-Type: application/json" \
-            -d "{\"provider\":\"deepseek\",\"model\":\"${PIPELINE_MODEL}\",\"base_currency\":\"IDR\",\"mode\":\"${PIPELINE_MODE}\",\"enable_web_search\":true}" \
+            -d "{\"provider\":\"deepseek\",\"model\":\"${PIPELINE_MODEL}\",\"base_currency\":\"IDR\",\"mode\":\"${PIPELINE_MODE}\",\"enable_web_search\":true,\"skip_if_done_today\":${SKIP_IF_DONE}}" \
             "${RADAR_API_URL}/api/v1/ai/auto-pipeline")
 
           HTTP_CODE=$(echo "$RESPONSE" | tail -n1)

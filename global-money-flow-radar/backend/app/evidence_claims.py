@@ -453,8 +453,10 @@ def is_duplicate_fund_flow(a: Dict[str, Any], b: Dict[str, Any]) -> bool:
     if str(a.get("dimension", "FLOW")).upper() != "FLOW" or str(b.get("dimension", "FLOW")).upper() != "FLOW":
         return False
     x, y = float(a.get("net_flow_usd_b") or 0.0), float(b.get("net_flow_usd_b") or 0.0)
-    # Di bawah $0,1 miliar, pembulatan 2 desimal membuat dua angka berbeda tampak sama
-    if x * y <= 0 or min(abs(x), abs(y)) < 0.1 or not _close(x, y, 0.0051):
+    if x * y <= 0 or not _close(x, y, 0.0051):
+        return False
+    # Di bawah $0,1 miliar, pembulatan 2 desimal membuat dua angka berbeda tampak sama: periodenya juga harus sama
+    if min(abs(x), abs(y)) < 0.1 and not same_period(a.get("period"), b.get("period")):
         return False
     ident = _asset_identity(str(a.get("asset_class") or ""))
     return bool(ident) and ident == _asset_identity(str(b.get("asset_class") or ""))
@@ -488,6 +490,15 @@ def matching_idr_amounts(item: Dict[str, Any]) -> List[MoneyAmount]:
     lo, hi = max(target - tol, 0.0) * _IDR_PER_USD[0], (target + tol) * _IDR_PER_USD[1]
     amounts = extract_money_amounts(str(item.get("evidence_quote") or ""))
     return [a for a in amounts if a.currency == "IDR" and lo <= a.value <= hi]
+
+
+def quoted_amount_confirmed(quote: str, other_text: str) -> Optional[bool]:
+    """NEW-11: apakah nominal di kutipan juga disebut sumber pembanding. None bila kutipan tidak punya nominal terbaca."""
+    claimed = [a for a in extract_money_amounts(quote) if a.currency != "UNKNOWN"]
+    if not claimed:
+        return None
+    others = extract_money_amounts(other_text)
+    return any(a.currency == b.currency and _close(a.value, b.value, 0.01 * a.value) for a in claimed for b in others)
 
 
 # ------------------------------------------------------------------------------
